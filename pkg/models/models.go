@@ -13,7 +13,8 @@ import (
 	"time"
 )
 
-// Asset represents a game asset. The whole collection is serialized to one
+// Asset represents one entry from an itch.io catalog - a game asset pack or
+// a game (see Kind). The whole collection is serialized to one
 // JSON file in the shared data directory; see internal/storage.
 type Asset struct {
 	GameId      string
@@ -27,7 +28,8 @@ type Asset struct {
 	// appeared in during the crawl: free information, since the crawl already
 	// visits many such views and would otherwise discard everything but the
 	// first sighting. Necessarily a subset of the asset's real tags - only tags
-	// the crawl actually visited can appear.
+	// the crawl actually visited can appear. A game's genre is added to them
+	// when the list is written, read or indexed (see WithGenreTag).
 	Tags []string
 	// Price as itch.io displays it, e.g. "$4.95" or "9.97€". Empty means the
 	// asset costs nothing to download.
@@ -71,6 +73,36 @@ type Asset struct {
 	// checkpoint resumed mid-crawl is unaffected and CheckpointVersion does not
 	// need bumping for this field.
 	FirstSeen time.Time
+
+	// Kind says which itch.io catalog this entry came from: a game asset pack
+	// (KindAssets) or a game itself (KindGames). Empty means the entry
+	// predates the field and is an asset - every entry indexed before games
+	// were crawled came from the asset catalog.
+	Kind string
+
+	// Genre is itch.io's own genre label for a game ("Visual Novel", "Action",
+	// ...), read from the browse cell. Empty for assets and for games whose
+	// cell carried no genre.
+	Genre string
+}
+
+// The values Kind takes, and the values the ?kind= parameter accepts. They
+// are the plural catalog names itch.io's own browse paths use, so one
+// vocabulary speaks for the URL parameter, the indexed keyword, and the facet
+// labels alike.
+const (
+	KindAssets = "assets"
+	KindGames  = "games"
+)
+
+// KindOrAsset is Kind with the pre-games empty value normalized to assets,
+// so every reader of the field can treat "" as an asset without each of them
+// re-deriving the rule.
+func (a Asset) KindOrAsset() string {
+	if a.Kind == "" {
+		return KindAssets
+	}
+	return a.Kind
 }
 
 // unranked is where assets with no recency rank sort: after every asset that
@@ -190,6 +222,12 @@ const (
 // machinery in internal/cache implements it.
 const SortNew = "new"
 
+// SortSimilar orders a ?like= list by how much its listings resemble the source:
+// the default while a similarity filter is on, and only then. A request for it
+// without a source falls back to the ordinary default, so no address carries it
+// to a page with nothing to rank by.
+const SortSimilar = "similar"
+
 func (a Asset) String() string {
 	return fmt.Sprintf("GameId: %s, Title: %s, Author: %s, Description: %s, Link: %s, ThumbUrl: %s, Price: %s, InvPopularity: %d", a.GameId, a.Title, a.Author, a.Description, a.Link, a.ThumbUrl, a.Price, a.InvPopularity)
 }
@@ -201,10 +239,38 @@ func (a Asset) String() string {
 // catalog was at the time. Without it the site could report "96,903 assets"
 // and leave a visitor to assume that is all of them.
 type Stats struct {
-	// Indexed is how many assets the published index holds.
+	// Indexed is how many assets (game asset packs, not games) the published
+	// index holds. Assets only: games are a popularity-bounded sample of a
+	// catalog some twenty times larger, so folding them in would collapse the
+	// coverage percentage the site states for assets.
 	Indexed int64
-	// Catalog is how many itch.io reported having when the crawl started.
+	// Catalog is how many assets itch.io reported having when the crawl
+	// started. The denominator for Indexed.
 	Catalog int64 `json:"Catalogue"`
+
+	// GamesIndexed is how many games the published index holds: the most
+	// popular ones the bounded games phase reached. Stated as a plain count,
+	// never as a percentage of GamesCatalog. Zero on a dataset published
+	// before games existed, which is also how the site knows to say nothing
+	// about them.
+	GamesIndexed int64
+	// GamesCatalog is how many games itch.io reported having when the games
+	// phase started. Context for GamesIndexed, not a coverage denominator.
+	GamesCatalog int64
+	// GamesRead is how many of GamesIndexed have had their own itch.io page
+	// read for tags (ADR 0012): the share of games whose tags are the page's
+	// full list rather than what tag-page crawling happened to see. Zero until
+	// the game details stage has read one.
+	GamesRead int64
+
+	// CrawledAt is when the assets crawl published (UTC). Zero on stats written
+	// before it was kept, and then the newest history record's time stands in
+	// (storage.GetAssetsCrawled). It is separate from assets.json's modification
+	// time, which every republish of the same data moves: the games publish, the
+	// tag rebuild and rebuild-index. The schedule and the dates the site shows
+	// ("Last index", "Updated", "Next update") follow this; Last-Modified follows
+	// the file.
+	CrawledAt time.Time
 }
 
 // CrawlRecord is what one crawl knew about itself at publish time. Recorded
@@ -212,25 +278,59 @@ type Stats struct {
 type CrawlRecord struct {
 	When            time.Time // publish time, UTC
 	DurationSeconds int64     // run start (this run, not checkpoint origin) to publish
-	Indexed         int64     // assets in the published index
-	Catalog         int64     `json:"Catalogue"` // itch.io's reported catalog size at crawl start
-	NewAssets       int64     // game ids absent from the previously published assets.json
-	RemovedAssets   int64     // game ids previously published, now gone
-	FreeAssets      int64     // Price == "" count; paid = Indexed - FreeAssets
+	Indexed         int64     // assets (not games) in the published index
+	Catalog         int64     `json:"Catalogue"` // itch.io's reported asset catalog size at crawl start
+	NewAssets       int64     // asset ids absent from the previously published assets.json
+	RemovedAssets   int64     // asset ids previously published, now gone
+	FreeAssets      int64     // Price == "" count among assets; paid = Indexed - FreeAssets
 	Pages           int64     // pages fetched this run
 	SlicesDone      int64
 	SlicesPlanned   int64
 	Refusals        int64 // 429s from itch.io this run
 	Tags            int64 // tag universe size used for planning
 	Resumed         bool  // run picked up a checkpoint rather than starting fresh
+
+	// The games phase runs after the assets publish and amends the record, so
+	// every field below is zero on a record written before games existed.
+	GamesIndexed int64  // games in the published index
+	GamesCatalog int64  // itch.io's reported games catalog size at games-phase start
+	GamesPages   int64  // pages the games phase fetched
+	GamesStatus  string // one of the GamesStatus* values; empty on a pre-games record
+
+	// GamesAttempts counts the times a restart ran this crawl's games phase again
+	// because it was still pending. Persisted here so the limit on those retries
+	// survives the restarts it counts.
+	GamesAttempts int `json:",omitempty"`
 }
 
-// Tag is an itch.io asset facet and the number of assets carrying it.
+// The values CrawlRecord.GamesStatus takes.
+const (
+	GamesStatusOff     = "off"     // GAMES_MAX_PAGES=0: the publish holds no games
+	GamesStatusFresh   = "fresh"   // the games phase finished and its games were published
+	GamesStatusKept    = "kept"    // the phase collected under half of the previous games, which stayed
+	GamesStatusFailed  = "failed"  // the phase errored; the previous games stayed
+	GamesStatusPending = "pending" // the assets publish is live and the games phase has not finished
+)
+
+// Tag is an itch.io facet and the number of entries carrying it.
 // It lives here rather than in internal/fetcher because internal/storage
 // caches the discovered tag universe and must not depend on the fetcher.
 type Tag struct {
 	Slug  string // e.g. "pixel-art", without the "tag-" prefix
 	Count int64
+	// Catalog is which itch.io catalog the count refers to (models.KindAssets
+	// or models.KindGames). The same slug exists in both vocabularies with
+	// different counts - "action" tags assets and games independently - so a
+	// cached universe must say which is which. Empty means assets, the
+	// catalog tags.json held before games existed.
+	Catalog string
+
+	// Updated is when discovery measured this tag. Kept per tag, not per
+	// file, because one file holds both catalogs' vocabularies: the file's
+	// own modification time moves whenever either catalog is rewritten, so
+	// it cannot say how old the other catalog's half is. Zero means the
+	// entry predates the field, and the cache's file time stands in for it.
+	Updated time.Time `json:",omitzero"`
 }
 
 // IndexedAsset is a smaller version of Asset, used for indexing.
@@ -256,6 +356,16 @@ type IndexedAsset struct {
 	SortTitle     string
 	InvPopularity int64
 	RecencyRank   int64
+
+	// Kind is the catalog keyword (KindAssets or KindGames) the ?kind= filter
+	// matches on. Unlike the asset form's Kind it is never empty: documents
+	// published before games were indexed are normalized to KindAssets at
+	// index time.
+	Kind string
+
+	// Genre is itch.io's genre label, indexed as text so "visual novel" is a
+	// search term. Empty when the source cell carried none.
+	Genre string
 
 	// FirstSeenUnix is Asset.FirstSeenUnix(), duplicated onto the document
 	// because bleve can only filter and sort on what it indexed. Zero, like the
@@ -291,6 +401,7 @@ func AuthorKey(author string) string {
 // exchange-rate snapshot, which is a thing the crawl fetches and this package
 // has no business knowing about.
 func NewIndexedAsset(a Asset, priceUSD float64) IndexedAsset {
+	a = a.WithGenreTag()
 	return IndexedAsset{
 		GameId:        a.GameId,
 		Title:         a.Title,
@@ -303,6 +414,8 @@ func NewIndexedAsset(a Asset, priceUSD float64) IndexedAsset {
 		SortTitle:     strings.ToLower(strings.TrimSpace(a.Title)),
 		InvPopularity: a.InvPopularity,
 		RecencyRank:   a.RecencyRank(),
+		Kind:          a.KindOrAsset(),
+		Genre:         a.Genre,
 		FirstSeenUnix: a.FirstSeenUnix(),
 		PriceUSD:      priceUSD,
 	}
@@ -319,9 +432,18 @@ const DaysKept = 90
 // DayBucket is one slot of a DaysKept-day ring: how many searches landed on a
 // given UTC day. EpochDay (Unix seconds / 86400), not a time.Time, so a bucket
 // compares with plain integer equality when deciding whether it is stale.
+//
+// AssetSearches and GameSearches are how many of the day's searches were limited
+// to one tab, counted from the day TabsSince in Traffic names. They are part of
+// Searches, not extra to it: most searches use the All tab and are only in the
+// total. Both are omitted while zero, so a file written by this version reads
+// the same as an older one, and an older version reading it skips the keys it
+// does not know.
 type DayBucket struct {
-	EpochDay int64
-	Searches uint64
+	EpochDay      int64
+	Searches      uint64
+	AssetSearches uint64 `json:",omitempty"`
+	GameSearches  uint64 `json:",omitempty"`
 }
 
 // Traffic is the persisted form of internal/metrics.Counters: what survives a
@@ -337,12 +459,17 @@ type Traffic struct {
 	// struct - a traffic.json written before then has none of these keys, and
 	// json.Unmarshal leaves them at zero rather than failing, so an old file
 	// still loads; the counters it never tracked simply start counting now.
-	New, Feed, Tag, Saved, Other uint64
-	Searches                     uint64
+	New, Feed, Tag, Saved, Privacy, Other uint64
+	Searches                              uint64
 
 	// Days replaced an hourly ring of the same shape. A traffic.json written
 	// before then carries an "Hours" key this struct no longer has, which
 	// json.Unmarshal skips, and has no "Days" key, which it leaves empty - so
 	// an old file still loads and the activity grid simply starts blank.
 	Days [DaysKept]DayBucket
+
+	// TabsSince is the UTC epoch day on which counting searches by tab began:
+	// the first day this version ran on that data. Zero in a file written
+	// before, which the webserver fills in at start-up. Omitted while zero.
+	TabsSince int64 `json:",omitempty"`
 }

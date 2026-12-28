@@ -33,7 +33,7 @@ func TestOpenSearchDescriptorIsValidXMLWithTheRightSearchTemplate(t *testing.T) 
 
 	var doc openSearchXML
 	require.NoError(t, xml.Unmarshal(w.Body.Bytes(), &doc), "the rendered body must be parseable XML")
-	assert.Equal(t, "ITCHGREP", doc.ShortName)
+	assert.Equal(t, "itchgrep", doc.ShortName)
 	assert.NotEmpty(t, doc.Description)
 
 	var sawResultsTemplate bool

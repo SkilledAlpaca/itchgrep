@@ -177,7 +177,7 @@ Prerequisites: All of the "Prerequisites" steps above completed, in order.
 Expected result: Build output for both images, then
 `Container itchgrep-webserver  Started` (and similarly for the other two
 services). The dataservice begins a full crawl immediately, since no data
-has ever been published on this volume — expect roughly six hours before
+has ever been published on this volume — expect several hours before
 the site shows real results; see "Verification" below for what to check in
 the meantime.
 Common failures: `Pool overlaps with other one on this address space`, a
@@ -187,6 +187,35 @@ allocated` — see
 all three usually mean `COMPOSE_PROJECT_NAME` is missing.
 How to undo or recover: `docker compose --profile public down` stops
 everything without deleting data.
+
+### First launch over data that has never had games
+
+An update over a site published before games existed (assets only, history records with no games status) runs this sequence by itself, with no crawl of the assets. The site keeps serving the published assets throughout, and a failure at any step leaves them as they are. The times are the request time at `SCRAPE_RPS` 2 (the default) and 4.
+
+| Step | What happens | At 2 requests a second | At 4 requests a second |
+|---|---|---|---|
+| 1 | The dataservice starts, finds the newest history record has no games status, marks it pending and runs the games phase alone (`GAMES_MAX_PAGES`, default 5,000 pages). `GAMES_MAX_PAGES=0` skips it. A crawl that is already due runs instead and does the games phase inside itself. | about 42 minutes | about 21 minutes |
+| 2 | The games phase publishes the games (index, then `assets.json`); the webserver reloads on its own. | minutes for the index build | minutes |
+| 3 | The game details stage starts after the guard is released and reads up to `GAME_TAGS_MAX_PAGES` (default 30,000) game pages, saving every minute. | about 4.2 hours | about 2.1 hours |
+| 4 | The stage rebuilds and republishes the index once, and records `GamesRead` in `stats.json`. | minutes | minutes |
+| 5 | Each later run (the weekly crawl, or the scheduler's next check more than six hours after the last run ended) reads the next 30,000 pages. A run that a restart cut short resumes at start-up with no wait, and publishes what it saved when it ends. About 92,000 games take four runs. | 12.8 hours of requests in all | 6.4 hours of requests in all |
+
+A crash or restart in step 1 restarts the phase at most three times (`maxGamesStartupAttempts`, counted in the history record). To read the whole backlog in one sitting instead of waiting for the next runs, see [Reading the game pages by hand](#reading-the-game-pages-by-hand).
+
+### Reading the game pages by hand
+
+`dataservice game-tags` runs the game details stage alone against the published data and exits, like `rebuild-index`. Use it for a trial or to read the whole backlog at once. Both commands, the service's publishes and its stage's rebuild take the publish lock (`publish.lock` in the data directory), so they can run beside each other: one waits up to 30 minutes for another's build and publish, and then fails naming it, having changed nothing.
+
+COMMAND: `docker compose --profile public run --rm --no-deps dataservice /dataservice game-tags -limit 300`
+Purpose: Reads at most 300 game pages (a trial), saves the readings, then rebuilds and republishes the index once if any were read.
+When to use: Before the first full run, to see the log lines and the effect; add `-no-rebuild` to keep the readings without republishing.
+Expected result: `Game details: reading 300 pages ...`, then `Game details finished: 300 pages, ...`, a rebuild, and `game-tags: done`.
+
+COMMAND: `docker compose --profile public run --rm --no-deps dataservice /dataservice game-tags`
+Purpose: Reads every indexed game that has no current reading, then republishes once. Ignores `GAME_TAGS_MAX_PAGES`.
+When to use: To finish the backlog in one run, about 12.8 hours at 2 requests a second and 6.4 at 4.
+
+To stop it, send `SIGINT` or `SIGTERM` (Ctrl-C, `docker stop`): it saves what it read and exits without rebuilding. Run the same command again to resume; games already read are not read again. A lock file (`gametags.lock`) keeps two runs from overlapping. The command does not see a crawl in the running service, so do not run it while a crawl is in its publish steps; the scheduled stage yields to crawls, the manual command does not.
 
 **Every deploy after the first** uses `scripts/update.sh`, which encodes the
 same pull-rebuild-verify sequence every time instead of relying on an
@@ -307,6 +336,21 @@ deploy, before the initial crawl publishes; see
 genuinely broken index.
 How to undo or recover: Not applicable — this is a read-only check.
 
+COMMAND: `docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.PidsLimit}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' itchgrep-webserver`
+Purpose: Confirms the container is running with the limits and hardening
+`docker-compose.yml` asks for, which an old container from before they were
+added does not have.
+When to use: After the first deploy that brings in the container limits, and
+whenever you suspect a service is running unconstrained.
+Prerequisites: The stack is running.
+Expected result: `2147483648 512 true [ALL] [no-new-privileges:true]` for the
+webserver with default settings; `3221225472` for `itchgrep-dataservice`. A
+`0` memory value or `false` means the container was not recreated: run
+`docker compose up -d` again so Compose recreates it with the new settings.
+Common failures: A different memory value means `WEBSERVER_MEM_LIMIT` or
+`DATASERVICE_MEM_LIMIT` is set in `.env`.
+How to undo or recover: Not applicable — this is a read-only check.
+
 Finally, load the public hostname in a browser (or `curl -I
 https://itchgrep.com/`) to confirm the tunnel itself is routing traffic —
 this exercises the full path (Cloudflare → `cloudflared` → `webserver`)
@@ -340,6 +384,29 @@ This rolls back the **code**, not the data — the crawl database on
 problem you're rolling back from is data corruption rather than a bad code
 change, rolling back the code alone won't fix it; see
 [docs/disaster-recovery.md](disaster-recovery.md).
+
+### Rolling back past the first games publish
+
+The release before the games index has no notion of games. After this release has published games once (the first crawl that finishes the games phase, or the first game details rebuild), `assets.json` holds game entries and the index holds their documents. The older release has no field for the entry kind and no games catalog, so what it does with those entries is untested: expect them to be read as assets, and expect its next crawl to replace the data with assets only. Rolling back the code therefore does **not** return you to the data the older release wrote. To go back cleanly, restore a copy of the data directory taken before the deployment.
+
+Take the copy before you update, while the stack is stopped so every file is from one moment (the index is included, so the restore needs no rebuild; it is large, about as large as `assets.json`, so check the free space first):
+
+```
+docker compose --profile public down
+cp -a /mnt/user/appdata/itchgrep/data /mnt/user/appdata/itchgrep/data-before-games
+docker compose --profile public up -d
+```
+
+If you cannot stop the stack, use the backup command in [docs/disaster-recovery.md](disaster-recovery.md#manual-backup-procedure) instead. It leaves the index out, so the older release rebuilds it from the restored `assets.json` on its first start, which takes minutes.
+
+To roll back, after you have checked out the previous commit (steps 1 and 2 above):
+
+1. Stop the stack: `docker compose --profile public down`. Do not use `down -v`.
+2. Move the current data aside rather than deleting it: `mv /mnt/user/appdata/itchgrep/data /mnt/user/appdata/itchgrep/data-with-games`.
+3. Put the copy back: `cp -a /mnt/user/appdata/itchgrep/data-before-games /mnt/user/appdata/itchgrep/data`.
+4. Build and start on the previous commit: `docker compose --profile public up -d --build`.
+
+What you lose is whatever the site recorded after the copy: the traffic counters since then (`traffic.json`) and any crawl that published in between. The game details readings in `gametags.json` are not read by the older release; keep `data-with-games/gametags.json` if you plan to roll forward again, because the new release can then skip rereading the pages. Delete `data-before-games` and `data-with-games` when you no longer need them.
 
 ## Logs
 

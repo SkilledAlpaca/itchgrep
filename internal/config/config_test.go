@@ -118,3 +118,21 @@ func TestEnvBoolParsesTrueAndFalse(t *testing.T) {
 	t.Setenv("ENV_BOOL_VAR", "1")
 	assert.True(t, EnvBool("ENV_BOOL_VAR", false))
 }
+
+func TestEnvNonNegativeIntAllowsZero(t *testing.T) {
+	// GAMES_MAX_PAGES=0 is a real setting - it turns the games phase off - so
+	// unlike EnvInt, zero must survive parsing rather than read as a typo.
+	t.Setenv("NN_INT_VAR", "0")
+	assert.EqualValues(t, 0, EnvNonNegativeInt("NN_INT_VAR", 5000))
+
+	t.Setenv("NN_INT_VAR", "120")
+	assert.EqualValues(t, 120, EnvNonNegativeInt("NN_INT_VAR", 5000))
+}
+
+func TestEnvNonNegativeIntFallsBackOnJunkAndNegatives(t *testing.T) {
+	assert.EqualValues(t, 5000, EnvNonNegativeInt("UNSET_NN_INT_VAR", 5000))
+	for _, v := range []string{"-1", "lots", "1.5"} {
+		t.Setenv("NN_INT_VAR", v)
+		assert.EqualValues(t, 5000, EnvNonNegativeInt("NN_INT_VAR", 5000), "NN_INT_VAR=%q", v)
+	}
+}

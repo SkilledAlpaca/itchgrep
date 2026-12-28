@@ -61,3 +61,23 @@ To pick up a new release:
 5. Run the full test suite (`go test ./...`) and manually exercise the
    search UI - htmx's breaking changes, when they happen, tend to show up as
    silent swap failures rather than build errors.
+
+# FleeceForge chrome kit provenance
+
+`vendor/fleeceforge-chrome/` holds the FleeceForge chrome kit, the shared
+header, toggle, and footer styles and scripts that give the site its look,
+copied byte for byte from the kit's published release. The kit's own
+`manifest.json` sits beside the files and names the kit version (`version`)
+and a SHA-256 for every file in the kit.
+
+Only the files the site uses are copied (the list is `chromeFiles` in
+`vendor_test.go`). `TestVendoredChromeMatchesItsManifest` and
+`TestVendoredChromeHoldsNothingElse` fail if a copied file differs from its
+manifest hash, if the manifest's version differs from the pinned version, or
+if a file in the directory isn't on the list. Don't edit these files here: put changes
+in the kit, publish a new kit version, and copy the new files and manifest
+over together.
+
+`width.js` and `app.css` are this project's own, not the kit's. `width.js`
+runs before first paint, like the kit's `theme.js`, so a saved full-width
+choice applies before anything is drawn.

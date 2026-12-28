@@ -67,10 +67,11 @@ func TestResolve(t *testing.T) {
 }
 
 func TestEmbeddedFilesAreOnlyTheServedAssets(t *testing.T) {
-	for _, name := range []string{"app.css", "app.js", "htmx.min.js"} {
+	for _, name := range []string{"app.css", "app.js", "width.js", "htmx.min.js", "apple-touch-icon.png"} {
 		assert.Len(t, Hash(name), hashLen, name)
 	}
-	assert.Len(t, hashes, 3, "no Go source or VENDOR.md may be embedded")
+	// The five site files, the nine vendored kit files and the kit manifest.
+	assert.Len(t, hashes, 5+len(chromeFiles)+1, "no Go source or VENDOR.md may be embedded")
 }
 
 // TestAppJSDefinesEveryFunctionItsListenersCall guards against an edit that
@@ -106,7 +107,7 @@ func TestAppJSDefinesEveryFunctionItsListenersCall(t *testing.T) {
 	for _, name := range strings.Fields(`if for while switch catch function return typeof new
 		Date RegExp URLSearchParams Object Array String Number Boolean JSON Math
 		parseInt parseFloat isNaN encodeURIComponent decodeURIComponent
-		htmx setTimeout clearTimeout setInterval requestAnimationFrame matchMedia`) {
+		htmx DOMParser Error Event URL setTimeout clearTimeout setInterval requestAnimationFrame matchMedia`) {
 		allowed[name] = true
 	}
 
@@ -119,7 +120,18 @@ func TestAppJSDefinesEveryFunctionItsListenersCall(t *testing.T) {
 	assert.Empty(t, missing, "app.js calls functions it does not define")
 
 	// The regex must be finding calls at all, or an empty result proves nothing.
-	for _, name := range []string{"localizeTimestamps", "refreshRelativeTimes", "filterFacets", "expandFacets", "restoreFacetState"} {
+	for _, name := range []string{"localizeTimestamps", "refreshRelativeTimes", "onQueryInput", "chooseTag", "setAutoload", "updateTop"} {
 		assert.True(t, defined[name], name+" should be defined")
 	}
+}
+
+func TestInfiniteScrollIsOffUntilChosen(t *testing.T) {
+	js, err := os.ReadFile("app.js")
+	require.NoError(t, err)
+	assert.Contains(t, string(js), "var autoloadChoice = false;", "the fallback when nothing is stored or storage is blocked")
+	fn := string(js)[strings.Index(string(js), "function autoloadOn()"):]
+	fn = fn[:strings.Index(fn, "\n}\n")]
+	assert.Contains(t, fn, "if (v === '0') return false;")
+	assert.Contains(t, fn, "if (v === '1') return true;")
+	assert.Contains(t, fn, "return autoloadChoice;", "any other stored value, and a throwing localStorage, fall back to the default")
 }

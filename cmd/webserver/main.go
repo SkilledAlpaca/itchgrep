@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"itchgrep/internal/cache"
@@ -16,6 +17,7 @@ import (
 	"itchgrep/internal/logging"
 	"itchgrep/internal/metrics"
 	"itchgrep/internal/web"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -78,6 +80,7 @@ type pageHandler interface {
 	HandleResults(w http.ResponseWriter, r *http.Request)
 	HandleResultsTags(w http.ResponseWriter, r *http.Request)
 	HandleAbout(w http.ResponseWriter, r *http.Request)
+	HandlePrivacy(w http.ResponseWriter, r *http.Request)
 	HandleStats(w http.ResponseWriter, r *http.Request)
 	HandleNew(w http.ResponseWriter, r *http.Request)
 	HandleFeed(w http.ResponseWriter, r *http.Request)
@@ -85,6 +88,7 @@ type pageHandler interface {
 	HandleSaved(w http.ResponseWriter, r *http.Request)
 	HandleSitemap(w http.ResponseWriter, r *http.Request)
 	HandleReadyz(w http.ResponseWriter, r *http.Request)
+	HandleNotFound(w http.ResponseWriter, r *http.Request)
 }
 
 // newRouter builds the full route table and middleware stack, exactly as
@@ -153,6 +157,8 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 		// cached at the edge for a day so they stop reaching the 404 page.
 		r.Get("/favicon.ico", web.HandleFavicon)
 		r.Head("/favicon.ico", web.HandleFavicon)
+		r.Get("/apple-touch-icon.png", web.HandleAppleTouchIcon)
+		r.Head("/apple-touch-icon.png", web.HandleAppleTouchIcon)
 		r.Get("/.well-known/security.txt", web.HandleSecurityTxt)
 		r.Head("/.well-known/security.txt", web.HandleSecurityTxt)
 		r.Get("/sitemap.xml", h.HandleSitemap)
@@ -164,7 +170,7 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 		// called from (see chi's mux.go), so calling it here - rather than on
 		// the outer r after this Group returns - is what actually puts the
 		// limiter ahead of every unmatched path, not just the routes above.
-		r.NotFound(web.Handle404)
+		r.NotFound(h.HandleNotFound)
 
 		// The sidebar's rows, fetched by app.js. Outside the marker group below
 		// on purpose: it is part of a results page rather than a page view, so
@@ -184,6 +190,7 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 			r.Get("/", h.HandleIndex)
 			r.Get("/results", h.HandleResults)
 			r.Get("/about", h.HandleAbout)
+			r.Get("/privacy", h.HandlePrivacy)
 			r.Get("/stats", h.HandleStats)
 			r.Get("/new", h.HandleNew)
 			r.Get("/feed", h.HandleFeed)
@@ -200,6 +207,7 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 			r.Head("/", h.HandleIndex)
 			r.Head("/results", h.HandleResults)
 			r.Head("/about", h.HandleAbout)
+			r.Head("/privacy", h.HandlePrivacy)
 			r.Head("/stats", h.HandleStats)
 			r.Head("/new", h.HandleNew)
 			r.Head("/feed", h.HandleFeed)
@@ -243,7 +251,9 @@ func initializeCache() *cache.Cache {
 			defer ticker.Stop()
 			for range ticker.C {
 				if err := c.RefreshDataCache(); err != nil {
-					logging.Error("Retrying initial cache load failed: %v", err)
+					if !errors.Is(err, cache.ErrBackedOff) {
+						logging.Error("Retrying initial cache load failed: %v", err)
+					}
 					continue
 				}
 				logging.Info("Initial cache load succeeded")
@@ -313,6 +323,7 @@ func main() {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		ConnContext:       limitSendBuffer,
 		// net/http defaults to 1MB of request headers, which no legitimate
 		// request here needs - a search query, a tag slug and a handful of
 		// cookies fit comfortably under this, and a smaller ceiling is that
@@ -360,4 +371,23 @@ func main() {
 		}
 		logging.Info("Shutdown complete")
 	}
+}
+
+// sendBuffer is how much of a response the kernel may hold for one connection.
+const sendBuffer = 256 << 10
+
+// limitSendBuffer caps the send buffer of a new connection. Left alone, Linux
+// grows it to 4 MB, so a whole tag list (2.4 MB) fits: the write returns at once,
+// the place in internal/web/heavy.go is given back, and its deadline never runs,
+// while the copy stays in kernel memory until the client reads it. That memory
+// counts against the container's limit but not against GOMEMLIMIT, and one
+// client that opened such requests and read none of them ended the container.
+// Capped, the write waits for the client, so the place and the deadline hold.
+func limitSendBuffer(ctx context.Context, c net.Conn) context.Context {
+	if tcp, ok := c.(*net.TCPConn); ok {
+		if err := tcp.SetWriteBuffer(sendBuffer); err != nil {
+			logging.Warning("Could not limit a connection's send buffer: %s", err)
+		}
+	}
+	return ctx
 }

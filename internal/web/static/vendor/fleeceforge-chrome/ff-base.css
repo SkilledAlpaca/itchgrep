@@ -1,0 +1,14 @@
+/* FleeceForge chrome: base type and the shared button. Needs ff-tokens.css. Selectors are kept at or below the specificity of the page rules they replace, so product variants can override them. */
+body{font-size:1.0625rem;line-height:1.6}
+:where(h1,h2,h3,h4){font-family:var(--slab);font-weight:var(--h-weight);letter-spacing:var(--h-tracking)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.5rem;min-height:3rem;padding:.6rem 1.35rem;border:2px solid var(--btn);border-radius:.8rem;background:var(--btn);color:var(--on-btn);font:inherit;font-weight:700;line-height:1.4;text-align:center;text-decoration:none;cursor:pointer}
+.btn svg{width:1.1em;height:1.1em}
+.btn:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+@media (hover:hover){.btn:hover{background:var(--btn-hover);border-color:var(--btn-hover);text-decoration:underline}}
+.btn.alt{background:transparent;color:var(--link);border-color:var(--btn)}
+@media (hover:hover){.btn.alt:hover{background:var(--bg);color:var(--link);border-color:var(--btn)}}
+.btn.sm{min-height:2.75rem;padding:.4rem 1.1rem;border-radius:.7rem;font-size:.975rem}
+/* Touch: no browser tap flash on the shared controls; a press shows as a quick scale-down instead (not on inert or disabled buttons). */
+.btn,.ff-manage,.shot,.tab{-webkit-tap-highlight-color:transparent}
+@media (prefers-reduced-motion:no-preference){.btn{transition:transform .16s cubic-bezier(.23,1,.32,1)}.btn:active:not([aria-disabled=true]):not(:disabled){transform:scale(.97)}}
+@media (forced-colors:active){.btn{border-color:ButtonText}}

@@ -1,0 +1,53 @@
+package templates
+
+// SearchHelp is the "How to search" popup: a native <dialog> that app.js opens
+// with showModal from the "?" button in the search box and from Shift + /. The
+// foot also names Ctrl + F, which app.js turns into "go to the search box".
+// Closed, it takes no room, and without scripting nothing opens it (the "?" is
+// a link to About then), so it carries no state the page needs.
+//
+// An example is a button; choosing one closes the popup and runs that search
+// as if it had been typed and submitted. The checkbox is the off switch the
+// single-character shortcut needs (WCAG 2.1.4) and covers both shortcuts; app.js
+// keeps it in step with localStorage and swaps "Ctrl" for "Command" on a Mac. Only the pages with a search box render it.
+templ SearchHelp() {
+	<dialog id="search-help" class="help" aria-labelledby="help-title" data-help>
+		<div class="help-in">
+			<div class="help-top">
+				<h2 id="help-title">How to Search</h2>
+				<button type="button" class="help-x" data-help-close aria-label="Close">
+					<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path></svg>
+				</button>
+			</div>
+			<p class="help-lede">Choose an example to try it.</p>
+			<ul class="help-list">
+				for _, ex := range helpExamples() {
+					<li>
+						<button type="button" class="help-ex" data-help-q={ ex.Query }>
+							<code>
+								for _, part := range ex.Parts {
+									if part.Mark {
+										<i>{ part.Text }</i>
+									} else {
+										{ part.Text }
+									}
+								}
+							</code>
+						</button>
+						<span class="help-says">{ ex.Text }</span>
+					</li>
+				}
+			</ul>
+			<div class="help-foot">
+				<ul class="help-keys">
+					<li><kbd>Shift</kbd> + <kbd>/</kbd> opens this popup.</li>
+					<li><kbd data-mod-key>Ctrl</kbd> + <kbd>F</kbd> goes to the search box. Press again to find on the page.</li>
+					<li>The infinity button above the results turns infinite scroll on or off: more results load as you scroll.</li>
+					<li>On a wide screen, the arrows button in the header switches between full width and the normal page width.</li>
+				</ul>
+				<label><input type="checkbox" data-help-shortcut checked/> Use both keyboard shortcuts</label>
+				<a href="/about">More about itchgrep</a>
+			</div>
+		</div>
+	</dialog>
+}

@@ -8,7 +8,7 @@
 # still sees which Go version it is without resolving the hash. Refresh
 # deliberately, never as a drive-by:
 #   docker buildx imagetools inspect golang:1.27
-FROM golang:1.27@sha256:ec47ea3725fea0cc88f6de94919aef19f40f12fc1ec0e2d1b3426dbf15ecca04 AS builder
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 
 # Create and change to the app directory.
 WORKDIR /app
@@ -26,6 +26,13 @@ COPY go.mod go.sum ./
 RUN templ_version="$(go list -m -f '{{.Version}}' github.com/a-h/templ)" && \
 	go install "github.com/a-h/templ/cmd/templ@${templ_version}"
 
+# esbuild, built from the module tools/go.mod pins (go.sum holds its
+# checksums), in its own layer so a source change does not rebuild it. It is a
+# developer tool, never part of the application module or the final image. It
+# runs below, on the served CSS and JS only.
+COPY tools/go.mod tools/go.sum tools/
+RUN cd tools && go build -o /usr/local/bin/esbuild github.com/evanw/esbuild/cmd/esbuild
+
 # Copy the rest of the source.
 COPY cmd/webserver/ cmd/webserver/
 COPY internal/ internal/
@@ -34,6 +41,22 @@ COPY pkg/ pkg/
 # Fetch dependencies.
 RUN go mod download
 RUN templ generate
+
+# Strip the comments and the extra whitespace from the CSS and JS this site
+# serves, in place and before go build embeds them, so the content hash in each
+# file's address (internal/web/static/static.go) is the hash of the bytes that
+# are served. The repo keeps its commented sources; only this image's copy is
+# changed. Whitespace and comments only: no renaming, no rewriting of CSS, no
+# lowered syntax (--target=esnext), no escaped non-ASCII text (--charset=utf8),
+# and any /*! or @license comment stays (--legal-comments=inline).
+#
+# Not touched: htmx.min.js (already minified) and vendor/fleeceforge-chrome/
+# (the kit's own files, byte for byte as published; the comments left in them
+# are small and the repo tests them against the kit's manifest).
+RUN cd internal/web/static && for f in app.css app.js width.js; do \
+	esbuild "$f" --minify-whitespace --target=esnext --charset=utf8 \
+		--legal-comments=inline --log-level=warning --allow-overwrite --outfile="$f" || exit 1; \
+	done
 
 # Build the binary. CGO is disabled so the result is a static binary with no
 # glibc dependency on the distroless runtime image; every dependency here is

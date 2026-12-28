@@ -69,6 +69,8 @@ Runs every `*_test.go` file's tests across every package. `-count=1` disables Go
 ```
 Runs `govulncheck` — a tool that cross-references this module's dependency tree (and, more precisely, which vulnerable *functions* the code actually calls, not just which vulnerable modules are merely present) against a public database of known Go vulnerabilities.
 
+A second step, `cd tools && go tool govulncheck github.com/evanw/esbuild/cmd/esbuild golang.org/x/vuln/cmd/govulncheck`, scans the tools themselves (the `tools` module has no packages of its own, so `./...` would match nothing). That module also pins `esbuild`, which `Dockerfile.webserver` runs on the served CSS and JS, and the first scan covers only the application's packages and dependencies.
+
 The checker's version is pinned in `tools/go.mod`, a separate module so its own dependencies never join the application's module graph. Pinning the checker does not freeze the database: `govulncheck` downloads the current vulnerability database on every run, whatever its own version. Dependabot (`.github/dependabot.yml`) proposes new checker versions weekly, in the same pull request as the application's own module updates.
 
 Because the database is live, this step's result can change between two runs of the exact same commit when a new vulnerability affecting a function this code calls is published — that's expected, not a flake. To surface those on `main` first rather than on whichever unrelated pull request runs next, the workflow also runs daily on a schedule (`cron: "23 6 * * *"`, 06:23 UTC). GitHub emails a failed scheduled run to the user who last changed the schedule.

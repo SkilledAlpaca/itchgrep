@@ -20,7 +20,11 @@ How much of itch.io's reported asset catalog a crawl actually collected, express
 
 ### Coverage floor
 
-The minimum coverage a crawl must reach before its results are allowed to replace the currently published index (`COVERAGE_FLOOR`, checked by `checkCoverageFloor`, `cmd/dataservice/main.go`). Exists so a stalled or truncated run cannot silently replace a good index with a worse one — see [ADR 0003](architecture/decisions/0003-coverage-floor-and-backoff.md).
+The minimum coverage a crawl must reach before its results are allowed to replace the currently published index (`COVERAGE_FLOOR`, checked by `checkCoverageFloor`, `cmd/dataservice/main.go`). The same fraction also refuses a crawl that found fewer assets than it of the last publish (`checkNotShrunk`) and decides when a claimed catalog size is too far below the previous one to trust (`crawlTotal`). Exists so a stalled or truncated run cannot silently replace a good index with a worse one — see [ADR 0003](architecture/decisions/0003-coverage-floor-and-backoff.md).
+
+### Game details stage
+
+The dataservice stage that reads each indexed game's own itch.io page once for its full tag list, keeps the answers in `gametags.json`, and merges them into the published tags (`GAME_TAGS_MAX_PAGES`, `dataservice game-tags`). See [ADR 0012](architecture/decisions/0012-game-pages-supply-the-full-tag-list.md).
 
 ### Distroless / nonroot
 
@@ -32,7 +36,7 @@ A bleve concept: a column-oriented copy of a field's values, stored alongside th
 
 ### Engine (in-memory)
 
-The webserver's answer to a request with no text query (`engine`, `internal/cache/engine.go`): per-asset records and precomputed orderings derived from the asset list at every refresh. It filters, counts the sidebar's tags, and selects the page in memory instead of asking the bleve index. See [architecture](architecture.md#how-a-search-request-flows).
+The webserver's answer to a request with no text query (`engine`, `internal/cache/engine.go`): per-asset records and precomputed orderings derived from the asset list at every refresh. It filters, counts the tag list's tags, and selects the page in memory instead of asking the bleve index. See [architecture](architecture.md#how-a-search-request-flows).
 
 ### Epoch (rate limiter)
 
@@ -40,11 +44,11 @@ A generation counter inside the fetcher's shared rate limiter (`rateLimiter.epoc
 
 ### Facet
 
-A bleve query feature that counts how many matching documents carry each distinct value of a field — used here for the sidebar's tag counts (`bleve.NewFacetRequest("TagSlugs", maxFacetTags)`, `internal/cache/search.go`). Distinct from `tagUniverse` (below): a facet only ever counts *the current search's matches*. The sidebar orders them by raw count on the unfiltered front page, and by *lift* once a query or filter narrows the results: how much more common a tag is among the matches than in the whole catalog (`Cache.liftTags`, `internal/cache/search.go`). Raw count would show the same catalog-wide favorites (`2d`, `pixel-art`) for every search. A tag needs at least `max(3, 1%)` of the matches, and a tag on every match is dropped.
+A bleve query feature that counts how many matching documents carry each distinct value of a field — used here for the tag block's tag counts (`bleve.NewFacetRequest("TagSlugs", maxFacetTags)`, `internal/cache/search.go`). Distinct from `tagUniverse` (below): a facet only ever counts *the current search's matches*. The tag block orders them by raw count on the unfiltered front page, and by *lift* once a query or filter narrows the results: how much more common a tag is among the matches than in the whole catalog (`Cache.liftTags`, `internal/cache/search.go`). Raw count would show the same catalog-wide favorites (`2d`, `pixel-art`) for every search. A tag needs at least `max(3, 1%)` of the matches, and a tag on every match is dropped.
 
 ### Hit cache
 
-A bounded least-recently-used cache of text searches (`hitCache`, `internal/cache/hitcache.go`): 256 entries keyed by the filters minus the page, each holding ten pages of ordered hits, the total, and the ranked sidebar. It makes pages 2 to 10 of a search a slice of the first page's index pass, and a refresh clears it.
+A bounded least-recently-used cache of text searches (`hitCache`, `internal/cache/hitcache.go`): 1,024 entries (about 10 MB) per loaded dataset, keyed by the filters minus the page, each holding ten pages of ordered hits, the total, and the ranked tag list; the engine's answers share it. It makes pages 2 to 10 of a search a slice of the first page's index pass, and it goes with the dataset it belongs to. Pages past the tenth go to the index, which serves at most 10,000 results (`MaxIndexResults`).
 
 ### FirstSeen
 
@@ -88,7 +92,7 @@ The **root view** is the unfiltered, untagged, unsorted itch.io browse view (`Sl
 
 ### Scorch
 
-The name of bleve's default (and, as of bleve v2, only writable) on-disk index storage format. This project relies on that default rather than pinning it explicitly (`buildIndex`, `cmd/dataservice/selfheal.go`). Contrast with [upsidedown](#upsidedown).
+The name of bleve's default (and, as of bleve v2, only writable) on-disk index storage format. This project relies on that default rather than pinning it explicitly (`storage.BuildIndex`, `internal/storage/buildindex.go`). Contrast with [upsidedown](#upsidedown).
 
 ### Self-heal
 
@@ -108,7 +112,7 @@ The bleve index directory a crawl builds into while it's in progress (`storage.S
 
 ### Tag universe
 
-The full set of asset tags itch.io has, discovered by crawling itch.io's own tag directory (`fetcher.DiscoverTags`, `internal/fetcher/tags.go`) and cached in `tags.json`. Distinct from the *tag facet* the sidebar shows: the tag universe is every tag that exists, independent of whether the currently published dataset happens to have a matching asset for it (`Cache.tagUniverse`, `internal/cache/cache.go`) — it's what backs `/tag/{slug}` page validation and the sitemap, so a tag with zero matching assets today still gets a real page instead of a 404.
+The full set of asset tags itch.io has, discovered by crawling itch.io's own tag directory (`fetcher.DiscoverTags`, `internal/fetcher/tags.go`) and cached in `tags.json`. Distinct from the *tag facet* the tag block shows: the tag universe is every tag that exists, independent of whether the currently published dataset happens to have a matching asset for it (`Cache.tagUniverse`, `internal/cache/cache.go`) — it's what backs `/tag/{slug}` page validation and the sitemap, so a tag with zero matching assets today still gets a real page instead of a 404.
 
 ### Term vectors
 

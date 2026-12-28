@@ -58,7 +58,9 @@ Change safety:
 | --- | --- | --- | --- | --- | --- | --- |
 | [`CRAWL_INTERVAL`](#crawl_interval) | `docker-compose.yml` (both services), `.env.example` (commented), `internal/config/config.go` | No | `168h` (1 week) | Go duration string, or `0` | How stale the index may get before an automatic rebuild | Safe to change |
 | [`SCRAPE_RPS`](#scrape_rps) | `docker-compose.yml`, `.env.example`, `internal/fetcher/fetcher.go` | No | `2` | Positive integer, ≤ `1000` | Outbound requests per second to itch.io during a crawl | Change only if you understand the consequences |
-| [`SCRAPE_MAX_PAGES`](#scrape_max_pages) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` | No | Unset (unlimited) | Positive integer | Caps total pages fetched, for a fast partial "smoke" crawl | Change only if you understand the consequences |
+| [`SCRAPE_MAX_PAGES`](#scrape_max_pages) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` | No | Unset (unlimited) | Positive integer | Caps pages fetched per phase, for a fast partial "smoke" crawl | Change only if you understand the consequences |
+| [`GAMES_MAX_PAGES`](#games_max_pages) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `5000` | Non-negative integer; `0` turns games off | Page budget for the games phase, which bounds both the crawl and the index | Change only if you understand the consequences |
+| [`GAME_TAGS_MAX_PAGES`](#game_tags_max_pages) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `30000` | Non-negative integer; `0` turns the stage off | Page budget per run of the game details stage, which reads each game's own page for its full tags | Change only if you understand the consequences |
 | [`COVERAGE_TARGET`](#coverage_target) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `0.95` | Non-negative float | Stops the crawl once this fraction of the catalog is collected | Safe to change |
 | [`COVERAGE_FLOOR`](#coverage_floor) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `0.75` | Non-negative float | Refuses to publish a crawl that covers less than this fraction | Change only if you understand the consequences |
 | [`SLICE_MIN_YIELD`](#slice_min_yield) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `0.05` | Non-negative float | Abandons a crawl view once it stops finding new assets | Change only if you understand the consequences |
@@ -73,6 +75,14 @@ Change safety:
 | [`TRUSTED_PROXY_CIDRS`](#trusted_proxy_cidrs) | `docker-compose.yml`, `internal/web/clientip.go` | Only if `TRUST_PROXY_HEADERS=true` | `172.30.99.10/32` (Compose default only) | Comma-separated CIDR list | Which peers' proxy headers are trusted | Change only if you understand the consequences |
 | [`RATE_LIMIT_RPS`](#rate_limit_rps) | `docker-compose.yml`, `internal/web/ratelimit.go` | No | `5` | Float; `0` or negative disables limiting | Per-client request budget for the webserver | Safe to change |
 | [`RATE_LIMIT_BURST`](#rate_limit_burst) | `docker-compose.yml`, `internal/web/ratelimit.go` | No | `20` | Float | How many requests a client may burst above the steady rate | Safe to change |
+| [`WEBSERVER_MEM_LIMIT`](#container-limits) | `docker-compose.yml` | No | `2g` | Docker memory size (`512m`, `2g`) | Memory limit of the `webserver` container | Change only if you understand the consequences |
+| [`WEBSERVER_GOMEMLIMIT`](#container-limits) | `docker-compose.yml` | No | `1600MiB` | Go memory size (`1600MiB`, `1GiB`) | The webserver's soft heap target, kept near 80% of its limit | Change only if you understand the consequences |
+| [`WEBSERVER_PIDS_LIMIT`](#container-limits) | `docker-compose.yml` | No | `512` | Positive integer | Process and thread limit of the `webserver` container | Change only if you understand the consequences |
+| [`DATASERVICE_MEM_LIMIT`](#container-limits) | `docker-compose.yml` | No | `3g` | Docker memory size | Memory limit of the `dataservice` container | Change only if you understand the consequences |
+| [`DATASERVICE_GOMEMLIMIT`](#container-limits) | `docker-compose.yml` | No | `2400MiB` | Go memory size | The dataservice's soft heap target, kept near 80% of its limit | Change only if you understand the consequences |
+| [`DATASERVICE_PIDS_LIMIT`](#container-limits) | `docker-compose.yml` | No | `512` | Positive integer | Process and thread limit of the `dataservice` container | Change only if you understand the consequences |
+| [`CLOUDFLARED_MEM_LIMIT`](#container-limits) | `docker-compose.yml` | No | `512m` | Docker memory size | Memory limit of the `cloudflared` container | Change only if you understand the consequences |
+| [`CLOUDFLARED_PIDS_LIMIT`](#container-limits) | `docker-compose.yml` | No | `256` | Positive integer | Process and thread limit of the `cloudflared` container | Change only if you understand the consequences |
 | [`PAGE_SIZE`](#page_size) | `docker-compose.yml`, `Dockerfile.webserver`, `cmd/webserver/main.go` | No | `36` | Positive integer | Assets shown per page of results | Safe to change |
 | [`PORT`](#port) | `docker-compose.yml`, `cmd/webserver/main.go`, `cmd/dataservice/main.go` | No | `8080` | Numeric TCP port | Which port the binary listens on inside its container | Change only if you understand the consequences |
 | [`LOG_EXPORT_DIR`](#log_export_dir) | `.env.example` (comment only), `scripts/export-logs.sh` | No | `/mnt/user/appdata/itchgrep/logs` | Absolute host path | Where the host-side log follower writes `access.jsonl`, `security.jsonl`, `app.log`, and `crawler.log` | Safe to change |
@@ -102,12 +112,14 @@ different schedules.
   `24h`, `30m`, or `168h`. Not a secret.
 - **Obtaining a value**: pick any duration; there's nothing to look up.
 - **Example**: `CRAWL_INTERVAL=72h`
+- **Counted from**: the time the assets were last crawled (`CrawledAt` in `stats.json`), not from the last write of `assets.json`, which the games publish, the game details rebuild and `rebuild-index` also move. The same time is the "Last index" and "Updated" date on the site, and "Next update" is that time plus this interval. Data from before `CrawledAt` existed is dated by its newest `history.json` record.
 - **If missing**: uses the default, `168h` (one week).
 - **If set but invalid** (doesn't parse, or is negative): the value is
   ignored, a warning is logged, and the default is used. A typo here is
   deliberately *not* read as "never crawl again" — only the literal value
   `0` disables scheduled rebuilds (the index then only changes when
-  something calls `/trigger-fetch`).
+  something calls `/trigger-fetch`). At startup the dataservice still
+  finishes a games phase that a restart cut short, even with `0`.
 
 ### `SCRAPE_RPS`
 
@@ -122,6 +134,9 @@ retries.
   not an insufficient rate.
 - **Example**: `SCRAPE_RPS=3`
 - **If missing**: uses the default, `2`.
+- **Effect on the games phase**: its time scales with the rate. 5,000 requests
+  take about 42 minutes at `2`, 28 at `3`, and 21 at `4`, and the phase's
+  wall-clock limit (three times that, at least 30 minutes) shrinks with it.
 - **If set but invalid** (non-numeric, zero, or negative): silently ignored,
   **no warning is logged** — this is one of the few variables in this table
   that doesn't warn on a bad value, because it's read with a bare
@@ -134,8 +149,11 @@ retries.
 ### `SCRAPE_MAX_PAGES`
 
 Read only by the dataservice, in `cmd/dataservice/main.go`'s
-`loadCrawlConfig()`. Caps the total number of pages fetched across every
-crawl view, producing a deliberately partial index — this is the mechanism
+`loadCrawlConfig()`. Caps the number of pages fetched across every crawl
+view, producing a deliberately partial index. The cap applies to each phase
+on its own: the assets phase may fetch this many pages, and then the games
+phase may fetch this many more, or `GAMES_MAX_PAGES` if that is lower. So
+`SCRAPE_MAX_PAGES=30` fetches at most 60 pages in total — this is the mechanism
 behind the local "smoke crawl" described in
 [docs/getting-started.md](getting-started.md).
 
@@ -144,7 +162,7 @@ behind the local "smoke crawl" described in
   fresh, empty catalog view; the `task smoke` recipe in `Taskfile.dist.yml`
   uses this value.
 - **Example**: `SCRAPE_MAX_PAGES=40`
-- **If missing**: unset, meaning no cap — a full crawl (roughly six hours).
+- **If missing**: unset, meaning no cap — a full crawl (several hours at the default rate).
 - **If set but invalid** (non-numeric, zero, or negative): ignored with a
   logged warning; behaves as if unset.
 - **Side effects when set to any valid value**: `COVERAGE_FLOOR` is forced to
@@ -154,6 +172,51 @@ behind the local "smoke crawl" described in
   ~17 minutes walking the full tag universe before a "couple of minutes"
   smoke test even starts fetching pages. **Never set this in production**;
   it produces an index covering roughly 1% of the catalog.
+
+### `GAMES_MAX_PAGES`
+
+Read only by the dataservice, in `cmd/dataservice/main.go`'s
+`loadCrawlConfig()`, through `internal/config/config.go`'s
+`EnvNonNegativeInt`. The page budget of the games phase, the second half of a
+crawl (see [architecture.md](architecture.md#how-a-crawl-flows) and
+[ADR 0010](architecture/decisions/0010-bounded-games-phase.md)).
+
+- **Format**: a non-negative integer (page count). Each page holds 36 games.
+- **Example**: `GAMES_MAX_PAGES=1000`
+- **If missing**: uses the default, `5000` requests — at most 180,000 games,
+  a sample leaning toward the popular end, in about 42 minutes at the default
+  `SCRAPE_RPS` (requests divided by rate: about 28 minutes at `3`, 21 at `4`).
+  Every request counts against it, tag discovery included (at most a fifth of
+  it), and the views overlap, so the sample is smaller than 180,000.
+- **Time limit**: the phase also stops after three times that duration, never
+  under 30 minutes (125 minutes at the defaults), including inside a `429`
+  pause or a retry, and after five batches in a row in which every page failed.
+  What it collected until then is published.
+- **`0`**: turns games off. The games phase does not run, and the next
+  publish holds no games, including ones carried over from an earlier crawl.
+- **If set but invalid** (non-numeric or negative): ignored with a logged
+  warning; default used.
+- **Why a cap at all**: itch.io lists about 1.9 million games, roughly twenty
+  times the asset catalog. An unbounded walk at two requests a second would
+  take days, and every game is an index document, so the cap also bounds the
+  index size and the webserver's memory.
+- **Lowering it**: a games phase that collects fewer than half of the smaller
+  of the previous dataset's games and what the new budget can reach is
+  discarded and the previous games stay (see ADR 0010). A lowered cap that its
+  phase fills therefore replaces the old, larger sample.
+- **With `SCRAPE_MAX_PAGES`**: the smaller of the two bounds the games phase.
+
+### `GAME_TAGS_MAX_PAGES`
+
+Read only by the dataservice, in `cmd/dataservice/main.go`'s `loadCrawlConfig()`, through `EnvNonNegativeInt`. The page budget of one run of the game details stage, which reads each indexed game's own itch.io page once for its full tag list and keeps the answer in `gametags.json` ([ADR 0012](architecture/decisions/0012-game-pages-supply-the-full-tag-list.md)).
+
+- **Format**: a non-negative integer (page count). One page is one request, paced by `SCRAPE_RPS` like every other request.
+- **Example**: `GAME_TAGS_MAX_PAGES=10000`
+- **If missing**: uses the default, `30000` pages: 4.2 hours at the default `SCRAPE_RPS` (2.1 hours at `4`), a small part of the week between crawls. The backlog of about 92,000 games is read in four runs. After that a run only reads games that are new, retries failures (at most a tenth of the budget), and refreshes readings older than 90 days, roughly 7,000 pages a week.
+- **When it runs**: after a crawl's games phase has published and released the crawl guard, and, while a backlog exists, at start-up and on each of the scheduler's checks once the last finished run ended more than six hours ago. A run that a restart cut short resumes at once. It never runs inside a crawl, and a crawl that starts while it reads makes it stop at once, keeping what it read.
+- **Stops early**: after five pages in a row are refused (`429`, `403` or `503`), when the wall-clock limit passes (three times the budget's time at the request rate, at least 30 minutes), or on shutdown. Everything read is saved first, and the next run resumes.
+- **`0`**: turns the stage off. The readings already stored are still merged at every publish.
+- **Manual run**: `dataservice game-tags [-limit N] [-no-rebuild]` runs the stage alone against the published data and exits. Without `-limit` it reads everything the plan holds, whatever this variable says. See [deployment.md](deployment.md#reading-the-game-pages-by-hand).
 
 ### `COVERAGE_TARGET`
 
@@ -173,12 +236,29 @@ Read only by the dataservice, via `internal/config/config.go`'s
 Read only by the dataservice, via the same `EnvNonNegativeFloat` helper.
 Publishing safeguard: a crawl that ends below this fraction leaves the
 previously published index in place rather than replacing it with something
-worse.
+worse. The same fraction guards three comparisons:
+
+- The crawl's coverage of the catalog size the count page claims.
+- The number of assets found against the number the last publish held
+  (`checkNotShrunk`). The count page is one number off one page, and a wrong
+  one used to end a crawl at 95% of it and publish the thin result. A crawl
+  under this fraction of the previous assets fails, the previous data stays
+  live and `crawler.log` says so.
+- The claimed catalog size against the previous publish's catalog and indexed
+  counts. A claim below this fraction of the larger of them is not trusted: the
+  crawl measures itself against the previous figure instead and logs a warning.
+
+To accept a real shrink (itch.io removed a large part of the catalog), lower
+the value for one crawl, to `0.5` or to `0` to turn the three comparisons off,
+then restore it. `SCRAPE_MAX_PAGES` sets it to `0` for its run.
 
 - **Format**: a decimal fraction between `0` and `1`.
 - **Example**: `COVERAGE_FLOOR=0.7`
 - **If missing**: uses the default, `0.75`.
 - **If set but invalid**: ignored with a logged warning; default used.
+- **Zero**: turns off the coverage gate and the shrink check. A deliberately
+  small dataset needs this once, because the shrink check compares with what
+  was published.
 - **The constraint that matters**: keep this **below** what a healthy full
   crawl actually reaches (measured at roughly 89% coverage), or every
   successful run gets rejected as "below floor" and the index never updates
@@ -448,6 +528,16 @@ single client may send in a burst before the steady per-second rate applies.
 - **Example**: `RATE_LIMIT_BURST=40`
 - **If missing**: uses the default, `20`.
 - **If set but invalid**: ignored with a logged warning; default used.
+
+### Container limits
+
+`docker-compose.yml` gives every long-running service a memory limit (`mem_limit`), a process and thread limit (`pids_limit`), and, for the two Go services, a `GOMEMLIMIT`. They are the eight `*_MEM_LIMIT`, `*_GOMEMLIMIT`, and `*_PIDS_LIMIT` variables in the table above, named for their service (`WEBSERVER_`, `DATASERVICE_`, `CLOUDFLARED_`). Each is read from `.env` or the shell, and the default applies when it is unset.
+
+- **Sizes.** The defaults are about three times the measured peak at full catalog size: the webserver peaks near 700 MB and gets 2 GB, the dataservice near 855 MB and gets 3 GB, and `cloudflared` gets 512 MB. A container that reaches its limit is killed by the kernel (`docker inspect` shows `OOMKilled=true`) and restarted by `restart: unless-stopped`.
+- **`GOMEMLIMIT`.** Set it near 80% of the matching memory limit, and change the two together: a `GOMEMLIMIT` above the limit does nothing, and one far below makes the runtime collect garbage constantly. Raising only `*_MEM_LIMIT` leaves the Go service collecting as if it still had the old limit.
+- **Process limit.** Go threads count against `pids_limit`, so the default of 512 is generous; a service that fails with `can't create new thread` or `resource temporarily unavailable` has hit it.
+- **Why `mem_limit`.** It is the form plain `docker compose` applies. The `deploy.resources.limits` form is a Swarm setting that plain Compose ignores, so the file does not use it.
+- **Not variables.** `cap_drop: [ALL]`, `no-new-privileges`, and `read_only: true` are fixed in the file; see [docs/infrastructure.md](infrastructure.md#container-limits-and-hardening).
 
 ### `PAGE_SIZE`
 

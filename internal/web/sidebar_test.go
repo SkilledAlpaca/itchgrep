@@ -36,32 +36,29 @@ func cardIDs(body string) []string {
 	return out
 }
 
-func TestSidebarRendersTheHeadAndLeavesTheRestToTheTail(t *testing.T) {
+func TestTagBlockRendersTenAndTheEndpointServesTheWholeVocabulary(t *testing.T) {
 	r, c := sidebarRouter(t)
 	page := get(t, r, "/").Body.String()
 
-	assert.Equal(t, 40, strings.Count(page, "<li data-facet="), "the page carries the head")
+	assert.Equal(t, 10, strings.Count(page, `<li class="tag-row"`), "the page carries the ten most used")
 	gen := fmt.Sprintf("%d-%s", c.DataUpdatedTime().Unix(), assetHashPrefix("app.js"))
 	assert.Regexp(t, `^\d+-[0-9a-f]{8}$`, gen, "data time plus a prefix of app.js's fingerprint")
-	assert.Contains(t, page, fmt.Sprintf(`data-tail-url="/results/tags?v=%s"`, gen),
-		"the fragment is keyed by the data and script generation")
+	assert.Contains(t, page, fmt.Sprintf(`data-tags-url="/results/tags?v=%s"`, gen),
+		"the list is keyed by the data and script generation")
 	assert.Contains(t, page, `href="/?alltags=1"`)
-	assert.Contains(t, page, "More tags")
+	assert.Contains(t, page, "Show all tags")
 
 	list := get(t, r, "/results/tags?v="+gen)
 	require.Equal(t, http.StatusOK, list.Code)
-	rows := regexp.MustCompile(`<li data-facet="([^"]+)"`).FindAllStringSubmatch(list.Body.String(), -1)
-	assert.Len(t, rows, 60, "the whole ranked list: 60 tags, head and tail")
-	assert.Equal(t, 20, strings.Count(list.Body.String(), "data-facet-tail hidden"))
+	rows := regexp.MustCompile(`<li class="tag-row[^"]*" data-slug="([^"]+)"`).FindAllStringSubmatch(list.Body.String(), -1)
+	assert.Len(t, rows, 60, "the whole ranked list: 60 tags")
 
-	// The swap replaces the list, so what the visitor ends up with is exactly
-	// this response: no tag appears twice, and it starts with the page's head.
 	seen := map[string]bool{}
 	for _, m := range rows {
 		assert.False(t, seen[m[1]], "duplicate row "+m[1])
 		seen[m[1]] = true
 	}
-	head := regexp.MustCompile(`<li data-facet="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	head := regexp.MustCompile(`<li class="tag-row[^"]*" data-slug="([^"]+)"`).FindAllStringSubmatch(page, -1)
 	for i, m := range head {
 		assert.Equal(t, m[1], rows[i][1], "same generation: the page's head leads the list")
 	}
@@ -112,15 +109,16 @@ func TestMoreTagsParameterIsCanonicalAndDoesNotChangeTheResults(t *testing.T) {
 
 	// The full list is every tag of the result set, with no hidden rows.
 	more := get(t, r, "/?alltags=1").Body.String()
-	assert.Equal(t, 60, strings.Count(more, "<li data-facet="))
-	assert.NotContains(t, more, "data-facet-tail")
-	assert.NotContains(t, more, "More tags")
+	assert.Equal(t, 70, strings.Count(more, `<li class="tag-row`), "the ten of the head and all sixty")
+	assert.Contains(t, more, `data-list="all"`)
+	assert.NotContains(t, more, "Show all tags")
+	assert.Contains(t, more, "Show fewer tags")
 }
 
 // templatesCount is the result count the page states, which any change in what
 // matched would move.
 func templatesCount(body string) string {
-	return regexp.MustCompile(`<span class="result-count">([^<]*)</span>`).FindString(body)
+	return regexp.MustCompile(`<span class="results-count">([^<]*)</span>`).FindString(body)
 }
 
 func TestMoreTagsParameterIsOnlyAcceptedAsOne(t *testing.T) {

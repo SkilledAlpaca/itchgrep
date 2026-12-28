@@ -1,7 +1,5 @@
 package templates
 
-import "strconv"
-
 // About is written in the third person on purpose.
 //
 // It used to be the original author's personal page: "I built itchgrep.com",
@@ -10,111 +8,87 @@ import "strconv"
 // someone who does not operate this site, and it points support at a person who
 // cannot answer for it. The credit below is the part worth keeping; the contact
 // details were theirs, not this deployment's.
-templ About() {
-	<div class="prose">
-		<h2>About</h2>
-		<p>
-			itchgrep searches <a href="https://itch.io/game-assets" target="_blank" rel="noopener">itch.io/game-assets
-				@NewTabHint()
-			</a>
-			by text rather than by tag alone. itch.io itself only lets you browse
-			the asset catalog by picking tags, which works badly when you know
-			what you want but not what somebody chose to label it.
-		</p>
-		<p>
-			A crawler walks the public browse pages a couple of requests per
-			second, builds a full-text index of every asset it can reach, and
-			this site queries it. The masthead says how many that is. Nothing is mirrored: every result links
-			straight back to the asset's own itch.io page, and every purchase,
-			download and page view still happens there.
-		</p>
-		<h2>What gets searched</h2>
-		<p>
-			A query matches against four things at once, weighted by how much a
-			hit in each is worth: an asset's <strong>tags</strong>, its
-			<strong>title</strong>, its <strong>short description</strong> and
-			its <strong>author</strong>. The description is the interesting one
-			— itch.io shows that line but never searches it.
-		</p>
-		<p>
-			Spelling is forgiven. Every query runs an exact pass and two
-			progressively fuzzier ones, so <em>tilset</em> still finds tilesets,
-			while the correct spelling ranks first. Put quotation marks around
-			something and it is matched as an exact phrase instead.
-		</p>
-		<h2>What itch.io cannot do</h2>
-		<p>
-			itch.io serves at most 200 pages of any one browse view — about
-			7,200 assets — so a popular tag has a floor you cannot page below.
-			It accepts two tags at most, offers no way to <em>exclude</em> a
-			tag, and refuses most combinations of a sort with a filter. Prices
-			are quoted in whichever currency the seller picked, so "under $5"
-			is not a question it can answer.
-		</p>
-		<p>
-			Here, up to { strconv.Itoa(MaxTags) } tags can be required and up to { strconv.Itoa(MaxNotTags) } excluded
-			at once, every filter stacks with every other, the sidebar counts tags within your
-			current results, and prices are normalized to one currency so they
-			can be compared and bounded. What itch.io has that this does not is
-			authority: it is current to the second, and it knows about
-			everything the last crawl missed.
-		</p>
-		<h2>Credit</h2>
-		<p>
-			itchgrep was created by
-			<a href={ templ.SafeURL(AuthorURL) } target="_blank" rel="noopener">{ AuthorName }
-				@NewTabHint()
-			</a>,
-			whose original version is at
-			<a href={ templ.SafeURL(UpstreamURL) } target="_blank" rel="noopener">{ UpstreamURL }
-				@NewTabHint()
-			</a>.
-			This site runs a fork of that work and is not operated by the
-			original author, so nothing here should be taken as their doing.
-		</p>
-		<p>
-			Their own games and assets are at
-			<a href="https://winterveil.itch.io/" target="_blank" rel="noopener">winterveil.itch.io
-				@NewTabHint()
-			</a>.
-		</p>
-		<h2>Disclaimer</h2>
-		<p>
-			This fork was created, updated and "enhanced" with
-			<a href="https://claude.com/claude-code" target="_blank" rel="noopener">Claude Code
-				@NewTabHint()
-			</a>,
-			Anthropic's coding agent. Almost everything added on top of
-			winterveil's original — the crawler that reaches the whole
-			catalog, the search and filtering, this page — was written by it
-			under human direction and review.
-		</p>
-		<p>
-			It is said here because it is the kind of thing worth knowing
-			without having to ask. The code is public and the license lets you
-			read every line of it.
-		</p>
-		<h2>Accessibility</h2>
-		<p>
-			This site conforms to WCAG 2.2 Level AA. The
-			<a href={ templ.SafeURL(AccessibilityURL) } target="_blank" rel="noopener">accessibility statement
-				@NewTabHint()
-			</a>
-			covers what was tested, the known limitations, and how to report
-			a barrier.
-		</p>
-		<h2>Source</h2>
-		<p>
-			itchgrep is free software under the
-			<a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener">GNU GPL v3
-				@NewTabHint()
-			</a>.
-			The code this site runs is at
-			<a href={ templ.SafeURL(SourceURL) } target="_blank" rel="noopener">{ SourceURL }
-				@NewTabHint()
-			</a>.
-		</p>
-		<hr/>
-		<p><a href="/">← Back to search</a></p>
+//
+// One row per section: the heading on the left, the text on the right, a thin
+// rule between rows, one column on a phone. The coverage share, the update
+// cadence and the tag limits are live values, so the text cannot drift from
+// what the site does.
+templ About(age Freshness, cov Coverage) {
+	<div class="about-page">
+		<div class="about-intro">
+			<h1 class="page-title">About itchgrep</h1>
+			<p class="about-lede">itch.io lets you browse by tag. itchgrep lets you search its games and game assets by any word in the title, author, description, or tags.</p>
+		</div>
+		<section class="about-row" aria-labelledby="about-search">
+			<h2 id="about-search">Search</h2>
+			<div class="about-text">
+				<p>Search matches titles, authors, descriptions, and tags at the same time.</p>
+				<p>Small typos are fine: <em>tilset</em> still finds tilesets. Use quotation marks to match an exact phrase.</p>
+				<p>Type # to find a tag, or -# to hide one. { tagLimitSentence() }</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="about-included">
+			<h2 id="about-included">What’s Included</h2>
+			<div class="about-text">
+				<p>{ assetsSentence(cov) }</p>
+				<p>Games are a smaller selection that leans toward popular ones, so a game you can’t find here may still be on itch.io.</p>
+				<p>{ updateSentence(age) } Every listing links to its itch.io page, where you download or buy it.</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="about-popular">
+			<h2 id="about-popular">Popular and New</h2>
+			<div class="about-text">
+				<p><strong>Popular</strong> follows itch.io’s own popularity order, as it stood at the last update. Searches and clicks on itchgrep don’t change it.</p>
+				<p><strong>New</strong> lists assets by when itchgrep first found them, not by when they were published, so an older asset can show up as new. Games aren’t on the New page yet.</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="privacy">
+			<h2 id="privacy">Privacy</h2>
+			<div class="about-text">
+				<p>No accounts, no ads, and the words you type are never logged. The <a href="/privacy">privacy policy</a> has the details.</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="about-access">
+			<h2 id="about-access">Accessibility</h2>
+			<div class="about-text">
+				<p>
+					itchgrep aims to conform to WCAG 2.2 Level AA. The
+					<a href={ templ.SafeURL(AccessibilityURL) } target="_blank" rel="noopener">accessibility statement
+						@NewTabHint()
+					</a>
+					covers what was tested and how to report a problem.
+				</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="about-credit">
+			<h2 id="about-credit">Credit</h2>
+			<div class="about-text">
+				<p>
+					Originally created by
+					<a href={ templ.SafeURL(AuthorURL) } target="_blank" rel="noopener">{ AuthorName }
+						@NewTabHint()
+					</a>, whose own games and assets are at
+					<a href="https://winterveil.itch.io/" target="_blank" rel="noopener">winterveil.itch.io
+						@NewTabHint()
+					</a>.
+					FleeceForge&trade; runs this fork of
+					<a href={ templ.SafeURL(UpstreamURL) } target="_blank" rel="noopener">their original work
+						@NewTabHint()
+					</a>, and { AuthorName } isn’t involved in it.
+				</p>
+				<p>
+					The fork was written with
+					<a href="https://claude.com/claude-code" target="_blank" rel="noopener">Claude Code
+						@NewTabHint()
+					</a>, under human direction and review. It’s free software under the
+					<a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener">GNU GPL v3
+						@NewTabHint()
+					</a>, and the
+					<a href={ templ.SafeURL(SourceURL) } target="_blank" rel="noopener">source is on GitHub
+						@NewTabHint()
+					</a>.
+				</p>
+			</div>
+		</section>
 	</div>
 }

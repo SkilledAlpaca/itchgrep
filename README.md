@@ -2,152 +2,120 @@
 
 # itchgrep
 
-Full-text search over the itch.io game-asset catalog, running at
-[itchgrep.com](https://itchgrep.com/).
+Search itch.io's games and game assets by any word in the title, author, description, or tags. The live site is at [itchgrep.com](https://itchgrep.com/).
 
-itch.io offers no text search scoped to assets — you browse by tag, and any
-one view stops at roughly 7,200 results, so whatever ranks below that is
-unreachable however you page. itchgrep crawls the catalog into its own
-search index and searches titles, descriptions, tags, and authors at once,
-adding tag exclusion (up to four required and four excluded tags per search),
-cross-currency price comparison, and live facet counts on top.
+itch.io lets you browse by tag, but it has no text search scoped to assets, and any one browse view stops at 200 pages. itchgrep crawls the catalog into its own search index, so a search can reach listings that a browse view can't.
 
-![Searching the itch.io asset catalog by text, shown in the light theme on
-the left of the diagonal and the dark theme on the right](.github/screenshot-search.png)
+<table>
+  <tr>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/screenshot-home-dark.png">
+        <img src=".github/screenshot-home-light.png" alt="The itchgrep home page in the light theme: a header with the itchgrep wordmark and navigation, a wide search box, a block of popular tags, and a grid of listing covers.">
+      </picture>
+    </td>
+    <td width="30%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/screenshot-phone-dark.png">
+        <img src=".github/screenshot-phone-light.png" alt="The itchgrep home page on a phone in the light theme: the search box and tags stacked in one column above a two-column grid of listing covers.">
+      </picture>
+    </td>
+  </tr>
+</table>
 
-<sub>One page, split down the diagonal: light theme left, dark theme right.
-Cover art and creator names are blurred in this screenshot; they belong to
-the asset authors, not to this project.</sub>
+The images follow your system's light or dark setting. The site has its own light and dark toggle too.
 
-## Accessibility
+## Features
 
-[![WCAG 2.2 Level AA](https://img.shields.io/badge/WCAG_2.2-AA-1f7a3a)](ACCESSIBILITY.md)
+- **Games and assets.** Search both, or use the All, Assets, and Games tabs to pick one. Each tab shows how many results it holds for your current search and filters. If a tab shows 0, opening it can still list looser matches that have only some of your words. Games are a smaller selection that leans toward popular ones, so a game you can't find may still be on itch.io.
+- **Text search.** One search matches titles, authors, descriptions, and tags. Small typos are fine, and quotation marks match an exact phrase.
+- **Hashtag search.** Type `#` to find a tag, and `-#` to hide one. `knight #low poly -#horror` searches for "knight" in listings tagged "low poly" and hides listings tagged "horror". You can combine up to four shown and four hidden tags.
+- **Price.** Filter by Free, Paid, Under $5, Under $20, or a custom range with your own minimum and maximum.
+- **Currencies.** Show prices as listed, or converted to another currency with European Central Bank reference rates. A converted price is marked as approximate and carries the date of its rate.
+- **Similar.** Each listing in the search results has a Similar link that opens the listings most like it. Sharing more tags ranks higher, and rare tags count for more than common ones.
+- **Sorting.** Best match (when you searched for text), Most similar (on a Similar list), Popular, Recently added, Cheapest, or A to Z.
+- **Saved.** Save listings to a page of your own. The list stays in your browser and never reaches the server.
+- **New.** A page of assets by the date itchgrep first found them, newest first, with an Atom feed. Games aren't on it.
+- **Stats.** Searches over time and the size of the index at each update, with a table behind each chart.
+- **Privacy.** No accounts, no ads, and no cookies of its own. The [privacy policy](https://itchgrep.com/privacy) is one short page.
+- **Light and dark.** A toggle in the header remembers your choice.
+- **Full width.** A header button that stretches the listing grid to the window edges.
+- **How to search.** A popup with examples, opened with the `?` button in the search box or with Shift + `/`.
+- **Keyboard shortcuts.** Ctrl + F (Command + F on a Mac) goes to the search box, and a second press opens the browser's own find. A checkbox in the How to search popup turns off both shortcuts.
+- **Loading more results.** The "Load more results" button loads the next page. Infinite scroll is off by default. The infinity button beside the filters turns it on and remembers your choice.
+- **Works without JavaScript.** Every filter is a plain link or form, and every search is a URL you can share:
 
-itchgrep conforms to WCAG 2.2 Level AA; the
-[accessibility statement](ACCESSIBILITY.md) covers how that was evaluated,
-the known limitations, and how to report a barrier.
-
-## What it does
-
-- Searches four weighted fields at once (tags, title, description, author),
-  with exact and typo-tolerant matching, plus exact phrase search for quoted
-  text. Every word you type must match in at least one field, so each added
-  word narrows the results, unless no asset has every word. Then the page
-  says so and shows results that match any word.
-- Filters by tag (including exclusion), price, author, and currency, with
-  live facet counts as you narrow.
-- Reaches the whole catalog by crawling many tag-filtered views and
-  deduplicating, rather than the ~7,200-asset ceiling of any single itch.io
-  browse view — itch.io itself also caps a browse view at two combined tags,
-  offers no tag exclusion, and cannot compare prices across currencies.
-- Works with JavaScript disabled — every control is a plain link or GET form,
-  so any search or filter combination is a URL you can share or bookmark:
-
+  ```text
+  /?q=pixel+art                                text search
+  /?q="pixel art"                              exact phrase
+  /?tags=2d,pixel-art&not=3d                   require tags, hide one
+  /?kind=games&price=free&sort=popular         games only, free, most popular
   ```
-  /?q=pixel+art                                full-text search
-  /?q="pixel art"                              quoted terms match as a phrase
-  /?tags=2d,pixel-art&not=3d                   require tags, exclude one
-  /?author=ana&price=under-5&sort=title&cur=EUR
-  ```
 
-See [docs/architecture.md](docs/architecture.md) for how the search itself is
-built.
+itchgrep aims to conform to WCAG 2.2 Level AA. The [accessibility statement](ACCESSIBILITY.md) explains how that was evaluated, lists the known limitations, and says how to report a barrier.
 
-## Architecture, in brief
+## How it works
 
-Two Go binaries share one data directory and nothing else:
+Two Go programs share one data directory and nothing else:
 
-- **`dataservice`** crawls itch.io on a schedule, builds a search index, and
-  publishes it.
-- **`webserver`** serves the search page from whatever index `dataservice`
-  last published. It never contacts itch.io itself.
+- **`dataservice`** crawls itch.io on a schedule, builds a search index, and publishes it. It collects assets first and publishes them, then collects a bounded sample of games and publishes again, so a games problem never costs the site its assets.
+- **`webserver`** serves the pages from the index that `dataservice` last published. It never contacts itch.io.
 
-In production, a Cloudflare Tunnel sits in front of `webserver` so the origin
-is never directly exposed to the internet. See
-[docs/architecture.md](docs/architecture.md) for the full picture and
-[docs/infrastructure.md](docs/infrastructure.md) for how the pieces are
-hosted.
-
-## Requirements
-
-- [Docker Engine and the Docker Compose plugin](https://docs.docker.com/get-docker/) —
-  the only two things you need to run itchgrep locally.
-- To edit the source: the Go version in `go.mod`'s `go` directive or later, the
-  `templ` CLI pinned to this repository's `go.mod` version, and (recommended) the [Task](https://taskfile.dev)
-  CLI. [docs/getting-started.md](docs/getting-started.md) covers installing
-  each of these and verifying the install.
+In production, a Cloudflare Tunnel sits in front of `webserver`, so the origin has no open inbound port. [docs/architecture.md](docs/architecture.md) has the full picture.
 
 ## Quick start
 
-```
+You need [Docker Engine and the Docker Compose plugin](https://docs.docker.com/get-docker/).
+
+To build and start both programs, run the following:
+
+```sh
 git clone https://github.com/SkilledAlpaca/itchgrep.git
 cd itchgrep
 docker compose up --build
 ```
 
-This builds both images, starts `dataservice` and `webserver` together, and
-serves the search page at [localhost:62686](http://localhost:62686)
-immediately — it answers `503` until the first crawl publishes, which takes
-about six hours for the full catalog. Set `SCRAPE_MAX_PAGES` first (see
-[docs/configuration.md](docs/configuration.md#scrape_max_pages)) for a
-small, fast crawl instead.
+The site is at [localhost:62686](http://localhost:62686). The pages that search answer `503` until the first crawl publishes, and a full crawl takes hours. To get a small, fast crawl instead, set `SCRAPE_MAX_PAGES` first. To work on the source without rebuilding containers, follow [docs/getting-started.md](docs/getting-started.md).
 
-To edit the source and iterate without a container rebuild each time, see
-[docs/getting-started.md](docs/getting-started.md) — the full walkthrough,
-including generating templates, running the two binaries directly with
-`task`, and what a working page looks like the first time.
+## Configuration
 
-## Where everything else lives
+Everything is an environment variable. [docs/configuration.md](docs/configuration.md) lists each one with its default, where it's read, and what happens when it's wrong. `.env.example` is the template for your own `.env` file.
 
-| Task | Document |
+## Being polite to itch.io
+
+itchgrep is a guest on itch.io's servers. The crawler keeps to these rules, and a fork should too:
+
+- It sends two requests a second by default (`SCRAPE_RPS`), and it backs off and pauses when itch.io answers `429` or an error.
+- It identifies itself with its own User-Agent, and it never requests the paths that itch.io's `robots.txt` disallows.
+- It stops instead of pushing through when itch.io refuses it.
+- The webserver never calls itch.io, so visitors don't add load there. Every listing links to its itch.io page, where people download or buy it.
+
+If you raise the rate or add a new kind of request, keep to the same limits. [docs/configuration.md](docs/configuration.md#scrape_rps) explains the rate setting.
+
+## Documentation
+
+| To do this | Read |
 | --- | --- |
-| Set up a local dev environment, build, and run | [docs/getting-started.md](docs/getting-started.md) |
+| Set up a dev environment, build, and run | [docs/getting-started.md](docs/getting-started.md) |
 | Understand how the system fits together | [docs/architecture.md](docs/architecture.md) |
-| Look up any environment variable | [docs/configuration.md](docs/configuration.md) |
+| Look up an environment variable | [docs/configuration.md](docs/configuration.md) |
 | Deploy or update the production host | [docs/deployment.md](docs/deployment.md) |
-| Understand the hosting setup (Unraid, Cloudflare, GitHub) | [docs/infrastructure.md](docs/infrastructure.md) |
-| Diagnose something that isn't working | [docs/troubleshooting.md](docs/troubleshooting.md) |
-| Back up or restore data, or recover from a lost host or credential | [docs/disaster-recovery.md](docs/disaster-recovery.md) |
+| Understand the hosting setup | [docs/infrastructure.md](docs/infrastructure.md) |
+| Diagnose a problem | [docs/troubleshooting.md](docs/troubleshooting.md) |
+| Back up, restore, or recover | [docs/disaster-recovery.md](docs/disaster-recovery.md) |
 | Read logs, metrics, and health checks | [docs/observability.md](docs/observability.md) |
-| Check what depends on what, and how to upgrade it | [docs/dependencies.md](docs/dependencies.md) |
-| Understand the CI pipeline | [docs/ci-cd.md](docs/ci-cd.md) |
-| Understand what's tested and how to run it | [docs/testing.md](docs/testing.md) |
-| Find the recipe for a common change | [docs/patterns.md](docs/patterns.md) |
-| Look up a project-specific term | [docs/glossary.md](docs/glossary.md) |
-| See why a specific design decision was made | [docs/architecture/decisions/](docs/architecture/decisions/) |
-| Learn the Go conventions this codebase uses | [docs/languages/go.md](docs/languages/go.md) |
-| See what's still unverified and needs a human | [docs/open-questions.md](docs/open-questions.md) |
+| See why a design decision was made | [docs/architecture/decisions/](docs/architecture/decisions/) |
 
-[docs/README.md](docs/README.md) indexes the same pages grouped by task, if
-you'd rather browse than search this table.
+[docs/README.md](docs/README.md) indexes every page. [MAINTAINER.md](MAINTAINER.md) covers running the site day to day.
 
-For maintaining this project day to day, see [MAINTAINER.md](MAINTAINER.md).
-For contributing a change, see [CONTRIBUTING.md](CONTRIBUTING.md). To report
-a security issue, see [SECURITY.md](SECURITY.md).
+## Contributing
 
-## Project status
+Outside pull requests are welcome, but one person maintains the project, so open an issue first for anything large. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks a change must pass. To report a security problem, see [SECURITY.md](SECURITY.md).
 
-Live at [itchgrep.com](https://itchgrep.com/), maintained by one person. A
-weekly crawl, CI on every push to `main` and every pull request, and a daily
-scheduled CI run all run unattended; see
-[MAINTAINER.md](MAINTAINER.md) for what that maintenance actually involves.
+## Credit and license
 
-## License and credit
+itchgrep was created by [winterveil](https://github.com/wintermute-cell), and the original is at [wintermute-cell/itchgrep](https://github.com/wintermute-cell/itchgrep). This repository is a fork run by FleeceForge. winterveil isn't involved in it. The fork rebuilt the search index and its scoring, the crawler that reaches past a browse view's page limit, games, the interface, and the operational tooling, on top of winterveil's original interface and crawler design.
 
-itchgrep was created by [winterveil](https://github.com/wintermute-cell); the
-original lives at
-[wintermute-cell/itchgrep](https://github.com/wintermute-cell/itchgrep). This
-repository is a fork, licensed as the original under
-[GPL-3.0](LICENSE), and is not operated by the original author. This fork
-rebuilt the search index and its scoring, the crawl planner that reaches the
-whole catalog rather than one browse view's page limit, cross-currency
-price comparison, and most of the operational tooling (rate limiting,
-security headers, structured logging, container hardening, this
-documentation set) on top of winterveil's original interface and crawler
-design.
+The fork was written with [Claude Code](https://claude.com/claude-code), Anthropic's coding agent, under human direction and review. It runs in production and its tests pass, but it's agent-written code, so read it before you trust it with anything of yours.
 
-This fork was created, updated, and "enhanced" using
-[Claude Code](https://claude.com/claude-code), Anthropic's coding agent,
-under human direction and review. That is stated plainly rather than buried:
-it is running in production and the tests pass, but it is agent-written
-code, and you should read it before you trust it with anything of yours.
+itchgrep is licensed under [GPL-3.0](LICENSE).

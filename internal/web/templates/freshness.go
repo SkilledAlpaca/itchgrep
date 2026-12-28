@@ -1,7 +1,7 @@
 package templates
 
 import (
-	"fmt"
+	"strings"
 	"time"
 )
 
@@ -27,7 +27,7 @@ const staleGrace = 24 * time.Hour
 // be computed from a clock somebody can pin in a test, or the only way to check
 // the wording of "3 days ago" is to wait three days.
 type Freshness struct {
-	// Updated is when the dataset now being served was published. Zero when
+	// Updated is when the assets now being served were crawled. Zero when
 	// nothing has loaded yet, which is not the same as "published at the epoch".
 	Updated time.Time
 	Age     time.Duration
@@ -68,45 +68,21 @@ func NewFreshness(updated, now time.Time, interval time.Duration) Freshness {
 // DueKnown reports whether there is a scheduled rebuild to announce.
 func (f Freshness) DueKnown() bool { return f.Known() && !f.Due.IsZero() }
 
-// DueLabel is when the next rebuild is expected, in the same coarse wording the
-// age uses.
-//
-// Hedged deliberately. The scheduler checks every quarter of an hour and a full
-// crawl then takes hours, so the index does not change at the moment this names
-// - it starts being rebuilt somewhere after it.
-func (f Freshness) DueLabel() string {
-	switch {
-	case !f.DueKnown():
-		return ""
-	case f.Until <= 0:
-		return "any time now"
-	case f.Until < time.Hour:
-		return "within the hour"
-	case f.Until < 2*time.Hour:
-		return "in about an hour"
-	case f.Until < 24*time.Hour:
-		return fmt.Sprintf("in about %d hours", int(f.Until.Hours()))
-	case f.Until < 48*time.Hour:
-		return "tomorrow"
-	default:
-		return fmt.Sprintf("in about %d days", int(f.Until.Hours()/24))
-	}
-}
-
-// DueAbsolute is the exact time the rebuild becomes due, shown on hover.
-func (f Freshness) DueAbsolute() string {
-	if !f.DueKnown() {
-		return ""
-	}
-	return f.Due.UTC().Format("2 January 2006, 15:04 UTC")
-}
-
 // DueDateTime is the machine-readable form for the <time> element's attribute.
 func (f Freshness) DueDateTime() string {
 	if !f.DueKnown() {
 		return ""
 	}
 	return f.Due.UTC().Format(time.RFC3339)
+}
+
+// ExactUTC is the moment the index was published, to the minute: "Dec 27, 2026,
+// 7:49 PM UTC". Empty when there is none.
+func (f Freshness) ExactUTC() string {
+	if !f.Known() {
+		return ""
+	}
+	return f.Updated.UTC().Format("Jan 2, 2006, 3:04 PM") + " UTC"
 }
 
 // Known reports whether there is a published dataset to describe. False while
@@ -143,13 +119,13 @@ func (f Freshness) Label() string {
 	case f.Age < time.Hour:
 		return "less than an hour ago"
 	case f.Age < 2*time.Hour:
-		return "1 hour ago"
+		return "an hour ago"
 	case f.Age < 24*time.Hour:
-		return fmt.Sprintf("%d hours ago", int(f.Age.Hours()))
+		return numberWord(int(f.Age.Hours())) + " hours ago"
 	case f.Age < 48*time.Hour:
 		return "yesterday"
 	default:
-		return fmt.Sprintf("%d days ago", int(f.Age.Hours()/24))
+		return numberWord(int(f.Age.Hours()/24)) + " days ago"
 	}
 }
 
@@ -182,4 +158,52 @@ func (f Freshness) StaleAt() string {
 		return f.Due.Add(staleGrace).UTC().Format(time.RFC3339)
 	}
 	return f.Updated.Add(staleAfter).UTC().Format(time.RFC3339)
+}
+
+// Date is the publication day in the one date form the interface uses ("Nov 12,
+// 2026"), in UTC because the server cannot know the reader's zone.
+func (f Freshness) Date() string {
+	if !f.Known() {
+		return ""
+	}
+	return f.Updated.UTC().Format("Jan 2, 2006")
+}
+
+// DueDate is the day the next rebuild is expected, in the same form.
+func (f Freshness) DueDate() string {
+	if !f.DueKnown() {
+		return ""
+	}
+	return f.Due.UTC().Format("Jan 2, 2006")
+}
+
+// Cadence says how often the index is rebuilt, in plain words, from the gap
+// between the last publish and the next due time, which is the configured
+// interval. Empty when no schedule is known.
+func (f Freshness) Cadence() string {
+	if !f.DueKnown() {
+		return ""
+	}
+	d := f.Due.Sub(f.Updated)
+	switch {
+	case d >= 6*24*time.Hour && d <= 8*24*time.Hour:
+		return "about once a week"
+	case d >= 22*time.Hour && d <= 26*time.Hour:
+		return "about once a day"
+	case d < 2*24*time.Hour:
+		return "about every " + numberWord(int((d+30*time.Minute)/time.Hour)) + " hours"
+	}
+	return "about every " + numberWord(int((d+12*time.Hour)/(24*time.Hour))) + " days"
+}
+
+// RatesDate is the day of the exchange rates in the interface's date form ("Dec
+// 24, 2026"). The snapshot stores an ISO date; text that is not one is shown as
+// it is, since a date that reads oddly is still better than a conversion with no
+// date at all, and an empty one gives an empty string.
+func RatesDate(iso string) string {
+	day, err := time.Parse("2006-01-02", iso)
+	if err != nil {
+		return strings.TrimSpace(iso)
+	}
+	return day.Format("Jan 2, 2006")
 }

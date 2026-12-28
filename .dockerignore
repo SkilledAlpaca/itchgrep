@@ -17,6 +17,8 @@
 !cmd/
 !internal/
 !pkg/
+!tools/go.mod
+!tools/go.sum
 
 # Generated templ files - regenerated inside the webserver image build.
 # Scoped to *_templ.go so hand-written helpers in that package still ship.

@@ -123,12 +123,20 @@ func (r Rates) Convert(m Money, to string) (Money, bool) {
 // stored as costing nothing would be indistinguishable from a free one, and
 // would surface under a "free" filter it does not belong in.
 func (r Rates) USD(m Money) (float64, bool) {
+	return r.ToUSD(m.Amount(), m.Currency)
+}
+
+// ToUSD is USD for an amount that is not a listing: what a price range typed in
+// a currency means in dollars. It is the same arithmetic USD does, in the same
+// order, so a bound typed at exactly an item's own price lands exactly on the
+// item's dollar value.
+func (r Rates) ToUSD(amount float64, currency string) (float64, bool) {
 	usd, ok := r.PerEUR["USD"]
-	from, fromOK := r.PerEUR[m.Currency]
+	from, fromOK := r.PerEUR[currency]
 	if !ok || !fromOK || from == 0 {
 		return 0, false
 	}
-	return m.Amount() / from * usd, true
+	return amount / from * usd, true
 }
 
 // layouts says where a currency's symbol goes. Only the ones itch.io actually
@@ -232,4 +240,73 @@ func attr(s, name string) string {
 		return ""
 	}
 	return rest[:j]
+}
+
+// prettySymbols are the currencies written with a leading symbol. Everything
+// else leads with its ISO code ("IDR 2,188,493", "PLN 20"): a bare "R" or "kr"
+// would be ambiguous, and a code never is.
+var prettySymbols = map[string]string{
+	"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "KRW": "₩",
+	"CAD": "CA$", "AUD": "A$", "NZD": "NZ$", "BRL": "R$",
+}
+
+// listSymbols adds the symbols that are clear only beside their code, as in a
+// list of currencies: several currencies share "kr", and "R" alone could be
+// anything. A currency whose symbol is its code (CHF) has none.
+var listSymbols = map[string]string{
+	"BGN": "лв", "CNY": "CN¥", "CZK": "Kč", "DKK": "kr", "HKD": "HK$", "HUF": "Ft",
+	"IDR": "Rp", "ILS": "₪", "ISK": "kr", "MXN": "MX$", "MYR": "RM", "NOK": "kr",
+	"PHP": "₱", "PLN": "zł", "RON": "lei", "RUB": "₽", "SEK": "kr", "SGD": "S$",
+	"THB": "฿", "TRY": "₺", "ZAR": "R",
+}
+
+// Label names a currency in a list: its symbol, then its ISO code ("€ EUR"),
+// or the code alone when it has no symbol of its own.
+func Label(currency string) string {
+	if symbol, ok := prettySymbols[currency]; ok {
+		return symbol + " " + currency
+	}
+	if symbol, ok := listSymbols[currency]; ok {
+		return symbol + " " + currency
+	}
+	return currency
+}
+
+// Pretty is how a price reads on the site: the symbol or ISO code first,
+// thousands grouped, and decimals only where the currency has them and the
+// amount needs them ("€10", "€9.99", "$1,299", "IDR 2,188,493"). Format keeps
+// itch.io's own layout for the places that must echo it; this is the one form
+// the interface uses.
+func (m Money) Pretty() string {
+	unit := pow10(exponent(m.Currency))
+	text := groupThousands(m.Minor / unit)
+	if frac := m.Minor % unit; unit > 1 && frac != 0 {
+		if frac < 0 {
+			frac = -frac
+		}
+		text = fmt.Sprintf("%s.%0*d", text, exponent(m.Currency), frac)
+	}
+	if symbol, ok := prettySymbols[m.Currency]; ok {
+		return symbol + text
+	}
+	return m.Currency + " " + text
+}
+
+func groupThousands(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	var out []byte
+	for i := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			out = append(out, ',')
+		}
+		out = append(out, s[i])
+	}
+	if neg {
+		return "-" + string(out)
+	}
+	return string(out)
 }

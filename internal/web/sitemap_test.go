@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/xml"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"itchgrep/internal/cache"
@@ -56,6 +57,7 @@ func TestSitemapListsFixedPagesAndTags(t *testing.T) {
 	assert.Contains(t, locs, "https://itchgrep.com/")
 	assert.Contains(t, locs, "https://itchgrep.com/about")
 	assert.Contains(t, locs, "https://itchgrep.com/stats")
+	assert.Contains(t, locs, "https://itchgrep.com/privacy")
 	assert.Contains(t, locs, "https://itchgrep.com/new")
 	assert.Contains(t, locs, "https://itchgrep.com/tag/pixel-art")
 	assert.Contains(t, locs, "https://itchgrep.com/tag/music")
@@ -77,4 +79,25 @@ func TestSitemapIsAvailableBeforeTheCacheLoads(t *testing.T) {
 		locs = append(locs, u.Loc)
 	}
 	assert.Contains(t, locs, "https://itchgrep.com/about", "the fixed pages exist regardless of the cache")
+}
+
+func TestAnEmptySitemapBuiltBeforeTheLoadIsNeverKeptOrCalledGoodForADay(t *testing.T) {
+	loaded := loadedLikeCache(t)
+	require.NoError(t, loaded.Close())
+	require.NoError(t, storage.PutTags([]models.Tag{{Slug: "pixel-art"}}))
+	c := cache.NewCache(36)
+	t.Cleanup(func() { _ = c.Close() })
+	h := NewHandler(c, 0, nil)
+
+	w := httptest.NewRecorder()
+	h.HandleSitemap(w, httptest.NewRequest(http.MethodGet, "/sitemap.xml", nil))
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	entries, _ := h.bodies.size()
+	assert.Zero(t, entries, "an empty sitemap is not remembered for the dataset that loads next")
+
+	require.NoError(t, c.RefreshDataCache())
+	w = httptest.NewRecorder()
+	h.HandleSitemap(w, httptest.NewRequest(http.MethodGet, "/sitemap.xml", nil))
+	assert.Contains(t, w.Header().Get("Cache-Control"), "public")
+	assert.Contains(t, w.Body.String(), "/tag/pixel-art")
 }

@@ -13,26 +13,26 @@ import (
 // pageHTML renders the search page inside the shared frame, the way a handler does.
 func pageHTML(t *testing.T, shell Shell) string {
 	t.Helper()
-	return render(t, Layout("T — ITCHGREP", shell, Index(Filters{}, sampleResults())))
+	return render(t, Layout("T — itchgrep", shell, Index(Filters{}, sampleResults())))
 }
 
 func TestSkipLinkIsTheFirstFocusableElementAndTargetsTheResults(t *testing.T) {
 	html := pageHTML(t, Shell{Search: true})
 
 	body := html[strings.Index(html, "<body>"):]
-	assert.True(t, strings.HasPrefix(body, `<body><a class="skip-link" href="#results">Skip to results</a>`),
+	assert.True(t, strings.HasPrefix(body, `<body><a class="ff-skip" href="#results">Skip to results</a>`),
 		"the skip link must be the first thing in <body>: %.120s", body)
 
 	// Nothing focusable precedes it.
-	before := body[:strings.Index(body, `<a class="skip-link"`)]
+	before := body[:strings.Index(body, `<a class="ff-skip"`)]
 	assert.NotContains(t, before, "<a ")
 	assert.NotContains(t, before, "<input")
 	assert.NotContains(t, before, "<button")
 }
 
 func TestSkipLinkOnOtherPagesGoesToMain(t *testing.T) {
-	html := render(t, Layout("About — ITCHGREP", Shell{}, About()))
-	assert.Contains(t, html, `<a class="skip-link" href="#main">Skip to content</a>`)
+	html := render(t, Layout("About — itchgrep", Shell{}, About(Freshness{}, Coverage{})))
+	assert.Contains(t, html, `<a class="ff-skip" href="#main">Skip to content</a>`)
 	assert.Contains(t, html, `<main id="main"`)
 }
 
@@ -41,10 +41,10 @@ func TestMastheadIsABannerOutsideMain(t *testing.T) {
 	// would land on the repeated masthead.
 	for name, content := range map[string]string{
 		"search": pageHTML(t, Shell{Search: true}),
-		"about":  render(t, Layout("T", Shell{}, About())),
+		"about":  render(t, Layout("T", Shell{}, About(Freshness{}, Coverage{}))),
 		"saved":  render(t, Layout("T", Shell{}, SavedPage())),
 	} {
-		header := strings.Index(content, `<header class="masthead">`)
+		header := strings.Index(content, `<header class="site-head`)
 		headerEnd := strings.Index(content, "</header>")
 		main := strings.Index(content, "<main")
 		require.True(t, header >= 0 && main >= 0, name)
@@ -57,12 +57,15 @@ func TestMastheadIsABannerOutsideMain(t *testing.T) {
 func TestPageContentIsNotWrappedTwice(t *testing.T) {
 	// The frame owns <main>; pages no longer open a #page-content of their own.
 	assert.NotContains(t, pageHTML(t, Shell{Search: true}), `id="page-content"`)
-	assert.NotContains(t, render(t, Layout("T", Shell{}, About())), `id="page-content"`)
+	assert.NotContains(t, render(t, Layout("T", Shell{}, About(Freshness{}, Coverage{}))), `id="page-content"`)
 }
 
 func TestResultsHeadingIsTheSkipTargetAndFocusTarget(t *testing.T) {
 	html := render(t, ResultsRegion(Filters{}, sampleResults()))
-	assert.Contains(t, html, `<h2 id="results" class="results-heading" tabindex="-1">Results</h2>`)
+	assert.Contains(t, html, `<h2 id="results" class="results-heading visually-hidden" tabindex="-1">Popular</h2>`,
+		"on the unfiltered front page the Sort menu already says Popular, so the heading is hidden but stays the target")
+	searched := render(t, ResultsRegion(Filters{Query: "x"}, sampleResults()))
+	assert.Contains(t, searched, `<h2 id="results" class="results-heading" tabindex="-1">`)
 
 	// The heading precedes the first card, so a card's <h3> sits under it.
 	assert.Less(t, strings.Index(html, `id="results"`), strings.Index(html, "<h3"))
@@ -80,8 +83,8 @@ func TestStatusRegionLivesOutsideTheSwappedRegion(t *testing.T) {
 		"empty on first load, so a fresh page announces nothing")
 
 	// The visible count must not also be a live region, or it announces twice.
-	count := html[strings.Index(html, `class="result-count"`):]
-	count = count[:strings.Index(count, "</span>")]
+	count := html[strings.Index(html, `class="results-heading`):]
+	count = count[:strings.Index(count, "</h2>")]
 	assert.NotContains(t, count, "role=")
 	assert.NotContains(t, html[:region], `<title>`, "no <title> in the body")
 }
@@ -90,10 +93,10 @@ func TestFragmentUpdatesTheStatusOutOfBandAndCarriesTheTitle(t *testing.T) {
 	f := Filters{Query: "knight"}.WithTag("pixel-art")
 	html := render(t, ResultsFragment(f, sampleResults()))
 
-	assert.True(t, strings.HasPrefix(html, "<title>knight, pixel-art — ITCHGREP</title>"), html[:80])
+	assert.True(t, strings.HasPrefix(html, "<title>knight, Pixel art — itchgrep</title>"), html[:80])
 	// innerHTML, not true: the live-region node must be kept, only its text set.
-	assert.Contains(t, html, `<p id="result-status" hx-swap-oob="innerHTML">2 assets for knight, pixel-art</p>`)
-	assert.Contains(t, html, `class="results-main"`)
+	assert.Contains(t, html, `<p id="result-status" hx-swap-oob="innerHTML">2 assets for knight, Pixel art</p>`)
+	assert.Contains(t, html, `class="results-layout"`)
 }
 
 func TestFirstPageFragmentRefreshesTheSearchBoxFilters(t *testing.T) {
@@ -133,16 +136,16 @@ func TestRegionAloneHasNoTitleOrOutOfBandNode(t *testing.T) {
 }
 
 func TestPageTitleDescribesEveryFilter(t *testing.T) {
-	assert.Equal(t, "ITCHGREP", PageTitle(Filters{}, ""))
-	assert.Equal(t, "knight — ITCHGREP", PageTitle(Filters{Query: "knight"}, ""))
-	assert.Equal(t, "pixel-art, not 3d, by LimeZu — ITCHGREP",
+	assert.Equal(t, "itchgrep", PageTitle(Filters{}, ""))
+	assert.Equal(t, "knight — itchgrep", PageTitle(Filters{Query: "knight"}, ""))
+	assert.Equal(t, "Pixel art, by LimeZu, without 3D — itchgrep",
 		PageTitle(Filters{}.WithTag("pixel-art").WithNotTag("3d").WithAuthor("LimeZu"), ""))
-	assert.Equal(t, "Free — ITCHGREP", PageTitle(Filters{Price: models.PricingFree}, ""))
-	assert.Equal(t, "similar to Tiny Swords — ITCHGREP", PageTitle(Filters{}.WithLike("42"), "Tiny Swords"))
-	assert.Equal(t, "similar to game 42 — ITCHGREP", PageTitle(Filters{}.WithLike("42"), ""),
+	assert.Equal(t, "Free — itchgrep", PageTitle(Filters{Price: models.PricingFree}, ""))
+	assert.Equal(t, "Similar to Tiny Swords — itchgrep", PageTitle(Filters{Like: "42"}, "Tiny Swords"))
+	assert.Equal(t, "Similar to game 42 — itchgrep", PageTitle(Filters{Like: "42"}, ""),
 		"an unknown source still changes the page, so it still shows")
 	// Sort and currency are reading aids, not a different result set.
-	assert.Equal(t, "ITCHGREP", PageTitle(Filters{Sort: models.SortTitle, Currency: "EUR"}, ""))
+	assert.Equal(t, "itchgrep", PageTitle(Filters{Sort: models.SortTitle, Currency: "EUR"}, ""))
 }
 
 func TestCardTitleIsAHeadingInsideTheLink(t *testing.T) {
@@ -150,21 +153,11 @@ func TestCardTitleIsAHeadingInsideTheLink(t *testing.T) {
 	html := render(t, AssetCard(Filters{}, asset, sampleResults().Rates))
 
 	assert.Contains(t, html, `<h3 class="asset-title">Tiny Swords</h3>`)
-	// The link is named by its content, which includes the visible description;
-	// aria-labelledby would drop it and fail WCAG 2.5.3.
+	// The link is named by its content (the title); aria-labelledby would drop
+	// the visible words from the name and fail WCAG 2.5.3.
 	assert.NotContains(t, html, "aria-labelledby")
 	assert.Less(t, strings.Index(html, `class="asset-link"`), strings.Index(html, "<h3"))
 	assert.Less(t, strings.Index(html, "<h3"), strings.Index(html, "</a>"))
-}
-
-func TestTagSidebarIsAnOpenDisclosure(t *testing.T) {
-	// Open in the markup: with scripting off the list is simply there. app.js
-	// folds it on a narrow screen; CSS hides the summary on a wide one.
-	html := render(t, TagSidebar(Filters{}, sampleResults()))
-	assert.Contains(t, html, `<details class="facets-details" open>`)
-	assert.Contains(t, html, `<summary class="facets-toggle">Filter by tag</summary>`)
-	assert.Less(t, strings.Index(html, "<summary"), strings.Index(html, "data-facet-search"))
-	assert.Less(t, strings.Index(html, "data-facet-search"), strings.Index(html, "</details>"))
 }
 
 func TestLoadMoreHasNoIdSoHtmxLeavesFocusAlone(t *testing.T) {
@@ -184,7 +177,7 @@ func TestSavedCardTemplateTitleIsAHeading(t *testing.T) {
 func TestBadPageOffersTheWayBack(t *testing.T) {
 	html := render(t, BadPage("/?tags=2d"))
 	assert.Contains(t, html, `class="notice"`)
-	assert.Contains(t, html, `<a href="/?tags=2d">Back to the first page</a>`)
+	assert.Contains(t, html, `<a class="btn" href="/?tags=2d">Back to the first page</a>`)
 }
 
 func TestNotReadyNoticeGivesNoOperatorAdvice(t *testing.T) {
@@ -208,7 +201,7 @@ func TestFragmentStatusSaysWhenResultsMatchAnyWord(t *testing.T) {
 	r.AnyWordFallback = true
 	html := render(t, ResultsFragment(Filters{Query: "pack loops"}, r))
 	assert.Contains(t, html, `<p id="result-status" hx-swap-oob="innerHTML">2 assets for pack loops. No results contain every word; showing results that match any word.</p>`)
-	assert.Contains(t, html, `<span class="result-note">No results contain every word; showing results that match any word.</span>`,
+	assert.Contains(t, html, `<p class="result-note">No results contain every word; showing results that match any word.</p>`,
 		"the visible note sits in the swapped region")
 
 	r.AnyWordFallback = false
@@ -221,8 +214,8 @@ func TestFullPageShowsTheAnyWordNote(t *testing.T) {
 	r := sampleResults()
 	r.AnyWordFallback = true
 	html := render(t, Index(Filters{Query: "pack loops"}, r))
-	note := strings.Index(html, `<span class="result-note">`)
+	note := strings.Index(html, `<p class="result-note">`)
 	require.True(t, note >= 0, "a full page load has no OOB status swap, so the note must be in the page")
-	assert.Greater(t, note, strings.Index(html, `class="result-count"`), "the note follows the count")
+	assert.Greater(t, note, strings.Index(html, `class="results-count"`), "the note follows the count")
 	assert.NotContains(t, html[note:note+120], "aria-live")
 }

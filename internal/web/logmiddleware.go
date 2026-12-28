@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"itchgrep/internal/metrics"
+	"itchgrep/pkg/models"
 	"itchgrep/pkg/money"
 
 	"github.com/go-chi/chi/v5"
@@ -95,7 +96,7 @@ func RequestLogger(trustProxy bool, trustedCIDRs []*net.IPNet, m *metrics.Counte
 			routePattern := chi.RouteContext(r.Context()).RoutePattern()
 
 			status := statusOr200(ww.Status())
-			m.RecordRequest(routePattern, isSearchRequest(r, routePattern), status)
+			m.RecordRequestTab(routePattern, isSearchRequest(r, routePattern), status, searchTab(r))
 
 			// Path only, never r.URL - the raw query may carry a search term
 			// the visitor typed, and that must never reach the log. The
@@ -182,9 +183,22 @@ func narrowingKey(v url.Values) string {
 	not := append([]string(nil), f.NotTags...)
 	sort.Strings(tags)
 	sort.Strings(not)
-	key := strings.Join([]string{f.Query, strings.Join(tags, ","), strings.Join(not, ","), f.Like, f.Author, f.Price}, "\x00")
-	if key == strings.Repeat("\x00", 5) {
+	key := strings.Join([]string{f.Query, strings.Join(tags, ","), strings.Join(not, ","), f.Like, f.Author, f.Price, f.Min, f.Max}, "\x00")
+	if key == strings.Repeat("\x00", 7) {
 		return ""
 	}
 	return key
+}
+
+// searchTab is the tab a request is limited to: the catalog parameter, read the
+// way the handlers read it, so only the two known values count and anything
+// else is the All tab. A constant comes back, never the request's own text.
+func searchTab(r *http.Request) string {
+	switch r.URL.Query().Get("kind") {
+	case models.KindAssets:
+		return models.KindAssets
+	case models.KindGames:
+		return models.KindGames
+	}
+	return ""
 }

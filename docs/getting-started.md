@@ -25,9 +25,9 @@ A few terms used throughout, defined once here:
 
 A search page at `http://localhost:8081`, running against a small,
 deliberately partial copy of the itch.io asset catalog that your own
-machine crawled in a couple of minutes — not the full ~108,000-asset index
-the production site serves, but the same code, doing the same thing, at a
-scale that doesn't take six hours.
+machine crawled in a couple of minutes — not the full index the production
+site serves, but the same code, doing the same thing, at a scale that doesn't
+take hours.
 
 ## Prerequisites
 
@@ -186,13 +186,13 @@ from whatever index `dataservice` has published. Run each in its own
 terminal window — you'll want to watch both.
 
 **Terminal 1 — start the crawler with a small page limit,** so it finishes
-in a couple of minutes instead of the roughly six hours a full crawl of the
+in a couple of minutes instead of the several hours a full crawl of the
 whole catalog takes:
 
 COMMAND: `SCRAPE_MAX_PAGES=40 task dataservice`
 Purpose: Starts the dataservice binary. Because no data has ever been
 published in this checkout yet, it begins crawling immediately, capped at
-40 pages total by `SCRAPE_MAX_PAGES` — see
+40 pages in each phase by `SCRAPE_MAX_PAGES` — see
 [docs/configuration.md](configuration.md#scrape_max_pages) for exactly what
 that variable does.
 When to use: The first time you run this project locally, or any time you
@@ -246,10 +246,14 @@ rather not install Go/templ/Task locally at all.
 Prerequisites: Docker and Docker Compose installed (see Prerequisites
 above). `templ generate` is **not** a separate step here — the container
 build runs it internally (see `Dockerfile.webserver`).
+The container build also strips the comments and extra whitespace from
+`app.css`, `app.js`, and `width.js` before embedding them, so the image
+serves smaller files than the commented sources `go run` serves. The
+repository files are not changed.
 Expected result: Interleaved logs from both services; the webserver
 answers at `http://localhost:62686` immediately (serving `503` until data
 exists — see below), and the dataservice starts a **full, unbounded crawl**
-by default — expect roughly six hours before real results appear, unless
+by default — expect several hours before real results appear, unless
 you set `SCRAPE_MAX_PAGES` first (see
 [docs/configuration.md](configuration.md#scrape_max_pages) — for this path,
 put it in a `.env` file next to `docker-compose.yml`, copied from
@@ -272,7 +276,7 @@ only about running it on your own machine.
 
 Right after starting, before any crawl has published data, the webserver
 answers the search pages (`/`, `/results`, `/tag/{slug}`, `/new`, `/feed`)
-with HTTP status `503 Service Unavailable` — `/about`, `/saved`, `/stats`,
+with HTTP status `503 Service Unavailable` — `/about`, `/privacy`, `/saved`, `/stats`,
 and `/healthz` still answer `200`, and `/readyz` answers `503 no data` — and
 logs:
 
@@ -285,11 +289,11 @@ rather than waiting on the crawl (which can take hours in production), and
 retries loading data every 15 seconds in the background. The moment
 `dataservice` publishes anything — even a small, partial crawl — the
 webserver notices within about 5 seconds and starts serving it, with no
-restart needed. [docs/troubleshooting.md](troubleshooting.md) covers how to
+restart needed. A publish that cannot be loaded (a corrupt index, an unreadable `assets.json`) never crashes the webserver: it keeps serving what it has, or the not-ready page, and retries the same unchanged files with a growing wait (5 seconds, doubling to a minute) while a changed file is tried at once. [docs/troubleshooting.md](troubleshooting.md) covers how to
 tell this apart from an actually broken index if it doesn't self-resolve.
 
 Once data lands, reloading `http://localhost:8081` shows a real, searchable
-page of itch.io game assets, a masthead stating how much of the catalog is
+page of itch.io assets (and games, once the games phase has published), a note at the foot of the page stating how much of the catalog is
 indexed and how old it is, and working search, tags, and filters — all
 running against the roughly 40-page slice from step 4, not the full
 catalog.

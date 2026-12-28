@@ -63,6 +63,7 @@ if [ "${status}" != "healthy" ]; then
 	echo "     docker run --rm -v \"\$(pwd)\":/git ${GIT_IMAGE} -c safe.directory=/git checkout <previous-commit>" >&2
 	echo "  3. Rebuild on the previous commit:" >&2
 	echo "     docker compose --profile public up -d --build" >&2
+	echo "  This covers the code only. After the first games publish, a rollback to a release without games also needs the data copy restored: see \"Rolling back past the first games publish\" in docs/deployment.md." >&2
 	exit 1
 fi
 

@@ -3,15 +3,15 @@
   "age": [
     [0, "less than an hour ago"],
     [3599, "less than an hour ago"],
-    [3600, "1 hour ago"],
-    [7199, "1 hour ago"],
-    [7200, "2 hours ago"],
+    [3600, "an hour ago"],
+    [7199, "an hour ago"],
+    [7200, "two hours ago"],
     [86399, "23 hours ago"],
     [86400, "yesterday"],
     [172799, "yesterday"],
-    [172800, "2 days ago"],
-    [259199, "2 days ago"],
-    [259200, "3 days ago"],
+    [172800, "two days ago"],
+    [259199, "two days ago"],
+    [259200, "three days ago"],
     [864000, "10 days ago"]
   ],
   "due": [
@@ -21,12 +21,12 @@
     [3599, "within the hour"],
     [3600, "in about an hour"],
     [7199, "in about an hour"],
-    [7200, "in about 2 hours"],
+    [7200, "in about two hours"],
     [86399, "in about 23 hours"],
     [86400, "tomorrow"],
     [172799, "tomorrow"],
-    [172800, "in about 2 days"],
-    [518400, "in about 6 days"]
+    [172800, "in about two days"],
+    [518400, "in about six days"]
   ],
   "staleNoSchedule": [
     [604799, false],

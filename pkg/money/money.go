@@ -59,7 +59,7 @@ var symbols = []struct {
 // hundred yen, not five yen. Treating them like dollars would inflate every
 // such price by a hundred.
 var zeroDecimal = map[string]bool{
-	"JPY": true, "KRW": true, "CLP": true, "ISK": true, "VND": true, "HUF": true,
+	"JPY": true, "KRW": true, "CLP": true, "ISK": true, "VND": true, "HUF": true, "IDR": true,
 }
 
 func exponent(currency string) int {
@@ -116,6 +116,11 @@ func Parse(display string) (Money, bool) {
 	return Money{Minor: minor, Currency: currency, Display: strings.TrimSpace(display)}, true
 }
 
+// dropSeparators strips the thousands separators from the whole part of an
+// amount. Built once: a Replacer builds its lookup tables on first use, and an
+// amount is parsed for every asset on every load and every price filter.
+var dropSeparators = strings.NewReplacer(".", "", ",", "")
+
 // toMinor converts a bare number, in either decimal convention, to minor units.
 //
 // The separators are genuinely ambiguous in isolation: "1,50" is one euro fifty
@@ -143,7 +148,7 @@ func toMinor(digits string, exp int) (int64, bool) {
 			whole, frac = digits[:sep], tail
 		}
 	}
-	whole = strings.NewReplacer(".", "", ",", "").Replace(whole)
+	whole = dropSeparators.Replace(whole)
 
 	value := int64(0)
 	if whole != "" {
@@ -184,3 +189,7 @@ func atoi(s string) (int64, bool) {
 	}
 	return out, true
 }
+
+// MinorDigits is how many decimal places a currency shows: two for most, none
+// for yen and won.
+func MinorDigits(currency string) int { return exponent(currency) }

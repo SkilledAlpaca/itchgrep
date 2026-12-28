@@ -139,6 +139,12 @@ func randomRequest(rng *rand.Rand, assets []models.Asset) SearchOptions {
 	if rng.Intn(2) == 0 {
 		o.Price = []string{models.PricingFree, models.PricingPaid, models.PricingUnder5, models.PricingUnder20}[rng.Intn(4)]
 	}
+	if rng.Intn(4) == 0 {
+		amounts := []string{"", "", "0", "0.5", "1", "4.5", "4.99", "5", "5.01", "10", "17.99", "19.99", "20", "49", "500", "1000", "abc"}
+		o.MinPrice = amounts[rng.Intn(len(amounts))]
+		o.MaxPrice = amounts[rng.Intn(len(amounts))]
+		o.Currency = []string{"", "", "EUR", "GBP", "JPY", "USD", "CHF"}[rng.Intn(7)]
+	}
 	o.Sort = []string{"", models.SortPopular, models.SortTitle, models.SortPrice, models.SortRecent, models.SortNew}[rng.Intn(6)]
 	if rng.Intn(6) == 0 {
 		o.MinFirstSeen = []int64{1, 1_710_000_000, 1_720_000_000, 1_730_000_000, 1_740_000_000}[rng.Intn(5)]
@@ -211,11 +217,11 @@ func compareWithSearchIndex(t *testing.T, c *Cache, assets []models.Asset, seed 
 		// both, so opts reach both sides unchanged.
 		got, err := c.Find(opts)
 		require.NoError(t, err, desc)
-		indexOpts := opts
+		indexOpts := c.resolvePriceRange(opts, c.cur.hasPriceBands)
 		for _, n := range normalize {
 			n(&indexOpts)
 		}
-		want, err := c.searchIndex(indexOpts, false)
+		want, err := c.referenceSearch(indexOpts)
 		require.NoError(t, err, desc)
 
 		if exact {
@@ -254,7 +260,7 @@ func compareWithSearchIndex(t *testing.T, c *Cache, assets []models.Asset, seed 
 func TestEngineMatchesSearchIndex(t *testing.T) {
 	assets := parityAssets(20261031, 3000, true)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	require.NotNil(t, c.eng)
+	require.NotNil(t, c.cur.eng)
 	compareWithSearchIndex(t, c, assets, 7, 800, true)
 }
 
@@ -279,7 +285,7 @@ func TestEngineMatchesSearchIndexUnfiltered(t *testing.T) {
 				opts := SearchOptions{Sort: sortKey, Page: page, NoFacets: nofacets}
 				got, err := c.Find(opts)
 				require.NoError(t, err)
-				want, err := c.searchIndex(opts, false)
+				want, err := c.referenceSearch(opts)
 				require.NoError(t, err)
 				desc := fmt.Sprintf("%+v", opts)
 				assert.Equal(t, ids(want), ids(got), desc)
@@ -299,7 +305,7 @@ func TestEngineNewMatchesSearchIndex(t *testing.T) {
 	opts := SearchOptions{MinFirstSeen: 1, Sort: models.SortNew, Limit: 72, Page: 1, NoFacets: true}
 	got, err := c.Find(opts)
 	require.NoError(t, err)
-	want, err := c.searchIndex(opts, false)
+	want, err := c.referenceSearch(opts)
 	require.NoError(t, err)
 	assert.Len(t, got.Assets, 72)
 	assert.Equal(t, ids(want), ids(got))
@@ -320,7 +326,7 @@ func TestEngineHandlesPageNumberOverflow(t *testing.T) {
 func TestEngineMatchesSearchIndexWithoutPriceBands(t *testing.T) {
 	assets := parityAssets(41, 2000, true)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.hasPriceBands = false
+	c.cur.hasPriceBands = false
 	compareWithSearchIndex(t, c, assets, 17, 400, true, func(o *SearchOptions) {
 		if o.Price == models.PricingUnder5 || o.Price == models.PricingUnder20 {
 			o.Price = ""
@@ -333,7 +339,7 @@ func TestEngineMatchesSearchIndexWithoutPriceBands(t *testing.T) {
 func TestEngineMatchesSearchIndexWithoutRecency(t *testing.T) {
 	assets := parityAssets(43, 2000, true)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.hasRecency = false
+	c.cur.hasRecency = false
 	compareWithSearchIndex(t, c, assets, 19, 400, true, func(o *SearchOptions) {
 		if o.Sort == models.SortRecent {
 			o.Sort = models.SortPopular
@@ -347,14 +353,14 @@ func TestEngineMatchesSearchIndexWithoutRecency(t *testing.T) {
 func TestEngineMatchesSearchIndexWithAVocabularyLargerThanTheFacet(t *testing.T) {
 	assets := parityAssetsVocab(47, 4000, true, 320)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	require.Greater(t, len(c.tagCatalog), maxFacetTags, "the fixture must exceed the facet size")
+	require.Greater(t, len(c.cur.tagCatalog), maxFacetTags, "the fixture must exceed the facet size")
 	compareWithSearchIndex(t, c, assets, 23, 400, true)
 
 	for _, sortKey := range []string{models.SortTitle, models.SortPrice, models.SortRecent} {
 		opts := SearchOptions{Sort: sortKey, Page: 1}
 		got, err := c.Find(opts)
 		require.NoError(t, err)
-		want, err := c.searchIndex(opts, false)
+		want, err := c.referenceSearch(opts)
 		require.NoError(t, err)
 		assert.Len(t, got.Tags, maxFacetTags)
 		assert.Equal(t, want.Tags, got.Tags, "unfiltered "+sortKey)
@@ -385,7 +391,7 @@ func TestEngineMatchesSearchIndexForLikeWithALimit(t *testing.T) {
 		}
 		got, err := c.Find(opts)
 		require.NoError(t, err)
-		want, err := c.searchIndex(opts, false)
+		want, err := c.referenceSearch(opts)
 		require.NoError(t, err)
 		desc := fmt.Sprintf("%+v", opts)
 		assert.Equal(t, ids(want), ids(got), desc)
@@ -402,4 +408,87 @@ func TestEngineMatchesSearchIndexForLikeWithALimit(t *testing.T) {
 		}
 	}
 	assert.Greater(t, checked, 60)
+}
+
+// TestPriceRangesMatchOnBothPaths holds a table of ranges to the in-memory
+// engine and to the search index, with the answer each must give: free items,
+// unreadable prices, exact boundaries in dollars and in other currencies, an
+// open end on either side, swapped ends, and hostile text.
+func TestPriceRangesMatchOnBothPaths(t *testing.T) {
+	assets := []models.Asset{
+		{GameId: "free", Title: "Free", InvPopularity: 1},
+		{GameId: "p099", Title: "A", Price: "$0.99", InvPopularity: 2},
+		{GameId: "p5", Title: "B", Price: "$5", InvPopularity: 3},
+		{GameId: "p501", Title: "C", Price: "$5.01", InvPopularity: 4},
+		{GameId: "p20", Title: "D", Price: "$20", InvPopularity: 5},
+		{GameId: "e450", Title: "E", Price: "4.50€", InvPopularity: 6},
+		{GameId: "g3", Title: "F", Price: "£3.00", InvPopularity: 7},
+		{GameId: "y500", Title: "G", Price: "¥500", InvPopularity: 8},
+		{GameId: "weird", Title: "H", Price: "weird", InvPopularity: 9},
+		{GameId: "pwyw0", Title: "I", Price: "$0", PayWhatYouWant: true, InvPopularity: 10},
+	}
+	c := newLoadedCacheFromAssets(t, 36, assets)
+	require.True(t, c.cur.hasPriceBands)
+
+	cases := []struct {
+		name          string
+		min, max, cur string
+		want          []string
+	}{
+		{"both ends, boundaries inclusive", "5", "20", "", []string{"p5", "p501", "p20"}},
+		{"min only is and up, and excludes the unreadable", "5", "", "", []string{"p5", "p501", "p20"}},
+		{"max only is up to, free included", "", "5", "", []string{"free", "p099", "p5", "e450", "g3", "y500", "pwyw0"}},
+		{"max zero is only the free", "", "0", "", []string{"free", "pwyw0"}},
+		{"min zero is no minimum", "0", "5", "", []string{"free", "p099", "p5", "e450", "g3", "y500", "pwyw0"}},
+		{"min above zero leaves the free out", "0.5", "1", "", []string{"p099"}},
+		{"swapped ends", "20", "5", "", []string{"p5", "p501", "p20"}},
+		{"non-canonical spelling is the same range", "5.00", "20.0", "", []string{"p5", "p501", "p20"}},
+		{"hostile ends are ignored", "-5", "1e3", "", []string{"free", "p099", "p5", "p501", "p20", "e450", "g3", "y500", "weird", "pwyw0"}},
+		{"one hostile end leaves the other", "NaN", "5", "", []string{"free", "p099", "p5", "e450", "g3", "y500", "pwyw0"}},
+		{"euros: an item at exactly the typed amount", "4.5", "4.5", "EUR", []string{"e450"}},
+		{"pounds: an item at exactly the typed amount", "3", "3", "GBP", []string{"g3"}},
+		{"yen has no cents", "500", "500", "JPY", []string{"y500"}},
+		{"above everything", "1000", "", "", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := SearchOptions{MinPrice: tc.min, MaxPrice: tc.max, Currency: tc.cur, Page: 1}
+			viaEngine, err := c.Find(opts)
+			require.NoError(t, err)
+			resolved := c.resolvePriceRange(opts, true)
+			viaIndex, err := c.referenceSearch(resolved)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.want, ids(viaEngine), "engine")
+			assert.ElementsMatch(t, tc.want, ids(viaIndex), "index")
+			assert.Equal(t, viaIndex.Total, viaEngine.Total)
+		})
+	}
+}
+
+func TestAPriceRangeReplacesAPresetAndDropsWithoutDollarPrices(t *testing.T) {
+	assets := []models.Asset{
+		{GameId: "a", Title: "A", Price: "$3", InvPopularity: 1},
+		{GameId: "b", Title: "B", Price: "$30", InvPopularity: 2},
+	}
+	c := newLoadedCacheFromAssets(t, 36, assets)
+	got, err := c.Find(SearchOptions{Price: models.PricingUnder5, MinPrice: "10", Page: 1})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"b"}, ids(got), "the range wins over the preset")
+
+	c.cur.hasPriceBands = false
+	got, err = c.Find(SearchOptions{MinPrice: "10", Page: 1})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a", "b"}, ids(got), "an index with no dollar prices ignores the range, as it does the bands")
+}
+
+func TestPriceRangesAreSeparateEntriesInTheHitCache(t *testing.T) {
+	c := newLoadedCacheFromAssets(t, 36, []models.Asset{{GameId: "a", Title: "A", Price: "$3", InvPopularity: 1}})
+	key := func(o SearchOptions) string { return hitKey(c.resolvePriceRange(o, true)) }
+
+	assert.NotEqual(t, key(SearchOptions{}), key(SearchOptions{MinPrice: "5"}))
+	assert.NotEqual(t, key(SearchOptions{MinPrice: "5"}), key(SearchOptions{MaxPrice: "5"}))
+	assert.NotEqual(t, key(SearchOptions{MinPrice: "5"}), key(SearchOptions{MinPrice: "5", Currency: "EUR"}), "5 euros is not 5 dollars")
+	assert.Equal(t, key(SearchOptions{MinPrice: "5"}), key(SearchOptions{MinPrice: "5.00", Currency: "bogus"}), "equal ranges share an entry")
+	assert.Equal(t, key(SearchOptions{MinPrice: "5", MaxPrice: "20"}), key(SearchOptions{MinPrice: "20", MaxPrice: "5"}))
+	assert.Equal(t, key(SearchOptions{}), key(SearchOptions{Currency: "EUR"}), "a currency alone changes nothing about the matches")
 }

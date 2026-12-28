@@ -1,0 +1,75 @@
+package templates
+
+// PrivacyUpdated is the date shown on the privacy policy, and PrivacyUpdatedISO
+// the same date for machines. Change both whenever the text below changes.
+const (
+	PrivacyUpdated    = "December 28, 2026"
+	PrivacyUpdatedISO = "2026-12-28"
+)
+
+// ContactEmail is the address every FleeceForge site gives for questions.
+const ContactEmail = "contact@fleeceforge.com"
+
+// Privacy is the privacy policy: short, in plain words, and every sentence a
+// statement about what the code does. What backs each one:
+//   - logs: AnonymizeIP and RequestLogger in internal/web, ADR 0007
+//   - a month of logs: scripts/itchgrep-logrotate.conf
+//   - totals only: internal/metrics
+//   - what the browser keeps: the localStorage and sessionStorage keys in app.js
+//   - other companies: the hosts the Content-Security-Policy allows
+//     (internal/web/secheaders.go)
+//
+// A change to any of those needs a change here.
+templ Privacy() {
+	<div class="about-page">
+		<div class="about-intro">
+			<h1 class="page-title">Privacy Policy</h1>
+			<p class="policy-updated">Last updated <time datetime={ PrivacyUpdatedISO }>{ PrivacyUpdated }</time></p>
+			<p class="about-lede">itchgrep has no accounts, no ads, and no cookies of its own, and it doesn’t sell your information. This policy covers itchgrep.com, which FleeceForge&trade; runs.</p>
+		</div>
+		<section class="about-row" aria-labelledby="privacy-logs">
+			<h2 id="privacy-logs">What the Site Records</h2>
+			<div class="about-text">
+				<p>For each request, the server logs the time, the page address without your search, a shortened IP address, and the browser name your browser sends. The words you search for are never logged, but the tags and filters you choose can be.</p>
+				<p>The logs are for keeping the site running and stopping abuse. Old ones are deleted automatically, usually after about a month.</p>
+				<p>The <a href="/stats">Stats page</a> uses totals only, such as searches per day.</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="privacy-browser">
+			<h2 id="privacy-browser">What Stays in Your Browser</h2>
+			<div class="about-text">
+				<p>Your saved items and display choices, such as light or dark, are stored in your browser and never sent to itchgrep. Clearing this site’s data in your browser removes them.</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="privacy-others">
+			<h2 id="privacy-others">Other Companies</h2>
+			<div class="about-text">
+				<p><strong>Cloudflare</strong> delivers and protects the site, so your full IP address and the pages and searches you open pass through it. It may also count visits, without cookies. See
+					<a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">Cloudflare’s privacy policy
+						@NewTabHint()
+					</a>.
+				</p>
+				<p><strong>itch.io</strong> hosts the cover images, so your browser loads them from itch.io, which can see your IP address and that you came from itchgrep. Listings also open on itch.io. See
+					<a href="https://itch.io/docs/legal/privacy-policy" target="_blank" rel="noopener">itch.io’s privacy policy
+						@NewTabHint()
+					</a>.
+				</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="privacy-choices">
+			<h2 id="privacy-choices">Your Choices</h2>
+			<div class="about-text">
+				<p>You can search without an account, block cover images, or turn off JavaScript, and search still works. To ask about your information or have it deleted, email us. Because the logs hold only shortened IP addresses, we usually can’t tell which entries are yours.</p>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="privacy-contact">
+			<h2 id="privacy-contact">Changes and Contact</h2>
+			<div class="about-text">
+				<p>If this policy changes, the new version appears here with a new date.</p>
+				<!--email_off-->
+				<p>Questions? Email <a href={ templ.SafeURL("mailto:" + ContactEmail) }>{ ContactEmail }</a>.</p>
+				<!--/email_off-->
+			</div>
+		</section>
+	</div>
+}

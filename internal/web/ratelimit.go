@@ -4,11 +4,14 @@ import (
 	"container/list"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"itchgrep/internal/config"
 	"itchgrep/internal/logging"
+	"itchgrep/internal/web/static"
+	"itchgrep/internal/web/templates"
 )
 
 // TrustProxyHeaders is read once and shared by everything that needs to agree
@@ -232,14 +235,62 @@ func RateLimitedGroupMarker(next http.Handler) http.Handler {
 // Middleware rejects requests over the limit with 429 and a Retry-After.
 func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isImmutableStatic(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !l.allow(l.client(r)) {
 			w.Header().Set("Retry-After", "1")
 			// Never cache a rejection: an edge cache that stored this would
 			// serve it to everyone until it expired.
 			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "Too many requests", http.StatusTooManyRequests)
+			tooManyRequests(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// isImmutableStatic reports whether r asks for a fingerprinted static file at
+// its current hash. The shell loads about eleven of those on a first visit, and
+// counting them would let two quick first visits behind one address drain the
+// shared bucket and 429 the stylesheet. They are served from memory and their
+// bytes can never change, so they cost nothing worth limiting; the bare and
+// stale names, which are not immutable, and every other route still draw a token.
+func isImmutableStatic(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	// The router matches on RawPath when it is set, and Path is the decoded
+	// form, so "/%73tatic/..." would read as static here and as nothing there.
+	// Any escaped path is simply not exempt.
+	if r.URL.RawPath != "" {
+		return false
+	}
+	rel, ok := strings.CutPrefix(r.URL.Path, "/static/")
+	if !ok {
+		return false
+	}
+	_, immutable, found := static.Resolve(rel)
+	return found && immutable
+}
+
+// tooManyRequests answers a rejected request. A person following a link gets
+// the site's own page, in the shell, with a way forward; an htmx fragment gets
+// the notice alone (a whole page nested in the results region would be worse
+// than the plain text it replaces); anything else (a script, a probe, an
+// asset) keeps the plain text, which costs nothing to render.
+func tooManyRequests(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Header.Get("HX-Request") == "true":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		templates.TooManyRequests().Render(r.Context(), w)
+	case strings.Contains(r.Header.Get("Accept"), "text/html"):
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		templates.Layout("Too Many Requests — itchgrep", templates.Shell{Build: BuildID()}, templates.TooManyRequests()).Render(r.Context(), w)
+	default:
+		http.Error(w, "Too many requests", http.StatusTooManyRequests)
+	}
 }

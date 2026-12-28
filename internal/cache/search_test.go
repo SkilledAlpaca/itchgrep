@@ -48,7 +48,7 @@ func newLoadedCache(t *testing.T, pageSize int64) *Cache {
 	c := newLoadedCacheFromAssets(t, pageSize, fixtures())
 	// Through the real probe rather than hardcoded, so the fixture also asserts
 	// that an index built the normal way is recognized as carrying PriceUSD.
-	require.True(t, c.hasPriceBands)
+	require.True(t, c.cur.hasPriceBands)
 	return c
 }
 
@@ -63,39 +63,49 @@ func newLoadedCacheFromAssets(t *testing.T, pageSize int64, assets []models.Asse
 	// logging a failed stat on every call.
 	require.NoError(t, storage.PutAssets(assets))
 
-	index, err := bleve.New(storage.IndexPath(), storage.IndexMapping())
+	writer, err := bleve.New(storage.IndexPath(), storage.IndexMapping())
 	require.NoError(t, err)
-	t.Cleanup(func() { index.Close() })
-
-	batch := index.NewBatch()
+	batch := writer.NewBatch()
 	for _, a := range assets {
 		require.NoError(t, batch.Index(a.GameId, models.NewIndexedAsset(a, priceUSD(a))))
 	}
-	require.NoError(t, index.Batch(batch))
+	require.NoError(t, writer.Batch(batch))
+	require.NoError(t, writer.Close())
+	// Opened the way the cache opens it, read-only: the document numbers the
+	// searches rely on hold only for an index nothing writes to.
+	index, err := bleve.OpenUsing(storage.IndexPath(), map[string]interface{}{"read_only": true})
+	require.NoError(t, err)
+	t.Cleanup(func() { index.Close() })
 
-	// The data is in popularity order, as doRefresh leaves it, and stably so:
-	// the index above was written in the order given, and a tie in InvPopularity
-	// is broken by that order.
+	// The data is in popularity order, as doRefresh leaves it, and stably so: a
+	// tie in InvPopularity keeps the order the list was given in.
 	data := slices.Clone(assets)
 	slices.SortStableFunc(data, func(a, b models.Asset) int { return cmp.Compare(a.InvPopularity, b.InvPopularity) })
 
 	c := NewCache(pageSize)
-	c.index = index
-	c.data = data
-	c.dataMap = make(map[string]int, len(data))
+	c.cur.index = index
+	c.cur.data = data
+	c.cur.dataMap = make(map[string]int, len(data))
 	for i, a := range data {
-		c.dataMap[a.GameId] = i
+		c.cur.dataMap[a.GameId] = i
 	}
-	c.eng = buildEngine(data, storedRates)
-	c.tagCatalog = tagHistogram(data)
-	c.tagCounts = topTags(c.tagCatalog)
-	c.rates = storedRates
-	c.hasRecency = true
-	c.hasPriceBands = indexHasPriceUSD(index)
+	c.cur.eng = buildEngine(data, storedRates)
+	c.cur.docs, err = buildDocMap(index, data, c.cur.dataMap, c.cur.eng, true, true)
+	require.NoError(t, err)
+	c.cur.tagCatalog = tagHistogram(data)
+	c.cur.tagCounts = topTags(c.cur.tagCatalog)
+	c.loadTagStats(nil)
+	c.cur.rates = storedRates
+	c.cur.hasRecency = true
+	c.cur.hasPriceBands = indexHasPriceUSD(index)
 	// Ahead of what is on disk, so the cache is never judged stale and never
 	// reloads itself mid-test - which would quietly undo the index a test
 	// deliberately removed.
-	c.dataUpdatedTime = time.Now().Add(time.Hour)
+	c.cur.dataUpdatedTime = time.Now().Add(time.Hour)
+	// And not looked at again for the length of any test: a refresh now runs in
+	// the background, and one that failed (the index is open already) or landed
+	// would change the hand-built dataset under the test.
+	c.lastExpiryCheck = time.Now().Add(24 * time.Hour)
 	return c
 }
 
@@ -203,7 +213,7 @@ func TestUnfilteredBrowseSkipsTheIndexEntirely(t *testing.T) {
 	// sitting sorted in memory. Proven by removing the index: if the browse
 	// path touched it, this would fail rather than serve.
 	c := newLoadedCache(t, 2)
-	c.index = nil
+	c.cur.index = nil
 
 	got, err := c.Find(SearchOptions{Page: 2})
 	require.NoError(t, err)
@@ -243,7 +253,7 @@ func TestNoFacetsSkipsTheSidebarButNotTheMatches(t *testing.T) {
 }
 
 func TestGlobalTagCountsAreOrderedAndStable(t *testing.T) {
-	got := countTags(fixtures())
+	got := topTags(tagHistogram(fixtures()))
 	require.NotEmpty(t, got)
 	assert.Equal(t, models.Tag{Slug: "2d", Count: 3}, got[0])
 	for i := 1; i < len(got); i++ {
@@ -374,7 +384,7 @@ func TestRecencyFallsBackWhenTheDataCannotSupportIt(t *testing.T) {
 	// An index published before the crawl collected ranks has none at all.
 	// Ordering by "no rank" would present arbitrary order as a recency listing.
 	c := newLoadedCache(t, 36)
-	c.hasRecency = false
+	c.cur.hasRecency = false
 
 	got, err := c.Find(SearchOptions{Sort: models.SortRecent, Page: 1})
 	require.NoError(t, err)
@@ -387,7 +397,7 @@ func TestBoundedPriceFiltersFallBackWhenTheIndexCannotSupportThem(t *testing.T) 
 	// clause answers the rest of the URL instead, which is the reading a visitor
 	// would recognize. Free and paid are unaffected - they need no conversion.
 	c := newLoadedCache(t, 36)
-	c.hasPriceBands = false
+	c.cur.hasPriceBands = false
 
 	for _, price := range []string{models.PricingUnder5, models.PricingUnder20} {
 		got, err := c.Find(SearchOptions{Price: price, Page: 1})
@@ -495,8 +505,17 @@ func TestAHitWithNoAssetBehindItIsDroppedNotRendered(t *testing.T) {
 	// independently, so a crawl publishing between the two reads leaves them
 	// describing slightly different datasets. A zero-value Asset renders as a
 	// card with no title, no link and no thumbnail; one fewer result is better.
-	c := newLoadedCache(t, 36)
-	delete(c.dataMap, "1")
+	//
+	// The index has all five fixtures and the asset list four of them: the
+	// dataset the cache loads (the mapping is built from the opened index, so it
+	// is what knows the document has no asset).
+	t.Setenv("DATA_DIR", t.TempDir())
+	assets := fixtures()
+	replaceIndexDir(t, assets)
+	require.NoError(t, storage.PutAssets(assets[1:]))
+	c := NewCache(36)
+	t.Cleanup(func() { _ = c.Close() })
+	require.NoError(t, c.RefreshDataCache())
 
 	got, err := c.Find(SearchOptions{Query: "art", Page: 1})
 
@@ -507,17 +526,37 @@ func TestAHitWithNoAssetBehindItIsDroppedNotRendered(t *testing.T) {
 	}
 	assert.EqualValues(t, 3, got.Total, "the count still reflects what the index matched")
 	assert.Len(t, got.Assets, 2, "one hit had nothing behind it")
+	tags, err := c.TagCounts(SearchOptions{Query: "art"})
+	require.NoError(t, err)
+	counts := map[string]int64{}
+	for _, tag := range tags {
+		counts[tag.Slug] = tag.Count
+	}
+	assert.EqualValues(t, 1, counts["pixel-art"], "the dropped hit's tags are not counted: only asset 4 carries this one now")
+	assert.NotContains(t, counts, "tileset", "only the dropped hit carried this one")
 }
 
-func TestLikeFindsTagOverlapAndExcludesTheSource(t *testing.T) {
-	// Asset 1 is tagged {2d, pixel-art, tileset}. 4 shares two of those, 2
-	// shares one; 3 and 5 share none. The source itself must never appear,
-	// even though it necessarily overlaps its own tags completely.
+func TestAMatchTheMappingCannotPlaceFailsTheSearchInsteadOfShowingAnotherAsset(t *testing.T) {
+	// A mapping that does not cover the index (a document number past its end)
+	// would, read carelessly, show whatever sits at the wrong place. The load-time
+	// check refuses such a dataset; this is the guard behind it.
+	c := newLoadedCache(t, 36)
+	c.cur.docs.pos = c.cur.docs.pos[:1]
+
+	_, err := c.Find(SearchOptions{Query: "art", Page: 1})
+	assert.ErrorIs(t, err, errNoDocument)
+}
+
+func TestLikeFindsTwoSharedTagsAndExcludesTheSource(t *testing.T) {
+	// Asset 1 is tagged {2d, pixel-art, tileset}. 4 shares two of those and is
+	// close enough; 2 shares only one, which is not enough for a source with
+	// three tags; 3 and 5 share none. The source itself must never appear, even
+	// though it necessarily overlaps its own tags completely.
 	c := newLoadedCache(t, 36)
 
 	got, err := c.Find(SearchOptions{Like: "1", Page: 1})
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"2", "4"}, ids(got))
+	assert.Equal(t, []string{"4"}, ids(got))
 	assert.NotContains(t, ids(got), "1", "the source asset must exclude itself")
 }
 
@@ -529,14 +568,18 @@ func TestLikeCarriesTheSourceTitleForTheChip(t *testing.T) {
 	assert.Equal(t, "Pixel Art Tileset", got.LikeTitle)
 }
 
-func TestLikeDefaultsToPopularity(t *testing.T) {
-	// No query alongside it, so the existing "no query -> popular" default
-	// applies: 2 (InvPopularity 2) before 4 (InvPopularity 4).
-	c := newLoadedCache(t, 36)
+func TestLikeDefaultsToTheLikenessNotPopularity(t *testing.T) {
+	// 6 is less popular than 4, but it shares the same two tags and carries
+	// nothing else, so it is closer to 1 than 4, which also carries "icons".
+	assets := append(fixtures(), models.Asset{GameId: "6", Title: "Pixel Art Set", Tags: []string{"2d", "pixel-art"}, InvPopularity: 9})
+	c := newLoadedCacheFromAssets(t, 36, assets)
 
 	got, err := c.Find(SearchOptions{Like: "1", Page: 1})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"2", "4"}, ids(got))
+	assert.Equal(t, []string{"6", "4"}, ids(got))
+	got, err = c.Find(SearchOptions{Like: "1", Sort: models.SortPopular, Page: 1})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"4", "6"}, ids(got), "asked for popularity, 4 is the more popular")
 }
 
 func TestLikeOnAnUnknownIdIsEmptyNotAnError(t *testing.T) {
@@ -551,12 +594,15 @@ func TestLikeOnAnUnknownIdIsEmptyNotAnError(t *testing.T) {
 }
 
 func TestLikeCombinesWithOtherFiltersAsAConjunct(t *testing.T) {
-	// Of the two assets similar to 1 (2 and 4), only 2 also carries "sprites".
+	// The one asset similar to 1 is 4, which carries "icons" and not "sprites".
 	c := newLoadedCache(t, 36)
 
-	got, err := c.Find(SearchOptions{Like: "1", Tags: []string{"sprites"}, Page: 1})
+	got, err := c.Find(SearchOptions{Like: "1", Tags: []string{"icons"}, Page: 1})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"2"}, ids(got))
+	assert.Equal(t, []string{"4"}, ids(got))
+	got, err = c.Find(SearchOptions{Like: "1", Tags: []string{"sprites"}, Page: 1})
+	require.NoError(t, err)
+	assert.Empty(t, got.Assets)
 }
 
 func TestLikeOnASourceWithNoTagsMatchesNothing(t *testing.T) {
@@ -573,6 +619,7 @@ func TestLikeOnASourceWithNoTagsMatchesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got.Assets)
 	assert.Equal(t, "No Tags At All", got.LikeTitle, "the title is still known even though nothing matched")
+	assert.True(t, got.LikeNoTags, "and the page can say why")
 }
 
 func TestDescribeNeverIncludesTheQueryText(t *testing.T) {

@@ -28,7 +28,7 @@ import (
 	"itchgrep/pkg/models"
 )
 
-// daysKept is the width of the ring the /stats activity grid walks.
+// daysKept is the width of the ring the /stats searches-per-day chart reads.
 const daysKept = models.DaysKept
 
 const secondsPerDay = 24 * 60 * 60
@@ -52,6 +52,7 @@ const (
 	routeFeed    = "/feed"
 	routeTag     = "/tag/{slug}"
 	routeSaved   = "/saved"
+	routePrivacy = "/privacy"
 )
 
 // Counters is the live, concurrently-updated state. sync/atomic for the
@@ -69,12 +70,16 @@ type Counters struct {
 	base Snapshot
 
 	total, index, results, about, stats, static atomic.Uint64
-	newRoute, feed, tag, saved, other           atomic.Uint64
+	newRoute, feed, tag, saved, privacy, other  atomic.Uint64
 	searches                                    atomic.Uint64
 	probes                                      atomic.Uint64 // internal only: feeds the aggregate log line, never the page
 
 	mu   sync.Mutex // guards days only
 	days [daysKept]models.DayBucket
+
+	// tabsSince is the UTC epoch day counting by tab began (see
+	// models.Traffic.TabsSince). Set once in New or Restore, never changed.
+	tabsSince int64
 }
 
 // Snapshot is a point-in-time, immutable read of the counters - what the
@@ -85,16 +90,19 @@ type Snapshot struct {
 	FirstSeen time.Time
 
 	Total, Index, Results, About, Stats, Static uint64
-	New, Feed, Tag, Saved, Other                uint64
+	New, Feed, Tag, Saved, Privacy, Other       uint64
 	Searches                                    uint64
 
 	Days [daysKept]models.DayBucket
+
+	// TabsSince is the UTC epoch day counting by tab began.
+	TabsSince int64
 }
 
 // New starts a Counters with nothing restored: counting begins now.
 func New() *Counters {
 	now := time.Now()
-	return &Counters{started: now, firstSeen: now}
+	return &Counters{started: now, firstSeen: now, tabsSince: now.UTC().Unix() / secondsPerDay}
 }
 
 // Restore reads traffic.json and resumes counting from it, falling back to
@@ -111,10 +119,13 @@ func Restore() *Counters {
 	if !t.FirstSeen.IsZero() {
 		c.firstSeen = t.FirstSeen
 	}
+	if t.TabsSince > 0 {
+		c.tabsSince = t.TabsSince
+	}
 	c.base = Snapshot{
 		Total: t.Total, Index: t.Index, Results: t.Results,
 		About: t.About, Stats: t.Stats, Static: t.Static,
-		New: t.New, Feed: t.Feed, Tag: t.Tag, Saved: t.Saved, Other: t.Other,
+		New: t.New, Feed: t.Feed, Tag: t.Tag, Saved: t.Saved, Privacy: t.Privacy, Other: t.Other,
 		Searches: t.Searches,
 	}
 
@@ -146,6 +157,14 @@ func (c *Counters) restoreDays(days [daysKept]models.DayBucket, now time.Time) {
 // A nil receiver is a no-op, so the request path can call this unconditionally
 // even where a *Counters is optional.
 func (c *Counters) RecordRequest(routePattern string, search bool, status int) {
+	c.RecordRequestTab(routePattern, search, status, "")
+}
+
+// RecordRequestTab is RecordRequest that also knows which tab a search was
+// limited to: models.KindAssets, models.KindGames, or "" for the All tab (and
+// for any search that names no tab). The tab is one of those three constants,
+// chosen by the caller, never text from the request.
+func (c *Counters) RecordRequestTab(routePattern string, search bool, status int, tab string) {
 	if c == nil {
 		return
 	}
@@ -169,6 +188,8 @@ func (c *Counters) RecordRequest(routePattern string, search bool, status int) {
 		c.tag.Add(1)
 	case routeSaved:
 		c.saved.Add(1)
+	case routePrivacy:
+		c.privacy.Add(1)
 	default:
 		// Everything not classified above - robots.txt, sitemap.xml,
 		// opensearch.xml, security.txt, an unmatched path arriving as "" -
@@ -189,7 +210,7 @@ func (c *Counters) RecordRequest(routePattern string, search bool, status int) {
 	if search && status == http.StatusOK &&
 		(routePattern == routeIndex || routePattern == routeResults || routePattern == routeTag) {
 		c.searches.Add(1)
-		c.bumpDay(time.Now())
+		c.bumpDay(time.Now(), tab)
 	}
 }
 
@@ -207,7 +228,7 @@ func (c *Counters) RecordProbe() {
 // that slot first if it belongs to a different day than what is stored there
 // - the ring is daysKept slots wide but time keeps moving, so slot N belongs
 // to whichever day last wrote it.
-func (c *Counters) bumpDay(now time.Time) {
+func (c *Counters) bumpDay(now time.Time, tab string) {
 	epochDay := now.UTC().Unix() / secondsPerDay
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -216,6 +237,12 @@ func (c *Counters) bumpDay(now time.Time) {
 		*b = models.DayBucket{EpochDay: epochDay}
 	}
 	b.Searches++
+	switch tab {
+	case models.KindAssets:
+		b.AssetSearches++
+	case models.KindGames:
+		b.GameSearches++
+	}
 }
 
 // Snapshot returns the current totals: restored history plus everything
@@ -242,9 +269,11 @@ func (c *Counters) Snapshot() Snapshot {
 		Feed:      c.base.Feed + c.feed.Load(),
 		Tag:       c.base.Tag + c.tag.Load(),
 		Saved:     c.base.Saved + c.saved.Load(),
+		Privacy:   c.base.Privacy + c.privacy.Load(),
 		Other:     c.base.Other + c.other.Load(),
 		Searches:  c.base.Searches + c.searches.Load(),
 		Days:      days,
+		TabsSince: c.tabsSince,
 	}
 }
 
@@ -254,9 +283,10 @@ func (c *Counters) toTraffic() models.Traffic {
 		FirstSeen: s.FirstSeen,
 		Total:     s.Total, Index: s.Index, Results: s.Results,
 		About: s.About, Stats: s.Stats, Static: s.Static,
-		New: s.New, Feed: s.Feed, Tag: s.Tag, Saved: s.Saved, Other: s.Other,
-		Searches: s.Searches,
-		Days:     s.Days,
+		New: s.New, Feed: s.Feed, Tag: s.Tag, Saved: s.Saved, Privacy: s.Privacy, Other: s.Other,
+		Searches:  s.Searches,
+		Days:      s.Days,
+		TabsSince: s.TabsSince,
 	}
 }
 

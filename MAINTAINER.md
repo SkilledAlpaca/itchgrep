@@ -23,9 +23,9 @@ Most of a week runs with no input from you:
 What's worth a glance, on whatever cadence suits you (weekly is reasonable):
 
 - **The site itself.** Load [itchgrep.com](https://itchgrep.com/) and run a
-  search. The masthead states the index's own age and coverage — a
+  search. The note after the last result states the index's own age and coverage — a
   suspiciously old date is the first sign a crawl has been failing silently.
-- **The coverage line in the masthead** (and the per-crawl Coverage figure in
+- **The coverage sentence at the end of the results** (and the per-crawl Coverage figure in
   `/stats`' Index history). A healthy full crawl reaches about 89%
   of the catalog. A number sagging well below that, or repeating across
   several crawls, means investigate — see

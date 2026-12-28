@@ -1,0 +1,89 @@
+package templates
+
+// Disclaimer is the last thing in the page body, above the footer, on every
+// page: a soft panel at the content width with a plain info icon at its top
+// left. It says what itchgrep is and is not, and how it treats listings
+// itch.io has removed, and above that, as a line of its own, what the index
+// holds and when it was updated (IndexNote). The panel has the same thin border
+// on all four sides and no accent on any one of them, so it reads as one
+// message and still sits quietly at the foot of the page.
+//
+// Stats shows its own update dates under the title, because the figures there
+// depend on them, so its panel leaves the index line out. A page with no data
+// to describe (the 404, the 429, a server still loading) shows the disclaimer
+// alone.
+templ Disclaimer(shell Shell) {
+	<aside class="note" aria-label="About this index">
+		<div class="note-in">
+			<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.75"></circle><path d="M12 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path><circle cx="12" cy="7.5" r="1.25" fill="currentColor"></circle></svg>
+			<div class="note-text">
+				if shell.Current != PageStats {
+					@IndexNote(shell.Age, shell.Coverage)
+				}
+				<p>itchgrep is an independent search index and is not affiliated with itch.io. Creators host, price, and manage their own listings directly on itch.io; itchgrep does not sell or review content. Listings removed from itch.io may still appear in search results until the next scheduled sync, typically within a week.</p>
+			</div>
+		</div>
+	</aside>
+}
+
+// FleeceForgeURL is the studio's own site, for the footer lockup and the credit.
+const FleeceForgeURL = "https://fleeceforge.com"
+
+// Footer is the FleeceForge footer: the lockup from the main site on the left,
+// with no hover effect; on the right, the pages that are not in the header nav
+// (Stats, Privacy, Accessibility, Source) separated by thin dividers, and the
+// credit line under them. Privacy is this site's own policy: FleeceForge's
+// Privacy and Terms documents do not cover it.
+templ Footer(shell Shell) {
+	<footer class="foot">
+		<div class="foot-main">
+			<a class="brand foot-brand" href={ templ.SafeURL(FleeceForgeURL) }>
+				<span class="logo"><img src={ chromeAsset("fleeceforge-logo-v2-150.png") } width="150" height="150" alt=""/></span>
+				<span class="brand-text"><span class="brand-name">Fleece<span class="forge">Forge</span>&trade;</span> <span class="brand-tag">Small studio. Big imagination.</span></span>
+				<span class="visually-hidden">, home</span>
+			</a>
+			<div class="foot-side">
+				<nav class="foot-links" aria-label="Footer">
+					<ul>
+						<li><a href="/stats" { footAttrs(shell, PageStats)... }>Stats</a></li>
+						<li><a href="/privacy" { footAttrs(shell, PagePrivacy)... }>Privacy</a></li>
+						<li>
+							<a href={ templ.SafeURL(AccessibilityURL) } target="_blank" rel="noopener">Accessibility
+								@NewTabHint()
+							</a>
+						</li>
+						<li>
+							<a href={ templ.SafeURL(SourceURL) } target="_blank" rel="noopener">Source (GPLv3)
+								@NewTabHint()
+							</a>
+						</li>
+					</ul>
+				</nav>
+				<p class="foot-credit">
+					Originally created by
+					<a href={ templ.SafeURL(AuthorURL) } target="_blank" rel="noopener">{ AuthorName }
+						@NewTabHint()
+					</a>, forked and hosted by
+					<a href={ templ.SafeURL(FleeceForgeURL) }>FleeceForge</a>.
+				</p>
+			</div>
+		</div>
+	</footer>
+}
+
+func footAttrs(shell Shell, page Page) templ.Attributes {
+	if shell.Current == page {
+		return templ.Attributes{"aria-current": "page"}
+	}
+	return nil
+}
+
+// ToTop is the floating Back to top button. It is `hidden` in the markup and
+// script-only: app.js shows it after a screen and a half of scrolling, so
+// without scripting it never appears and there is nothing dead on the page.
+templ ToTop() {
+	<button type="button" class="to-top" data-to-top hidden>
+		<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+		<span class="to-top-label">Back to top</span>
+	</button>
+}

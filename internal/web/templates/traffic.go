@@ -2,18 +2,18 @@ package templates
 
 import (
 	"fmt"
-	"strconv"
+	"strings"
 	"time"
 
 	"itchgrep/internal/metrics"
 	"itchgrep/pkg/models"
 )
 
-// Traffic is the public /stats page's view model, in the style of Coverage
-// and Freshness: a pure-Go read of a metrics.Snapshot resolved against a
-// clock passed in, so a test can pin "now" instead of waiting on the wall
-// clock. See internal/metrics for what is and is not counted - this type adds
-// no numbers of its own, only formatting.
+// Traffic is the public /stats page's view model for the search counter, in
+// the style of Coverage and Freshness: a pure-Go read of a metrics.Snapshot
+// resolved against a clock passed in, so a test can pin "now" instead of
+// waiting on the wall clock. See internal/metrics for what is and is not
+// counted - this type adds no numbers of its own, only the daily series.
 type Traffic struct {
 	snap metrics.Snapshot
 	now  time.Time
@@ -24,231 +24,230 @@ func NewTraffic(s metrics.Snapshot, now time.Time) Traffic {
 	return Traffic{snap: s, now: now}
 }
 
-func (t Traffic) Total() uint64    { return t.snap.Total }
-func (t Traffic) Index() uint64    { return t.snap.Index }
-func (t Traffic) Results() uint64  { return t.snap.Results }
-func (t Traffic) About() uint64    { return t.snap.About }
-func (t Traffic) Stats() uint64    { return t.snap.Stats }
-func (t Traffic) Static() uint64   { return t.snap.Static }
-func (t Traffic) New() uint64      { return t.snap.New }
-func (t Traffic) Feed() uint64     { return t.snap.Feed }
-func (t Traffic) Tag() uint64      { return t.snap.Tag }
-func (t Traffic) Saved() uint64    { return t.snap.Saved }
-func (t Traffic) Other() uint64    { return t.snap.Other }
-func (t Traffic) Searches() uint64 { return t.snap.Searches }
+const secondsInDay = 24 * 60 * 60
 
-// Uptime is how long this process has been running - not how long counting
-// has spanned, which CountingSince answers and which can predate a restart.
-func (t Traffic) Uptime() time.Duration {
-	if t.snap.Started.IsZero() {
-		return 0
-	}
-	return t.now.Sub(t.snap.Started)
+// SearchDay is one UTC day of the search counter.
+type SearchDay struct {
+	Day   time.Time
+	Count uint64
+	// Limit is the tab a count by tab belongs to ("assets" or "games"), empty
+	// for the total.
+	Limit string
 }
 
-// UptimeLabel is the coarse reading of Uptime, in the same spirit as
-// Freshness.Label: these pages are cached for a minute, so second-level
-// precision would be precision the response cannot honor.
-func (t Traffic) UptimeLabel() string {
-	d := t.Uptime()
-	switch {
-	case d < time.Minute:
-		return "just started"
-	case d < time.Hour:
-		return fmt.Sprintf("%d minutes", int(d.Minutes()))
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%d hours", int(d.Hours()))
-	default:
-		return fmt.Sprintf("%d days", int(d.Hours()/24))
-	}
-}
-
-// CountingSince is when these totals started accumulating - which, thanks to
-// traffic.json, is normally well before this process started.
-func (t Traffic) CountingSince() string {
-	if t.snap.FirstSeen.IsZero() {
-		return "unknown"
-	}
-	return t.snap.FirstSeen.UTC().Format("2 January 2006, 15:04 UTC")
-}
-
-// CountingSinceDateTime is the machine-readable form for the <time>
-// element's attribute, in the same spirit as Freshness.DateTime: app.js
-// needs a parseable instant to rewrite into the viewer's own zone, and
-// "unknown" is not one.
-func (t Traffic) CountingSinceDateTime() string {
-	if t.snap.FirstSeen.IsZero() {
-		return ""
-	}
-	return t.snap.FirstSeen.UTC().Format(time.RFC3339)
-}
-
-// Activity-grid geometry: 14 weekly columns of 7 days, Sunday first like the
-// git contribution graph. The window is exactly models.DaysKept days ending
-// today. 14 columns always span at least 92 days (the last column starts on
-// the current week's Sunday), so the whole window fits, and the slots older
-// than it or after today render empty.
-const (
-	gridWeeks    = 14
-	gridDays     = 7
-	secondsInDay = 24 * 60 * 60
-)
-
-// ActivityCell is one day of the grid. A cell outside the window (after today
-// in the last column, older than the window in the first) has no level and no
-// text, and the markup hides it from assistive technology.
-type ActivityCell struct {
-	InWindow bool
-	Level    int    // 0-4; 0 means no searches
-	Count    uint64 // searches that day
-	Label    string // "Oct 31, 2026: 1,234 searches" - hidden text and title
-}
-
-// Class is the level's CSS class, which carries the color (see app.css).
-func (c ActivityCell) Class() string {
-	if !c.InWindow {
-		return "activity-cell activity-out"
-	}
-	return "activity-cell activity-l" + strconv.Itoa(c.Level)
-}
-
-// ActivityRow is one weekday across all 14 weeks.
-type ActivityRow struct {
-	Name  string // "Monday", for assistive technology
-	Short string // "Mon", shown only on Mon, Wed and Fri to keep the axis uncrowded
-	Cells [gridWeeks]ActivityCell
-}
-
-// ShowShort reports whether the abbreviated day name is visible.
-func (r ActivityRow) ShowShort() bool { return r.Short != "" }
-
-// ActivityGrid is the whole 90-day view: the table's rows and month header,
-// plus the figures the summary line reads aloud.
-type ActivityGrid struct {
-	Months  [gridWeeks]string // "Oct" over the column holding a 1st, else ""
-	Rows    [gridDays]ActivityRow
-	Total   uint64
-	Busiest uint64
-	// BusiestDay is zero when no search was recorded.
-	BusiestDay time.Time
-}
-
-// Days lists the in-window days with at least one search, oldest first, as
-// the visible text alternative to the grid's shading (WCAG 1.4.1: the levels
-// differ by lightness alone). Columns run oldest to newest and each column
-// top to bottom, which is date order because every column is one week.
-func (g ActivityGrid) Days() []ActivityCell {
-	var days []ActivityCell
-	for c := 0; c < gridWeeks; c++ {
-		for r := 0; r < gridDays; r++ {
-			if cell := g.Rows[r].Cells[c]; cell.InWindow && cell.Count > 0 {
-				days = append(days, cell)
-			}
-		}
-	}
-	return days
-}
-
-// Summary is the visible gist of the grid, for readers who skip the table.
-func (g ActivityGrid) Summary() string {
-	if g.Total == 0 {
-		return "No searches recorded in the last 90 days yet."
-	}
-	return fmt.Sprintf("%s searches in the last 90 days. Busiest day: %s (%s).",
-		humanizeCount(int64(g.Total)), g.BusiestDay.Format("Jan 2, 2006"), humanizeCount(int64(g.Busiest)))
-}
-
-// activityLevel buckets a day's count against the window's busiest day:
-// ceil(4*count/max), so any nonzero day is at least level 1 and the busiest
-// day is level 4. Zero searches, or an all-zero window, is level 0.
-func activityLevel(count, peak uint64) int {
-	if count == 0 || peak == 0 {
-		return 0
-	}
-	return int((4*count + peak - 1) / peak)
-}
-
-func dayLabel(day time.Time, count uint64) string {
+// Label is "Oct 31, 2026: 1,234 searches", the tooltip and the table's text.
+func (d SearchDay) Label() string {
 	noun := "searches"
-	if count == 1 {
+	if d.Count == 1 {
 		noun = "search"
 	}
-	return fmt.Sprintf("%s: %s %s", day.Format("Jan 2, 2006"), humanizeCount(int64(count)), noun)
+	if d.Limit != "" {
+		noun += " limited to " + d.Limit
+	}
+	return fmt.Sprintf("%s: %s %s", d.Day.Format("Jan 2, 2006"), humanizeCount(d.Count), noun)
 }
 
-// Grid lays the snapshot's daily ring out as 14 weeks ending with the current
-// one. All arithmetic is on UTC epoch days, so the grid reads the same
-// whatever zone the server or the viewer is in.
-func (t Traffic) Grid() ActivityGrid {
+// SearchSeries is every day from the first one with a record up to today, at
+// most models.DaysKept of them, oldest first. A day inside that span with no
+// record is a day with no searches, and is listed with a zero.
+type SearchSeries struct {
+	Days    []SearchDay
+	Total   uint64
+	Peak    uint64
+	PeakDay time.Time // zero when no day has a search
+
+	// Limit is the tab this series counts, empty for the total. Since is the
+	// first day of a series by tab: the day counting by tab began.
+	Limit string
+	Since time.Time
+}
+
+// Phrase names what the series counts: "searches" for the total, "searches
+// limited to games" for a tab.
+func (s SearchSeries) Phrase() string {
+	if s.Limit == "" {
+		return "searches"
+	}
+	return "searches limited to " + s.Limit
+}
+
+// countPhrase is Phrase agreeing with a count: "1 search limited to games".
+func (s SearchSeries) countPhrase() string {
+	p := s.Phrase()
+	if s.Total == 1 {
+		p = strings.Replace(p, "searches", "search", 1)
+	}
+	return humanizeCount(s.Total) + " " + p
+}
+
+// Empty reports that no day has a record at all, which is not the same as a
+// span of days that all counted zero.
+func (s SearchSeries) Empty() bool { return len(s.Days) == 0 }
+
+// Summary is the visible gist of the series, for readers who skip the chart.
+func (s SearchSeries) Summary() string {
+	switch {
+	case s.Empty():
+		return "No " + s.Phrase() + " recorded yet."
+	case s.Total == 0 && s.Limit != "":
+		return "No " + s.Phrase() + " have been counted yet."
+	case s.Total == 0:
+		return "No searches were recorded on any of these days."
+	}
+	return fmt.Sprintf("%s in %s. Busiest day: %s, with %s.",
+		s.countPhrase(), dayCount(len(s.Days)), s.PeakDay.Format("Jan 2, 2006"), humanizeCount(s.Peak))
+}
+
+func dayCount(n int) string {
+	if n == 1 {
+		return "one day"
+	}
+	return numberWord(n) + " days"
+}
+
+// Series lays the snapshot's daily ring out as one run of UTC days ending
+// today. All arithmetic is on UTC epoch days, so it reads the same whatever
+// zone the server or the viewer is in. A bucket dated after today (clock
+// skew) or older than the window is ignored.
+func (t Traffic) Series() SearchSeries {
 	today := t.now.UTC().Unix() / secondsInDay
 	oldest := today - models.DaysKept + 1
-	weekday := int64(time.Unix(today*secondsInDay, 0).UTC().Weekday())
-	first := today - weekday - 7*(gridWeeks-1) // Sunday of the first column
 
 	counts := make(map[int64]uint64, models.DaysKept)
+	first := today + 1
 	for _, d := range t.snap.Days {
-		if d.EpochDay >= oldest && d.EpochDay <= today {
-			counts[d.EpochDay] = d.Searches
+		if d.EpochDay < oldest || d.EpochDay > today {
+			continue
+		}
+		counts[d.EpochDay] = d.Searches
+		if d.EpochDay < first {
+			first = d.EpochDay
 		}
 	}
-
-	// Ascending, with >=, so a tie goes to the most recent day.
-	var g ActivityGrid
-	var peak uint64
-	for day := oldest; day <= today; day++ {
+	var s SearchSeries
+	if len(counts) == 0 {
+		return s
+	}
+	for day := first; day <= today; day++ {
 		n := counts[day]
-		g.Total += n
-		if n > 0 && n >= peak {
-			peak = n
-			g.BusiestDay = time.Unix(day*secondsInDay, 0).UTC()
+		when := time.Unix(day*secondsInDay, 0).UTC()
+		s.Days = append(s.Days, SearchDay{Day: when, Count: n})
+		s.Total += n
+		// Ascending, with >=, so a tie goes to the most recent day.
+		if n > 0 && n >= s.Peak {
+			s.Peak = n
+			s.PeakDay = when
 		}
 	}
-	g.Busiest = peak
+	return s
+}
 
-	for r := range g.Rows {
-		name := time.Weekday(r).String()
-		g.Rows[r].Name = name
-		if r == 1 || r == 3 || r == 5 {
-			g.Rows[r].Short = name[:3]
+// TabSeries lays out the searches limited to one tab ("assets" or "games"),
+// from the day counting by tab began up to today. Most searches use the All tab
+// and are only in the total, so these counts are small beside it. Empty when no
+// start day is recorded, which a snapshot from before this version is.
+func (t Traffic) TabSeries(kind string) SearchSeries {
+	s := SearchSeries{Limit: kind}
+	today := t.now.UTC().Unix() / secondsInDay
+	since := t.snap.TabsSince
+	if since <= 0 || since > today {
+		return s
+	}
+	if oldest := today - models.DaysKept + 1; since < oldest {
+		since = oldest
+	}
+	s.Since = time.Unix(t.snap.TabsSince*secondsInDay, 0).UTC()
+	counts := make(map[int64]uint64, models.DaysKept)
+	for _, d := range t.snap.Days {
+		if d.EpochDay < since || d.EpochDay > today {
+			continue
+		}
+		if kind == models.KindGames {
+			counts[d.EpochDay] = d.GameSearches
+		} else {
+			counts[d.EpochDay] = d.AssetSearches
 		}
 	}
+	for day := since; day <= today; day++ {
+		n := counts[day]
+		when := time.Unix(day*secondsInDay, 0).UTC()
+		s.Days = append(s.Days, SearchDay{Day: when, Count: n, Limit: kind})
+		s.Total += n
+		if n > 0 && n >= s.Peak {
+			s.Peak = n
+			s.PeakDay = when
+		}
+	}
+	return s
+}
 
-	for c := 0; c < gridWeeks; c++ {
-		for r := 0; r < gridDays; r++ {
-			day := first + int64(7*c+r)
-			when := time.Unix(day*secondsInDay, 0).UTC()
-			if when.Day() == 1 && day >= oldest && day <= today {
-				g.Months[c] = when.Format("Jan")
-			}
-			if day < oldest || day > today {
-				continue // zero value: outside the window
-			}
-			n := counts[day]
-			g.Rows[r].Cells[c] = ActivityCell{
-				InWindow: true,
-				Level:    activityLevel(n, peak),
-				Count:    n,
-				Label:    dayLabel(when, n),
-			}
-		}
+// SinceLabel is the day counting by tab began, in the interface's date form.
+func (s SearchSeries) SinceLabel() string {
+	if s.Since.IsZero() {
+		return ""
 	}
+	return s.Since.Format("Jan 2, 2006")
+}
 
-	// Like the git graph, name the month the window opens in when no 1st
-	// does, on the first column that holds a day of it - unless the next
-	// label is under three columns away, where the two would overprint.
-	// (On a Saturday the window opens in column 1; column 0 is all outside.)
-	fc := int((oldest - first) / 7)
-	if g.Months[fc] == "" {
-		next := gridWeeks
-		for c := fc + 1; c < gridWeeks; c++ {
-			if g.Months[c] != "" {
-				next = c
-				break
-			}
-		}
-		if next-fc >= 3 {
-			g.Months[fc] = time.Unix(oldest*secondsInDay, 0).UTC().Format("Jan")
-		}
+// chartSeries is the series for one choice of the Stats filter: the total for
+// "all", the searches limited to a tab for "assets" and "games".
+func (t Traffic) chartSeries(key string) SearchSeries {
+	switch key {
+	case models.KindAssets, models.KindGames:
+		return t.TabSeries(key)
 	}
-	return g
+	return t.Series()
+}
+
+// Title names the searches chart. The tabs are named for what they count,
+// because most searches use the All tab and appear only in the total.
+func (s SearchSeries) Title() string {
+	if s.Limit == "" {
+		return "Searches per Day"
+	}
+	return "Searches Limited to " + strings.ToUpper(s.Limit[:1]) + s.Limit[1:]
+}
+
+// Column is the numbers table's heading for the count.
+func (s SearchSeries) Column() string {
+	if s.Limit == "" {
+		return "Searches"
+	}
+	return "Searches limited to " + s.Limit
+}
+
+// EmptyText is the sentence in place of a chart with nothing to draw.
+func (s SearchSeries) EmptyText() string {
+	if s.Limit == "" {
+		return "No searches are recorded yet, so there is nothing to chart."
+	}
+	text := "No " + s.Phrase() + " have been counted yet."
+	if since := s.SinceLabel(); since != "" {
+		text += " Counting by tab began on " + since + "."
+	}
+	return text + " Most searches use the All tab and appear only in the total."
+}
+
+// CountingNote says, under a chart by tab, when counting began and why the
+// numbers are small beside the total. Nothing for the total.
+func (s SearchSeries) CountingNote() string {
+	if s.Limit == "" {
+		if s.Empty() {
+			return ""
+		}
+		return "Counts start on " + s.Days[0].Day.Format("Jan 2, 2006") + "."
+	}
+	return "Counting by tab began on " + s.SinceLabel() + ", so earlier days are not shown. Most searches use the All tab and appear only in the total."
+}
+
+// showChoice is one entry of the Stats filter.
+type showChoice struct{ Key, Label string }
+
+// chartShows lists the choices of the filter: only "all" while the index holds
+// no games, in which case the filter is not drawn at all.
+func chartShows(h History) []showChoice {
+	if len(h.GamePoints()) == 0 {
+		return []showChoice{{"all", "All"}}
+	}
+	return []showChoice{{"all", "All"}, {models.KindAssets, "Assets"}, {models.KindGames, "Games"}}
 }

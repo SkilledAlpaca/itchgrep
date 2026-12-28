@@ -10,7 +10,10 @@ package templates
 import (
 	"fmt"
 	"itchgrep/pkg/models"
+	"itchgrep/pkg/money"
+	"math"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -35,13 +38,25 @@ type Filters struct {
 	NotTags []string
 	Author  string
 	Price   string
-	Sort    string
+
+	// Min and Max are the ends of a price range, canonical decimal text
+	// (models.CanonicalRange) in Currency, or US dollars when none is chosen.
+	// Either may be empty. A range replaces Price: the two are never set
+	// together, so no address carries both.
+	Min, Max string
+	Sort     string
 	// Like, when set, is the GameId of an asset the results should resemble:
-	// the search layer disjuncts its tag slugs and excludes it from the
-	// result set. It sits alongside the other filters rather than off to one
-	// side, so a "similar to X" page is exactly as shareable, cacheable and
-	// combinable with a tag or price filter as any other search.
+	// the search layer answers with that asset's list of similar listings,
+	// most similar first, and never the asset itself. It sits alongside the
+	// other filters rather than off to one side, so a "similar to X" page is
+	// exactly as shareable, cacheable and combinable with a tag or price filter
+	// as any other search.
 	Like string
+	// Kind, when set, is the catalog to search: models.KindAssets or
+	// models.KindGames. "" is the unsplit browse, which the search layer reads
+	// as both catalogs. Like price, it is an enumerated parameter: an unknown
+	// value is dropped at parse time, never carried through a link.
+	Kind string
 	// Currency, when set, is the currency prices are converted into for
 	// display. It changes nothing about which assets match - only how their
 	// prices are written - but it belongs in the URL all the same, so that a
@@ -54,6 +69,13 @@ type Filters struct {
 	// full page is requested in, writes it, so that the canonical redirect
 	// accepts the address instead of stripping it.
 	AllTags bool
+
+	// Typed is the text as the visitor wrote it, set only when a "#" search
+	// could not be fully honored (an unknown tag, a limit) and the page is
+	// shown in place with a message. The search box keeps it so the visitor can
+	// fix the word; the results are for Query, which has the tags taken out.
+	// Display only, written to no address.
+	Typed string
 }
 
 // MaxTags and MaxNotTags bound how many tags one request may require and how
@@ -68,6 +90,21 @@ const (
 	MaxNotTags = 4
 )
 
+// ShowLimitNote and HideLimitNote are what a visitor is told when a tag does
+// not fit: typed as #tag or -#tag, or chosen in the block. The numbers are
+// spelled out, and follow MaxTags and MaxNotTags.
+func ShowLimitNote() string { return "You can combine up to " + numberWord(MaxTags) + " tags." }
+
+func HideLimitNote() string { return "You can hide up to " + numberWord(MaxNotTags) + " tags." }
+
+func numberWord(n int) string {
+	words := []string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}
+	if n >= 0 && n < len(words) {
+		return words[n]
+	}
+	return strconv.Itoa(n)
+}
+
 // AtTagLimit reports whether another required tag would be refused. A control
 // that would lead there must not be rendered as a link, because WithTag returns
 // the filters unchanged and the link would point at the page it is on.
@@ -81,12 +118,21 @@ func (f Filters) AtNotTagLimit() bool { return len(f.NotTags) >= MaxNotTags }
 // "/tag/{slug}": with anything else applied, the destination has to keep it.
 func (f Filters) Bare() bool { return len(f.Values()) == 0 }
 
+// TabOnly is Bare with the catalog allowed: nothing but the tab is chosen. The
+// three tabs' front pages are the same page over different catalogs, and the
+// results line over each is out of sight, so choosing a tab moves nothing.
+func (f Filters) TabOnly() bool {
+	v := f.Values()
+	v.Del("kind")
+	return len(v) == 0
+}
+
 // Narrowed reports whether anything besides the query is narrowing the
 // catalog, which is what separates "remove a filter" advice from "search for
 // something broader" advice on an empty page.
 func (f Filters) Narrowed() bool {
 	return len(f.Tags) > 0 || len(f.NotTags) > 0 ||
-		f.Price != "" || f.Author != "" || f.Like != ""
+		f.Price != "" || f.HasRange() || f.Author != "" || f.Like != "" || f.Kind != ""
 }
 
 // Values encodes the filters as query parameters, omitting anything at its
@@ -115,6 +161,15 @@ func (f Filters) Values() url.Values {
 	if f.Price != "" {
 		v.Set("price", f.Price)
 	}
+	if f.Min != "" {
+		v.Set("min", f.Min)
+	}
+	if f.Max != "" {
+		v.Set("max", f.Max)
+	}
+	if f.Kind != "" {
+		v.Set("kind", f.Kind)
+	}
 	if f.Currency != "" {
 		v.Set("cur", f.Currency)
 	}
@@ -127,6 +182,9 @@ func (f Filters) Values() url.Values {
 }
 
 func (f Filters) defaultSort() string {
+	if f.Like != "" {
+		return models.SortSimilar
+	}
 	if f.Query == "" {
 		return models.SortPopular
 	}
@@ -277,25 +335,39 @@ func (f Filters) WithAuthor(author string) Filters {
 	return next
 }
 
-// WithLike returns these filters narrowed to items similar to one asset, or
-// unrestricted again if that asset was already the one selected - the same
-// toggle WithAuthor and WithPrice use, so clicking "similar" twice on the
-// same card returns to the unfiltered view rather than being a one-way door.
-func (f Filters) WithLike(gameId string) Filters {
-	next := f
-	if f.Like == gameId {
-		next.Like = ""
-	} else {
-		next.Like = gameId
-	}
-	return next
+// WithLike returns the filters of a new list of the listings similar to one
+// asset, opened on that asset's own catalog: a game's list is of games, with
+// the other tab one click away. It drops the search words, tags, hidden tags,
+// and creator, which belonged to the list the visitor was reading and not to the
+// new one (keeping the words made "similar to AutoPoke" search for listings that
+// also say "autopoke"), and keeps the price and the currency. The visitor can
+// narrow the new list afterward. The order starts as the likeness.
+func (f Filters) WithLike(gameId, kind string) Filters {
+	return Filters{Like: gameId, Kind: kind, Price: f.Price, Min: f.Min, Max: f.Max, Currency: f.Currency}
+}
+
+// LikeOnly is the similarity list with nothing added to it: the same source and
+// catalog, and the currency, without the words, tags, creator, or price a visitor
+// narrowed it by. For the way back from a list narrowed to nothing.
+func (f Filters) LikeOnly() Filters {
+	return Filters{Like: f.Like, Kind: f.Kind, Currency: f.Currency}
+}
+
+// LikeNarrowed reports whether anything narrows a similarity list further: a
+// word, a tag, a hidden tag, a creator, or a price.
+func (f Filters) LikeNarrowed() bool {
+	return f.Like != "" && (f.Query != "" || len(f.Tags) > 0 || len(f.NotTags) > 0 || f.Author != "" || f.Price != "" || f.HasRange())
 }
 
 // WithoutLike returns these filters with the similarity filter removed, for
-// the chip's remove control.
+// the chip's remove control. The order a visitor chose stays; the likeness,
+// which has nothing to rank by without a source, is the default no longer.
 func (f Filters) WithoutLike() Filters {
 	next := f
 	next.Like = ""
+	if next.Sort == models.SortSimilar {
+		next.Sort = ""
+	}
 	return next
 }
 
@@ -309,24 +381,49 @@ func remove(list []string, drop string) []string {
 	return out
 }
 
-// ToggleTag adds a tag if absent and removes it if present, so one control can
-// serve both directions.
-func (f Filters) ToggleTag(tag string) Filters {
-	if f.HasTag(tag) {
-		return f.WithoutTag(tag)
-	}
-	return f.WithTag(tag)
+// WithKindSet returns these filters searching exactly this catalog; "" is both.
+// The catalog tabs make All a real choice, so choosing the one already in
+// force is a no-op rather than a way back.
+func (f Filters) WithKindSet(kind string) Filters {
+	next := f
+	next.Kind = kind
+	return next
 }
 
-// WithPrice returns these filters with the price selection set, or cleared if
-// the same one is chosen again - the control is a toggle, not a radio group,
-// so clicking "Free" twice returns to showing everything.
-func (f Filters) WithPrice(price string) Filters {
+// ChipCount is how many removable chips the filters produce, which is what the
+// Filters button on a phone counts. The query, price, sort, and catalog are
+// not among them: each has a control that shows its state.
+func (f Filters) ChipCount() int {
+	n := len(f.Tags) + len(f.NotTags)
+	if f.HasRange() {
+		n++
+	}
+	if f.Like != "" {
+		n++
+	}
+	if f.Author != "" {
+		n++
+	}
+	return n
+}
+
+// HasChips reports whether any chip would render. A similarity filter whose
+// source asset matched nothing has no title to name and so no chip.
+func (f Filters) HasChips(likeTitle string) bool {
+	if f.Like != "" && likeTitle == "" {
+		return len(f.Tags)+len(f.NotTags) > 0 || f.Author != "" || f.HasRange()
+	}
+	return f.ChipCount() > 0
+}
+
+// ChipsCleared drops what the chips show and nothing else, so "Clear filters"
+// next to them leaves the query, price, sort, catalog, and currency alone.
+func (f Filters) ChipsCleared() Filters {
 	next := f
-	if f.Price == price {
-		next.Price = ""
-	} else {
-		next.Price = price
+	next.Tags, next.NotTags, next.Like, next.Author = nil, nil, "", ""
+	next.Min, next.Max = "", ""
+	if next.Sort == models.SortSimilar {
+		next.Sort = ""
 	}
 	return next
 }
@@ -342,7 +439,11 @@ func (f Filters) WithSort(sort string) Filters {
 // "clear everything": a person clicking "clear filters" next to their own query
 // means the tags, not the search they just typed.
 func (f Filters) Cleared() Filters {
-	return Filters{Query: f.Query, Sort: f.Sort, Currency: f.Currency}
+	next := Filters{Query: f.Query, Sort: f.Sort, Currency: f.Currency}
+	if next.Sort == models.SortSimilar {
+		next.Sort = ""
+	}
+	return next
 }
 
 func insertSorted(tags []string, tag string) []string {
@@ -359,4 +460,59 @@ func insertSorted(tags []string, tag string) []string {
 		out = append(out, tag)
 	}
 	return out
+}
+
+// BoxText is what the search box holds: what was typed when a "#" search was
+// shown in place with a message, otherwise the query.
+func (f Filters) BoxText() string {
+	if f.Typed != "" {
+		return f.Typed
+	}
+	return f.Query
+}
+
+// HasRange reports whether a price range is set.
+func (f Filters) HasRange() bool { return f.Min != "" || f.Max != "" }
+
+// WithRange returns these filters with a price range, which replaces a preset
+// price. The ends are put in canonical form, so equal ranges are one address;
+// two empty ends clear it.
+func (f Filters) WithRange(min, max string) Filters {
+	next := f
+	next.Min, next.Max = models.CanonicalRange(min, max)
+	if next.HasRange() {
+		next.Price = ""
+	}
+	return next
+}
+
+// WithoutRange returns these filters with no price range.
+func (f Filters) WithoutRange() Filters {
+	next := f
+	next.Min, next.Max = "", ""
+	return next
+}
+
+// RangeLabel is the active range in plain words: "$5 to $20", "$5 and up", "Up
+// to $20", in the currency the amounts are typed in.
+func (f Filters) RangeLabel() string {
+	cur := f.Currency
+	if cur == "" {
+		cur = "USD"
+	}
+	amount := func(s string) string {
+		v, _ := strconv.ParseFloat(s, 64)
+		digits := money.MinorDigits(cur)
+		minor := int64(math.Round(v * math.Pow10(digits)))
+		return money.Money{Minor: minor, Currency: cur}.Pretty()
+	}
+	switch {
+	case f.Min != "" && f.Max != "":
+		return amount(f.Min) + " to " + amount(f.Max)
+	case f.Min != "":
+		return amount(f.Min) + " and up"
+	case f.Max != "":
+		return "Up to " + amount(f.Max)
+	}
+	return ""
 }

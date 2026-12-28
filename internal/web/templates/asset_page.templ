@@ -1,43 +1,8 @@
 package templates
 
-import "fmt"
-import "strconv"
+import "strings"
 import "itchgrep/pkg/models"
 import "itchgrep/pkg/money"
-
-// maxTagsShown caps the chips rendered per card. Assets carry ~5 tags on
-// average but some carry dozens, and letting those grow unbounded makes the
-// grid rows ragged for no gain.
-const maxTagsShown = 5
-
-// shownTags picks the chips a card renders. Applied tags come first, so that a
-// card never hides the very tag the visitor filtered on behind the cap; the
-// rest keep their order.
-func shownTags(f Filters, tags []string) []string {
-	if len(tags) <= maxTagsShown {
-		return tags
-	}
-	ordered := make([]string, 0, len(tags))
-	for _, tag := range tags {
-		if f.HasTag(tag) {
-			ordered = append(ordered, tag)
-		}
-	}
-	for _, tag := range tags {
-		if !f.HasTag(tag) {
-			ordered = append(ordered, tag)
-		}
-	}
-	return ordered[:maxTagsShown]
-}
-
-// hiddenTagCount is how many of a card's tags shownTags left off.
-func hiddenTagCount(tags []string) int {
-	if len(tags) > maxTagsShown {
-		return len(tags) - maxTagsShown
-	}
-	return 0
-}
 
 // NewTabHint tells assistive technology that a target="_blank" link leaves the
 // page, which nothing else about the link says. The leading space is a string
@@ -46,70 +11,80 @@ templ NewTabHint() {
 	<span class="visually-hidden">{ " (opens in new tab)" }</span>
 }
 
-// priceLabel is what the badge on a card says.
+// priceLabel is what the price on a card says, in one form for every currency
+// (see money.Money.Pretty): symbol or ISO code first, grouped digits, decimals
+// only where they mean something.
+//
 // Three things are folded in here, in order of how much they change the
-// meaning. A pay-what-you-want asset with a zero minimum is free but not merely
-// free - "Name your price" is what itch.io calls it, and calling it "Free"
-// hides that the author is asking. A paid one with a minimum is "$4.95+",
-// because the price shown is a floor. And a converted figure is prefixed with
-// "≈", because it was computed from a snapshot rather than quoted by itch.io.
+// meaning. A zero price is "Free", or "Name your price" when it is a
+// pay-what-you-want asset with a zero minimum - which is what itch.io calls it,
+// and "Free" would hide that the author is asking; "$0+" is never shown. A paid
+// one with a minimum is "$4.95+", because the price shown is a floor. And a
+// converted figure is prefixed with "≈", because it was computed from a
+// snapshot rather than quoted by itch.io. A price that cannot be read is shown
+// as written.
 func priceLabel(f Filters, asset models.Asset, rates money.Rates) string {
-	if asset.Free() {
+	listed, parsed, ok := listedPrice(asset)
+	if asset.Free() || (ok && parsed.Zero()) {
 		if asset.PayWhatYouWant {
 			return "Name your price"
 		}
 		return "Free"
 	}
 
-	shown := asset.Price
-	if f.Currency != "" {
-		if parsed, ok := money.Parse(asset.Price); ok {
-			if converted, ok := rates.Convert(parsed, f.Currency); ok {
-				shown = "≈ " + converted.Display
-			}
+	shown := listed
+	if f.Currency != "" && ok {
+		if converted, ok := rates.Convert(parsed, f.Currency); ok {
+			shown = "≈ " + converted.Pretty()
 		}
 	}
 	if asset.PayWhatYouWant {
-		return shown + "+"
+		shown += "+"
 	}
 	return shown
 }
 
-// priceTitle keeps the figure itch.io actually quoted within reach whenever the
-// badge is showing something derived from it. A converted price is this site's
-// arithmetic, not the seller's offer, and the hover has to be able to say so.
-func priceTitle(f Filters, asset models.Asset, rates money.Rates) string {
-	if asset.Free() {
-		if asset.PayWhatYouWant {
-			return "Pay what you want, including nothing"
-		}
-		return ""
-	}
-	if f.Currency == "" {
-		return ""
-	}
-	if _, ok := money.Parse(asset.Price); !ok {
-		return ""
-	}
-	return fmt.Sprintf("Listed at %s; converted at ECB rates of %s", asset.Price, rates.Date)
+// cardPrice joins the approximation sign to the figure with a no-break space,
+// so a long converted price wraps inside the card without leaving the sign
+// alone on a line.
+func cardPrice(label string) string {
+	return strings.Replace(label, "≈ ", "≈\u00a0", 1)
 }
 
-func priceClass(asset models.Asset) string {
-	if asset.Free() {
+// listedPrice is the price as itch.io quoted it, written the one way.
+func listedPrice(asset models.Asset) (string, money.Money, bool) {
+	parsed, ok := money.Parse(asset.Price)
+	if ok {
+		return parsed.Pretty(), parsed, true
+	}
+	return strings.TrimSpace(asset.Price), money.Money{}, false
+}
+
+// listedLabel keeps the figure itch.io actually quoted in view whenever the
+// price above it is converted: that is this site's arithmetic, not the
+// seller's offer. Empty when nothing was converted.
+func listedLabel(f Filters, asset models.Asset, rates money.Rates) string {
+	if f.Currency == "" || asset.Free() {
+		return ""
+	}
+	listed, parsed, ok := listedPrice(asset)
+	if !ok || parsed.Zero() {
+		return ""
+	}
+	if _, converted := rates.Convert(parsed, f.Currency); !converted {
+		return ""
+	}
+	if asset.PayWhatYouWant {
+		listed += "+"
+	}
+	return "listed " + listed
+}
+
+func priceClass(f Filters, asset models.Asset, rates money.Rates) string {
+	if label := priceLabel(f, asset, rates); label == "Free" || label == "Name your price" {
 		return "asset-price is-free"
 	}
 	return "asset-price"
-}
-
-// priceAttrs assembles the badge's attributes so that the title is present only
-// when there is something to say. Rendering title="" on every card would be
-// markup that means nothing and a tooltip that flashes empty on hover.
-func priceAttrs(f Filters, asset models.Asset, rates money.Rates) templ.Attributes {
-	attrs := templ.Attributes{"class": priceClass(asset)}
-	if title := priceTitle(f, asset, rates); title != "" {
-		attrs["title"] = title
-	}
-	return attrs
 }
 
 // currentIf is the aria-current attribute for a control that reflects state
@@ -121,18 +96,8 @@ func currentIf(active bool) templ.Attributes {
 	return nil
 }
 
-// tagClass marks a card's tag chip as already applied, so a card does not
-// silently offer a filter that would do nothing.
-func tagClass(f Filters, tag string) string {
-	if f.HasTag(tag) {
-		return "tag is-active"
-	}
-	return "tag"
-}
-
-// authorClass marks the author link on a card as the one currently filtered to,
-// for the same reason tagClass does: a control that would change nothing should
-// not look like it leads somewhere.
+// authorClass marks the author link on a card as the one currently filtered to:
+// a control that would change nothing should not look like it leads somewhere.
 func authorClass(f Filters, author string) string {
 	if f.Author == author {
 		return "asset-author is-active"
@@ -140,26 +105,42 @@ func authorClass(f Filters, author string) string {
 	return "asset-author"
 }
 
+// AssetCard is one result, with no box around it: the cover (a placeholder box
+// when there is no image), the title over two lines, then the author and the
+// price on one line. The save button sits on the cover. "Similar" shows
+// when the card is hovered or holds focus, and always on a touch screen. The
+// description and the tags are not on the card; the description is still
+// searched, and the tags are what the tag list is for.
 templ AssetCard(f Filters, asset models.Asset, rates money.Rates) {
+	@assetCard(f, asset, rates, false)
+}
+
+// eagerCovers is how many covers at the top of a first page load at once, not
+// when they come near the view: they are what the first screen shows, and a
+// lazy cover there starts late, after layout.
+const eagerCovers = 2
+
+templ assetCard(f Filters, asset models.Asset, rates money.Rates, eager bool) {
 	<article class="asset">
 		// A save toggle rather than a link, and a sibling of asset-link
-		// rather than nested in it, for the same reason the tag-exclude
-		// control sits beside the facet link below: an interactive element
-		// cannot nest inside another one. The data-* attributes are the
-		// minimal fields app.js needs to re-render this card on /saved
-		// without ever asking the server for it again.
+		// rather than nested in it: an interactive element cannot nest inside
+		// another one. The data-* attributes are the minimal fields app.js
+		// needs to re-render this card on /saved without ever asking the
+		// server for it again. data-price is the price as listed, not a
+		// converted one: a converted figure saved today would read as current
+		// long after the rate moved.
 		<button
 			type="button"
-			class="asset-save"
+			class="asset-save js-only"
 			data-save-toggle
 			data-game-id={ asset.GameId }
 			data-title={ asset.Title }
 			data-author={ asset.Author }
 			data-link={ asset.Link }
 			data-thumb={ asset.ThumbUrl }
-			data-price={ priceLabel(f, asset, rates) }
+			data-price={ priceLabel(Filters{}, asset, rates) }
 			aria-pressed="false"
-			aria-label={ "Save " + asset.Title }
+			aria-label={ "Save " + displayTitle(asset.Title) }
 		>☆</button>
 		// templ.URL, not templ.SafeURL: asset.Link and asset.ThumbUrl are
 		// scraped verbatim from itch.io's own markup, not constructed by this
@@ -168,111 +149,173 @@ templ AssetCard(f Filters, asset models.Asset, rates money.Rates) {
 		// otherwise survive unchanged. templ.URL sanitizes instead, rendering
 		// anything outside http(s)/mailto as templ's about:invalid sentinel.
 		<a class="asset-link" href={ templ.URL(asset.Link) } target="_blank" rel="noopener">
-			// alt is empty because the title in the same link already names
-			// the asset; "Thumbnail for X" read out ahead of "X" doubled it.
-			//
-			// src is rendered as a plain string attribute by templ, not one of
-			// its recognized URL attributes, so the sanitized value is
-			// converted back to string explicitly rather than left as the
-			// templ.SafeURL the generated code for src cannot accept.
-			if asset.ThumbUrl != "" {
-				<img
-					src={ string(templ.URL(asset.ThumbUrl)) }
-					alt=""
-					loading="lazy"
-					decoding="async"
-				/>
-			}
+			// The cover box is always there, so a card without an image is as
+			// tall as one with. The placeholder text sits behind the image and
+			// the image has a solid background, so a transparent PNG does not
+			// show it. alt is empty because the title in the same link already
+			// names the asset. app.js hides an image that fails to load and the
+			// placeholder shows through.
+			<div class="asset-cover">
+				<span class="asset-cover-empty" aria-hidden="true">No preview</span>
+				if asset.ThumbUrl != "" {
+					// src is rendered as a plain string attribute by templ, not
+					// one of its recognized URL attributes, so the sanitized
+					// value is converted back to string explicitly.
+					<img
+						src={ string(templ.URL(asset.ThumbUrl)) }
+						alt=""
+						if !eager {
+							loading="lazy"
+						}
+						decoding="async"
+					/>
+				}
+			</div>
 			<div class="asset-body">
 				// A heading so a screen reader user can move from result to
-				// result; the card link wraps it, which HTML allows. The link
-				// keeps its name from content (title, hint, description): naming
-				// it with aria-labelledby drops the visible description from the
-				// name and fails WCAG 2.5.3 Label in Name.
-				<h3 class="asset-title">{ asset.Title }</h3>
+				// result; the card link wraps it, which HTML allows.
+				<h3 class="asset-title">{ displayTitle(asset.Title) }</h3>
 				@NewTabHint()
-				if asset.Description != "" {
-					<p class="asset-description">{ asset.Description }</p>
-				}
 			</div>
 		</a>
-		if asset.Author != "" {
-			// Outside the card's main link, because it goes somewhere else:
-			// "everything else by this person" is the obvious next move after
-			// finding one good pack, and nesting it inside the anchor to
-			// itch.io would make it unclickable.
-			@filterLink(authorClass(f, asset.Author), f.WithAuthor(asset.Author).ShareURL(), f.WithAuthor(asset.Author), currentIf(f.Author == asset.Author)) {
-				{ asset.Author }
+		<div class="asset-line">
+			if asset.Author != "" {
+				// Outside the card's main link, because it goes somewhere else:
+				// "everything else by this person" is the obvious next move after
+				// finding one good pack, and nesting it inside the anchor to
+				// itch.io would make it unclickable.
+				@filterLink(authorClass(f, asset.Author), f.WithAuthor(asset.Author).ShareURL(), f.WithAuthor(asset.Author), currentIf(f.Author == asset.Author)) {
+					{ asset.Author }
+				}
 			}
-		}
-		<div class="asset-meta">
-			<span { priceAttrs(f, asset, rates)... }>{ priceLabel(f, asset, rates) }</span>
-			<div class="asset-tags">
-				for _, tag := range shownTags(f, asset.Tags) {
-					// A link rather than a button: applying a tag is
-					// navigation to a filtered view, so it should be
-					// shareable, middle-clickable and work without scripts.
-					if f.HasTag(tag) {
-						@filterLink(tagClass(f, tag), f.ToggleTag(tag).ShareURL(), f.ToggleTag(tag), activeAttrs) {
-							<span class="visually-hidden">Remove filter: </span>{ tag }
-						}
-					} else if f.AtTagLimit() {
-						// Not a link: WithTag refuses at the cap, so it would
-						// lead to the page it is on.
-						<span class="tag is-capped">{ tag }</span>
-					} else {
-						@filterLink(tagClass(f, tag), f.ToggleTag(tag).ShareURL(), f.ToggleTag(tag), nil) {
-							{ tag }
-						}
-					}
+			<span class="asset-price-wrap">
+				<span class={ priceClass(f, asset, rates) }>{ cardPrice(priceLabel(f, asset, rates)) }</span>
+				if listed := listedLabel(f, asset, rates); listed != "" {
+					<span class="asset-listed">{ listed }</span>
 				}
-				if n := hiddenTagCount(asset.Tags); n > 0 {
-					// Not a link: the cap is about row height, not about
-					// hiding tags worth filtering by. The count only says that
-					// the list is longer than it looks.
-					<span class="tag-more" title={ fmt.Sprintf("%d more tags", n) }>+{ strconv.Itoa(n) }<span class="visually-hidden">{ " more tags" }</span></span>
-				}
-				// Same visual family as the tag chips above, and present on
-				// every card regardless of whether it carries tags: an
-				// untagged asset's "similar" link simply lands on a normal
-				// empty-result page, the same degradation an unknown ?like=
-				// id gets. The title is in the name because 36 links all
-				// called "Similar" are indistinguishable out of context.
-				@filterLink("tag is-similar", f.WithLike(asset.GameId).ShareURL(), f.WithLike(asset.GameId), nil) {
-					Similar<span class="visually-hidden">{ " to " + asset.Title }</span>
-				}
-			</div>
+			</span>
 		</div>
+		if asset.KindOrAsset() == models.KindGames {
+			// Only games carry the label, in text with the genre beside it, not
+			// by color. It is always in the markup for assistive technology and
+			// shows only when assets and games are mixed (the All view); on the
+			// Games tab every card is one, so saying so again would be noise.
+			<p class={ "asset-eyebrow", templ.KV("visually-hidden", f.Kind != "") }>
+				<span class="asset-kind">Game</span>
+				if asset.Genre != "" {
+					<span class="asset-genre">{ asset.Genre }</span>
+				}
+			</p>
+		}
+		// Present on every card regardless of whether it carries tags: an
+		// untagged asset's link simply lands on a normal empty-result page, the
+		// same degradation an unknown ?like= id gets. The title is in the name
+		// because 36 links all called "Similar" are indistinguishable out
+		// of context.
+		@filterLink("asset-similar", f.WithLike(asset.GameId, asset.KindOrAsset()).ShareURL(), f.WithLike(asset.GameId, asset.KindOrAsset()), nil) {
+			Similar<span class="visually-hidden">{ " to " + displayTitle(asset.Title) }</span>
+		}
 	</article>
 }
 
-// NoResults is what an empty result set renders. Without it a query matching
-// nothing produced a silently blank page.
+func pluralNoun(f Filters, r Results) string {
+	_, many := resultNoun(f, r)
+	return many
+}
+
+func noResultsNoun(f Filters, r Results) string {
+	if many := pluralNoun(f, r); many != "results" {
+		return many
+	}
+	return "everything"
+}
+
+// shownCount is how many results the page has loaded so far. A page is full
+// whenever another follows it, so the count is page times page length; the last
+// page has loaded them all.
+func shownCount(r Results) int64 {
+	if r.HasMore {
+		return r.Page * int64(len(r.Assets))
+	}
+	if r.ShownCap > 0 && r.Total > r.ShownCap {
+		return r.ShownCap
+	}
+	return r.Total
+}
+
+// capped reports whether the list stopped at the depth cap with matches left
+// over, rather than at the last match.
+func capped(r Results) bool {
+	return !r.HasMore && r.ShownCap > 0 && r.Total > r.ShownCap
+}
+
+// NoResults is what an empty result set renders: the page's only content, with
+// its own heading (the results heading and every control are left out, since
+// there is nothing for them to act on). Without it a query matching nothing
+// produced a silently blank page.
 //
 // It distinguishes the two ways of getting there, because the fix differs: a
-// search that found nothing wants a broader term, whereas a search narrowed by
-// four tags wants one of them removed.
-templ NoResults(f Filters) {
+// search that found nothing wants broader words, whereas a search narrowed by
+// four tags wants one of them removed. And it says the index is a snapshot,
+// which is the likeliest reason something just published is missing.
+templ NoResults(f Filters, r Results) {
 	<div class="notice">
-		if f.Query != "" {
-			<h2>No assets match “{ f.Query }”</h2>
-		} else {
-			<h2>No assets match these filters</h2>
-		}
-		if f.Narrowed() {
-			<p>Tags are combined with AND, so every filter narrows the results further. Try removing one.</p>
-			@control("clear-filters", f.Cleared(), "Clear filters")
+		if f.Like != "" {
+			@noSimilar(f, r)
 		} else if f.Query != "" {
-			// Clear filters would be wrong here - it keeps the query on
-			// purpose - and the sidebar has no tags to offer for a search that
-			// matched nothing, so the way out is a different term or the front
-			// page.
-			<p>Check the spelling or try a broader term.</p>
-			<p><a href="/">Browse all assets</a></p>
+			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } match “{ queryExcerpt(f.Query) }”.</h2>
+		} else {
+			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } match these filters.</h2>
+		}
+		if f.Like != "" {
+			// The notice above says it all.
+		} else if f.Narrowed() {
+			<p>Every filter narrows the results. Try removing one.</p>
+			<p>@control("clear-filters", f.Cleared(), "Clear filters")</p>
+		} else if f.Query != "" {
+			<p>Check the spelling, try fewer or broader words, or put a phrase in quotation marks to match it exactly.</p>
 		} else {
 			<p>There is nothing to show yet.</p>
 		}
+		<p class="notice-actions">
+			<a class="btn" href="/">Browse { noResultsNoun(f, r) }</a>
+			<a class="btn alt" href="/new">See new arrivals</a>
+		</p>
 	</div>
+}
+
+// noSimilar is the heading and explanation of an empty similarity list. It names
+// which of the ways to get there it was, because each has a different way back:
+// a listing with no tags has nothing to compare, an id nobody has is not a
+// listing, and a list that held something was narrowed or has no close match.
+templ noSimilar(f Filters, r Results) {
+	switch {
+		case r.LikeNoTags:
+			<h2 id="results" tabindex="-1">{ displayTitle(r.LikeTitle) } has no tags to compare.</h2>
+			<p>Similar listings are found by the tags they share, and this one has none.</p>
+		case r.LikeTitle == "":
+			<h2 id="results" tabindex="-1">There is no listing to compare with.</h2>
+			<p>The link names a listing that is not in this index.</p>
+		case f.LikeNarrowed():
+			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } similar to { displayTitle(r.LikeTitle) } match{ likeNarrowing(f) }.</h2>
+			<p>Everything you add narrows the list of close matches further. Try removing one.</p>
+			<p>@control("clear-filters", f.LikeOnly(), "Clear filters")</p>
+		default:
+			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } similar to { displayTitle(r.LikeTitle) }.</h2>
+			<p>Nothing here shares enough tags with it.</p>
+			if f.Kind != "" {
+				<p>@control("clear-filters", f.WithKindSet(""), "Look in both catalogs")</p>
+			}
+	}
+}
+
+// likeNarrowing finishes "No games similar to X match": what the list was
+// narrowed by.
+func likeNarrowing(f Filters) string {
+	if f.Query != "" {
+		return " “" + queryExcerpt(f.Query) + "”"
+	}
+	return " these filters"
 }
 
 // PastTheEnd is what a page number beyond the last renders: a notice with a
@@ -281,9 +324,9 @@ templ NoResults(f Filters) {
 // redirect would cache poorly and confuse the load-more request that asked.
 templ PastTheEnd(f Filters, firstPage string) {
 	<div class="notice">
-		<h2>No more results</h2>
+		<h2>No more results.</h2>
 		<p>That page is past the end of these results.</p>
-		<p><a href={ templ.SafeURL(firstPage) }>Back to the first page</a></p>
+		<p class="notice-actions"><a class="btn" href={ templ.SafeURL(firstPage) }>Back to the first page</a></p>
 	</div>
 }
 
@@ -302,19 +345,19 @@ func firstPageURL(f Filters, r Results) string {
 // is a full index pass returning nothing.
 templ AssetPage(f Filters, r Results) {
 	if len(r.Assets) == 0 && r.Page == 1 {
-		@NoResults(f)
+		@NoResults(f, r)
 	} else if len(r.Assets) == 0 && r.Page > 1 {
 		@PastTheEnd(f, firstPageURL(f, r))
 	}
-	for _, asset := range r.Assets {
-		@AssetCard(f, asset, r.Rates)
+	for i, asset := range r.Assets {
+		@assetCard(f, asset, r.Rates, r.Page == 1 && i < eagerCovers)
 	}
 	if r.HasMore {
 		// A button rather than the bare sentinel div this used to be. A scroll
 		// trigger only ever fires for someone scrolling a viewport, so keyboard
 		// and screen-reader users reached the bottom of page one and found
 		// nothing at all - the remaining results were unreachable rather than
-		// merely awkward. It still auto-loads on scroll; the click path is the
+		// merely awkward. It auto-loads on scroll only when the visitor turns that on; the click path is the
 		// floor.
 		//
 		// "intersect", not "revealed": htmx 1.9 only watches elements whose
@@ -336,7 +379,7 @@ templ AssetPage(f Filters, r Results) {
 		// load-more button at the bottom of 36 new cards. Without an id focus
 		// is left for app.js, which puts it on the first new card.
 		<a
-			class="load-more"
+			class="btn alt load-more"
 			href={ templ.SafeURL(f.PageURL(r.Page + 1)) }
 			rel="nofollow"
 			hx-get={ f.FragmentURL(r.Page + 1) }
@@ -344,6 +387,17 @@ templ AssetPage(f Filters, r Results) {
 			hx-sync="closest .search-page:drop"
 			hx-target="this"
 			hx-swap="outerHTML"
-		>Load more results</a>
+		>
+			<span class="load-more-label">Load more results</span>
+			<span class="load-more-count">Showing { humanizeCount(shownCount(r)) } of { humanizeCount(r.Total) }</span>
+		</a>
+	}
+	if capped(r) && len(r.Assets) > 0 {
+		// The cap is the server's, not the visitor's: say why the list stops and
+		// what to do about it, in one sentence.
+		<p class="end-marker">Only the first { humanizeCount(r.ShownCap) } results are shown; adding a word or a tag narrows the search.</p>
+	} else if !r.HasMore && len(r.Assets) > 0 {
+		// A list that just stops reads as a page that failed to load.
+		<p class="end-marker">End of results · { resultSummary(f, r) }</p>
 	}
 }

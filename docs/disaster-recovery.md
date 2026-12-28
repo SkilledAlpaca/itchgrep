@@ -29,12 +29,13 @@ Everything itchgrep persists lives under one directory (`/data` inside the conta
 | `firstseen.json` (id → first-seen map) | **No** | The memory of each asset's arrival date across crawls; an id missed by a crawl keeps its date until 6 consecutive crawls miss it. If it is lost or corrupt, the next crawl rebuilds it from `assets.json`'s `FirstSeen` values (a corrupt file is kept as `firstseen.json.corrupt-<unix>`). Losing it together with `assets.json` resets every arrival date. |
 | `tags.json` (cached tag vocabulary) | **Yes** | Rediscovered automatically once `TAG_CACHE_MAX_AGE` (default 168h) elapses, or immediately if the file is simply missing. Costs several hundred extra itch.io requests to rebuild — a performance cost, not a data-loss risk. |
 | `rates.json` (exchange-rate snapshot) | **Yes** | Refetched from the European Central Bank on every crawl; falls back to a baked-in table if unavailable. See [docs/dependencies.md](dependencies.md). |
+| `gametags.json` (what each game's own page listed as tags) | **Yes, slowly** | Reread by the game details stage or `dataservice game-tags`: one request per indexed game, about 6.4 hours for the full set at four requests a second, in budgeted runs by default (ADR 0012). Until then the games carry the tags already in `assets.json`; nothing is lost from the published data, because the merged tags were written into `assets.json` and the index. A corrupt file is moved aside as `gametags.json.corrupt-<unix>` and read as empty; it never stops a publish. Worth backing up to avoid the rereading, not needed for correctness. |
 | `stats.json` (crawl coverage) | **Yes** | Rewritten every crawl; describes only the current publish, carries no history of its own. |
 | `checkpoint.json` (in-progress crawl resume state) | **Transient by design** | Deleted automatically on every successful publish. A missing one just means the next crawl starts from zero instead of resuming a partial one — never worth backing up. |
 | `history.json` (per-crawl record, up to ~2 years) | **No** | Append-only; nothing else recreates lost entries. |
 | `traffic.json` (visitor traffic counters and the 90-day daily search ring) | **No** | Accumulated since counting began; nothing else recreates lost counts. |
 
-**In short: back up `assets.json`, `firstseen.json`, `tags.json`, `rates.json`, `stats.json`, `history.json`, and `traffic.json`. Skip `checkpoint.json` and `index.bleve/`.**
+**In short: back up `assets.json`, `firstseen.json`, `tags.json`, `rates.json`, `stats.json`, `history.json`, and `traffic.json`, plus `gametags.json` to save rereading about 92,000 pages. Skip `checkpoint.json` and `index.bleve/`.**
 
 ## Backup
 
@@ -59,10 +60,12 @@ Run this **on the Unraid host**, from any directory:
 ```
 tar -czf /mnt/user/appdata/itchgrep/data-backup-$(date +%Y%m%d-%H%M).tar.gz \
   -C /mnt/user/appdata/itchgrep/data \
-  assets.json firstseen.json tags.json rates.json stats.json history.json traffic.json
+  assets.json firstseen.json tags.json rates.json stats.json history.json traffic.json gametags.json
 ```
 
-This creates a single compressed archive containing exactly the seven files worth keeping, named with the current date and time so successive backups don't overwrite each other. Adjust the first path (where the archive is written) if you have a dedicated backup location — see the note below.
+If `gametags.json` does not exist yet (no game details run has finished), `tar` stops with an error; leave it out of the command until the file exists.
+
+This creates a single compressed archive containing exactly the eight files worth keeping, named with the current date and time so successive backups don't overwrite each other. Adjust the first path (where the archive is written) if you have a dedicated backup location — see the note below.
 
 **NOT TESTED** — this repository has never actually been backed up or restored end to end; the command above is derived directly from `internal/storage`'s file names and the atomicity analysis above, not verified against a live restore.
 
@@ -213,9 +216,19 @@ To deploy the new token to this stack:
 
 If you've set `DATA_PATH` to a host bind-mount instead of the named volume (production does this — see [docs/configuration.md](configuration.md)), `-v` doesn't touch it at all, since a bind mount is a plain host directory, not a Docker-managed volume. But a bare `rm -rf` on that host path is equally destructive and just as unrecoverable without a backup.
 
+## Rebuilding the index without a crawl
+
+An upgrade that changes how documents are built (the one that made each game's genre one of its tags is the example) leaves the published index and `assets.json` as the old build wrote them. The webserver reads genres from `assets.json` as tags either way, but the index only gets them when it is rebuilt. A crawl does that on its next run; this does it now, from the data already on disk, with no request to itch.io:
+
+1. Stop the crawler, which is not required (every writer takes the publish lock, so a rebuild waits for a publish in flight and a publish waits for it) but keeps the rebuild from queueing behind a crawl's publish: `docker compose --profile public stop dataservice`
+2. Run the rebuild: `docker compose --profile public run --rm --no-deps dataservice /dataservice rebuild-index`
+3. Start it again: `docker compose --profile public start dataservice`
+
+The command rebuilds the index from `assets.json` and `rates.json`, publishes it, then rewrites `assets.json` (with each game's genre among its tags) last, which is what makes a running webserver reload. It takes minutes on the full dataset, the webserver keeps serving the old data meanwhile, and running it again changes nothing. It exits with an error if nothing is published in the data directory, or if the publish lock stays held for 30 minutes by another process (the error names the holder and nothing was changed). A leftover `index.bleve.staging` from a killed run is removed by the next run and by the next dataservice start.
+
 ## Index corruption
 
-**This is normally self-correcting, with no downtime.** `cmd/dataservice/selfheal.go`'s `selfHealIndexFormat` runs once, automatically, every time the dataservice starts, before it schedules any crawl. It tries to open the published index the same way the webserver does; if that fails — a wrong-format index left over from an old bleve version, or a half-written directory from a crash mid-publish — it rebuilds a fresh index from `assets.json` in minutes, with **no recrawl of itch.io needed**. The webserver keeps serving the previous (stale but working) index the entire time this runs, and swaps to the new one automatically once it's published.
+**This is normally self-correcting, with no downtime.** `cmd/dataservice/selfheal.go`'s `selfHealIndexFormat` runs once, automatically, every time the dataservice starts, before it schedules any crawl. It tries to open the published index the same way the webserver does; if that fails — a wrong-format index left over from an old bleve version, or a half-written directory from a crash mid-publish — it (or an open that panics, which bbolt does on some structural damage) rebuilds a fresh index from `assets.json` in minutes, with **no recrawl of itch.io needed**. The webserver keeps serving the previous (stale but working) index the entire time this runs, and swaps to the new one automatically once it's published. The same repair runs when the `index-stale` marker file is present: every publish that writes both the index and `assets.json` leaves it before the first write and removes it after the last, so a process killed between the two writes is repaired on the next start. The repair is tried at most three times (at starts, and from a check every 30 seconds while the service runs); after that the marker is dropped with an error in `crawler.log` and the next crawl replaces both files. The webserver leaves the same marker when opening the index panics, which locks the file inside its own process so the dataservice cannot see the damage by opening it; the marker names that file and is dropped if a publish has replaced it. A repair of a marked index publishes the index and then rewrites `assets.json`, as `rebuild-index` does, so a running webserver reloads without a restart. It waits while a crawl, a games publish or a game details rebuild is running, and the crawl time shown as "Last index" does not change.
 
 Watch for this pair of log lines in `crawler.log` (see [docs/observability.md](observability.md)):
 

@@ -50,7 +50,8 @@ for why the webserver starts immediately instead of waiting on the crawl.
 **Fix:** wait. On a fresh production deploy, a full crawl takes roughly six
 hours (see [docs/configuration.md](configuration.md#scrape_rps)); the
 webserver picks up the result within about 5 seconds of it publishing, with
-no restart needed. If it's been substantially longer than that with no
+no restart needed (it reloads whenever the modification time of `assets.json`
+differs from the loaded one, later or earlier). If it's been substantially longer than that with no
 change, move to "crawl fails" below.
 
 **Pattern B — a genuinely broken index.** Data has published before, but
@@ -68,6 +69,25 @@ problem the automatic check isn't catching, is covered once, in
 [docs/disaster-recovery.md](disaster-recovery.md#index-corruption). Don't
 delete `/data` or restore from a backup for this — it resolves on its own
 within minutes, without a recrawl.
+
+**Pattern C — the server is at its limit of searches.** A search page or a
+results fragment answers `503` with `Retry-After: 2` and `Cache-Control:
+no-store`, and says "The site is busy right now." The response also carries
+`X-Itchgrep-Reason: busy` (`loading` while no index is loaded). With scripting on,
+the page doesn't swap the answer in: the results stay as they were and a message
+with a Try again button appears. The log reads:
+
+```
+WARN: ... Error rendering index: search capacity busy, asked the client to retry: cache: search capacity is busy
+```
+
+At most `GOMAXPROCS` (at least four) searches run in the index at once,
+and a request waits up to two seconds for a slot (`internal/cache/slots.go`).
+A few of these during a burst are the limit working: the page asks again and
+succeeds. A steady stream means more concurrent searches than the host can run,
+usually a crawler or a flood from many addresses; see "heavy bot traffic"
+below. Pages that need no search (the front page and filters without a text
+query), `/healthz`, and `/readyz` are unaffected.
 
 **When to worry:** if neither pattern's log line ever appears, and `503`
 persists for hours past when a crawl should have finished, check "crawl
@@ -157,9 +177,20 @@ How to undo or recover: Not applicable — read-only.
   The webserver holds the entire dataset in memory, and during an index
   swap both the old and new copies are briefly open at once — this can
   roughly double steady-state memory usage against the ~740 MB index size
-  quoted in "Disk filling up" below. Give the host, or an explicit container
-  memory limit if you set one, real headroom above that peak — this is a
-  host resource problem, not a code bug to fix.
+  quoted in "Disk filling up" below. The webserver container is limited to
+  2 GB (`WEBSERVER_MEM_LIMIT`) and the dataservice to 3 GB
+  (`DATASERVICE_MEM_LIMIT`); see
+  [docs/configuration.md](configuration.md#container-limits). Their measured
+  peaks at full catalog size are about 700 MB and 855 MB, so reaching a limit
+  means something changed: a much larger catalog, a limit lowered by hand, or
+  a flood of searches (which the concurrency bound should turn into `503`s,
+  see "site shows 503", pattern C). Raise the limit together with the matching
+  `*_GOMEMLIMIT` only after finding out which.
+- **`read-only file system` in the log, or `can't create new thread`.** The
+  service tried to write outside `/data`, or reached its
+  process limit (`*_PIDS_LIMIT`, default 512 including threads). Both come from
+  the container hardening in `docker-compose.yml`; see
+  [docs/infrastructure.md](infrastructure.md#container-limits-and-hardening).
 - **`exited=1` (or similar) with no `oom`.** Check the log for a `Server
   failed: ...` line at startup — the most common cause is `PORT` set to
   something that can't be bound (non-numeric, or already in use by another
@@ -239,6 +270,28 @@ code fix), a `COVERAGE_FLOOR` value set too close to (or above) what a
 healthy crawl actually reaches (measured at roughly 89% in the codebase's
 own testing — see [docs/configuration.md](configuration.md#coverage_floor)),
 or a transient itch.io-side problem during that specific run.
+
+**Crawl shrank** — the crawl found far fewer assets than the last publish held, so it was refused even if its coverage of the count page's claim looked fine:
+
+```
+Refusing to publish: crawl found 288 assets, 20.0% of the 1440 published, below COVERAGE_FLOOR 75.0%. The previous index and assets.json stay live. If the catalog really shrank, set COVERAGE_FLOOR lower (0 turns the check off) for one crawl.
+```
+
+The usual cause is a wrong count (the log also says `The asset count page claims N, far below the previous publish`) or itch.io hiding most of the catalog from the crawler. Check a browse page by hand first. If the catalog really did shrink, set `COVERAGE_FLOOR` lower in `.env` (`0.5`, or `0` to turn the check off), recreate the dataservice and trigger a crawl; the checkpoint of the refused run is kept for `CHECKPOINT_MAX_AGE`, so a run within that time republishes it without fetching again. Restore the value afterwards.
+
+**Publish lock busy** — another process was building or publishing the index (a `rebuild-index` or `game-tags` run, or the service itself), and this one waited 30 minutes for it:
+
+```
+crawl publish: another process is building or publishing the index (held by rebuild-index (pid 41) since 2026-12-27T20:05:00Z for more than 30m0s); nothing was changed
+```
+
+Nothing was written. A crawl keeps its checkpoint and retries after its backoff; run a command again when the holder is done. A holder that has ended never leaves the lock held (it is an flock on `publish.lock`).
+
+**Search answers 503 after the webserver logged `Opening index ... panicked`** — the index file is damaged, and the webserver cannot release the file it was opening when bbolt panicked. The webserver leaves the `index-stale` marker, naming that file, and logs `Left the index-stale marker`. Within about a minute, when no crawl, games publish or game details rebuild is running, the dataservice rebuilds the index from `assets.json`, publishes it and rewrites `assets.json` last, which makes the webserver reload without a restart. The dataservice log shows `The index and assets.json may disagree, or the webserver could not open the index` and then `Index repair complete`. The repair is tried at most three times, five minutes apart after a failure; then the marker is dropped with an error and the next publish replaces the index. If the webserver logs `Could not leave the index-stale marker`, its data directory is not writable: fix the volume owner (uid 65532) or run `dataservice rebuild-index`. The "Last index" date in the header does not change.
+
+**A crawl or game details run fails at once with `the publish lock file ... cannot be opened for writing`** — `publish.lock` is owned by another user, usually root after `rebuild-index` was run as root. Run `chown 65532 <data directory>/publish.lock` on the host (or delete the file when no process holds it), then start the run again.
+
+**The assets phase stopped early** — `Stopping the crawl: 5 batches in a row failed on every page` means itch.io refused or errored on forty pages in a row (403, 500 or 503 answers, or no answer). The phase keeps what it collected and the coverage gate usually refuses it. Check that the crawler is not blocked.
 
 **Backoff behavior:** a failed *scheduled* crawl (not a manually triggered
 one via `/trigger-fetch`) doesn't retry immediately — it backs off:

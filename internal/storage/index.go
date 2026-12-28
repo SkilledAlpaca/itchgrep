@@ -135,6 +135,16 @@ func IndexMapping() *mapping.IndexMappingImpl {
 	// instead, below.
 	doc.AddFieldMappingsAt("Pricing", kw())
 
+	// Kind is the ?kind= filter's TermQuery target: every entry is exactly
+	// "assets" or "games", never a substring of anything. Never sorted or
+	// faceted - the catalog split is a filter, not an ordering.
+	doc.AddFieldMappingsAt("Kind", kw())
+
+	// Genre is itch.io's genre label on game entries ("Action", "Shooter"),
+	// empty on asset entries. Searched by the same fuzzy/exact machinery as
+	// Title and friends; never sorted or faceted.
+	doc.AddFieldMappingsAt("Genre", text())
+
 	// InvPopularity is every sortOrder()'s tiebreak, and models.SortPopular's
 	// whole ordering, but no query ever filters a range of it - it needs doc
 	// values to sort by and nothing else.

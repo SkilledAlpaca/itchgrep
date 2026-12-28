@@ -1,0 +1,10 @@
+/* FleeceForge chrome: the theme toggle, a two-position switch. The knob sits under the active theme icon. Hidden until theme.js adds .js to <html>. Needs ff-tokens.css and the .site-head local tokens from ff-header.css. */
+.theme-toggle{position:relative;display:inline-flex;align-items:center;padding:.25rem;border:2px solid var(--line);border-radius:999px;background:var(--bg);color:var(--ink-soft);cursor:pointer;font:inherit}
+html:not(.js) .theme-toggle{display:none}
+.theme-toggle svg{position:relative;z-index:1;width:2.25rem;height:2.25rem;padding:.45rem}
+.theme-toggle::before{content:"";position:absolute;left:.25rem;top:.25rem;width:2.25rem;height:2.25rem;border-radius:50%;background:var(--surface);border:2px solid var(--accent)}
+.theme-toggle.is-ready::before{transition:transform .25s ease}.theme-toggle.is-ready svg{transition:color .2s ease}
+.theme-toggle[aria-pressed=true]::before{transform:translateX(2.25rem)}
+.theme-toggle[aria-pressed=false] .i-sun,.theme-toggle[aria-pressed=true] .i-moon{color:var(--ink)}
+.theme-toggle:focus-visible{border-radius:999px;outline:3px solid var(--hfocus);outline-offset:3px}
+@media (forced-colors:active){.theme-toggle::before{border-color:Highlight}}

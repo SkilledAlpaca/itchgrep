@@ -2,19 +2,26 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
+	"time"
 
 	"itchgrep/internal/logging"
 	"itchgrep/internal/storage"
-	"itchgrep/pkg/models"
-	"itchgrep/pkg/money"
 
 	"github.com/blevesearch/bleve/v2"
 	bolt "go.etcd.io/bbolt"
 )
+
+// maxIndexStaleAttempts is how many starts may try to repair a marked index
+// before the marker is dropped. The marker is only a hint that the two files may
+// disagree; a repair that fails three starts running fails for a reason a fourth
+// attempt will not change, and every attempt costs minutes of rebuilding.
+const maxIndexStaleAttempts = 3
 
 // indexOpenLockTimeout bounds how long indexNeedsRebuild waits for the
 // published index's bbolt lock before concluding someone else already holds
@@ -34,6 +41,9 @@ const indexOpenLockTimeout = "5s"
 // what is already published, in minutes, without waiting for or triggering a
 // fresh crawl.
 //
+// It also repairs an index left disagreeing with assets.json by a publish that
+// failed half way (see publishGames), which is recorded as a marker file.
+//
 // It doubles as corruption recovery: bleve.Open fails the same way for a
 // half-written index directory (killed mid-publish, a disk fault) as it does
 // for a wrong-format one, and the fix is identical either way - rebuild from
@@ -48,14 +58,129 @@ func selfHealIndexFormat() error {
 
 	needsRebuild, reason := indexNeedsRebuild(storage.IndexPath())
 	if !needsRebuild {
-		return nil
+		// A publish that wrote its index and then could not write assets.json, and
+		// could not repair that on the spot, left a marker, and so did a webserver
+		// that could not open the index: the index opens fine here but is not
+		// what is served.
+		return repairMarkedIndex(0)
 	}
 
 	logging.Info("Published index is unusable (%s); rebuilding as scorch from assets.json - this takes minutes, the webserver keeps serving the old data meanwhile", reason)
 	if err := rebuildIndexFromPublishedData(); err != nil {
 		return fmt.Errorf("rebuildIndexFromPublishedData: %w", err)
 	}
+	if storage.IndexMarkedStale() {
+		if err := storage.ClearIndexStale(); err != nil {
+			logging.Warning("Rebuilt the index but could not remove the %s marker; the next start will rebuild again: %v", storage.IndexStaleFileName, err)
+		}
+	}
 	logging.Info("Self-heal rebuild complete")
+	return nil
+}
+
+// indexMarkerCheckEvery is how often watchIndexMarker looks for the marker. One
+// stat of one file, so it can be often: a webserver that could not open the
+// index serves nothing until the repair, and the repair waits for this look.
+var indexMarkerCheckEvery = 30 * time.Second
+
+// indexRepairLockWait is how long the scheduled repair waits for the publish
+// lock. A process holding it is publishing, and the marker is looked at again
+// afterwards: its publish may well clear it.
+var indexRepairLockWait = time.Minute
+
+// indexRepairRetryAfter is how long the scheduled repair leaves a marker alone
+// after a try that failed or found the publish lock busy.
+var indexRepairRetryAfter = 5 * time.Minute
+
+// indexRepairNotBefore is when the scheduled repair may try again. Only
+// touched by the one goroutine running repairMarkedIndexIfDue.
+var indexRepairNotBefore time.Time
+
+// watchIndexMarker repairs a marked index from the scheduler's side while the
+// process runs, not only at start: a webserver that could not open the index
+// leaves the marker long after this process started.
+func watchIndexMarker(ctx context.Context) {
+	for sleepOrDone(ctx, indexMarkerCheckEvery) {
+		repairMarkedIndexIfDue()
+	}
+}
+
+// repairMarkedIndexIfDue repairs the index the marker names, unless a crawl, a
+// games publish or a game details rebuild is running (they hold the crawl
+// guard, and every writer holds the publish lock) or a try failed lately. It
+// never repairs one marker twice: a repair that works clears the marker, and
+// one that fails is retried after indexRepairRetryAfter, at most
+// maxIndexStaleAttempts times in all (repairMarkedIndex).
+func repairMarkedIndexIfDue() {
+	if !storage.IndexMarkedStale() || time.Now().Before(indexRepairNotBefore) {
+		return
+	}
+	if !scrapeInProgress.CompareAndSwap(false, true) {
+		return
+	}
+	defer scrapeInProgress.Store(false)
+	if err := repairMarkedIndex(indexRepairLockWait); err != nil {
+		indexRepairNotBefore = time.Now().Add(indexRepairRetryAfter)
+		logging.Error("The scheduled index repair failed, trying again in %s: %v", indexRepairRetryAfter, err)
+	}
+}
+
+// repairMarkedIndex rebuilds the index from the published assets.json when a
+// marker says the two disagree or the webserver could not open the index. It
+// does nothing without a marker. wait is how long to wait for the publish lock
+// (zero is storage.PublishLockWait).
+//
+// It holds the publish lock and looks at the marker again under it: a publish
+// that ran meanwhile has cleared it, or replaced the index the marker was about
+// (storage.IndexStaleObsolete), and then there is nothing to repair. The index
+// is published first and assets.json rewritten last, as in a rebuild-index, so a
+// webserver that has data loaded notices (it watches assets.json's time) and
+// reopens the index. assets.json's content is what it was and the crawl time
+// does not come from it, so the "Last index" date does not move.
+//
+// A repair that keeps failing is not retried for ever: each try notes itself in
+// the marker, and after maxIndexStaleAttempts the marker is dropped and the next
+// crawl, which replaces both files, is what repairs it.
+func repairMarkedIndex(wait time.Duration) error {
+	if !storage.IndexMarkedStale() {
+		return nil
+	}
+	unlock, err := storage.LockPublish("index repair", wait)
+	if err != nil {
+		return fmt.Errorf("storage.LockPublish: %w", err)
+	}
+	defer unlock()
+
+	if !storage.IndexMarkedStale() {
+		return nil
+	}
+	if storage.IndexStaleObsolete() {
+		logging.Info("The %s marker is about an index that a publish has replaced since; dropping it", storage.IndexStaleFileName)
+		clearIndexStaleMarker()
+		return nil
+	}
+	attempts, err := storage.NoteIndexStaleAttempt()
+	if err != nil {
+		logging.Warning("Could not record the repair attempt in the %s marker: %v", storage.IndexStaleFileName, err)
+	} else if attempts > maxIndexStaleAttempts {
+		logging.Error("The index repair has been tried %d times and never finished; giving up on the %s marker until the next crawl replaces the index and assets.json", attempts-1, storage.IndexStaleFileName)
+		clearIndexStaleMarker()
+		return nil
+	}
+
+	logging.Info("The index and assets.json may disagree, or the webserver could not open the index (%s marker); rebuilding the index from assets.json - this takes minutes, the webserver keeps serving the old data meanwhile", storage.IndexStaleFileName)
+	if err := rebuildPublished(false); err != nil {
+		return fmt.Errorf("rebuildPublished: %w", err)
+	}
+	assets, err := storage.GetAssets()
+	if err != nil {
+		return fmt.Errorf("storage.GetAssets: %w", err)
+	}
+	if err := storage.PutAssets(assets); err != nil {
+		return fmt.Errorf("storage.PutAssets: %w", err)
+	}
+	clearIndexStaleMarker()
+	logging.Info("Index repair complete")
 	return nil
 }
 
@@ -92,7 +217,7 @@ func indexNeedsRebuild(dir string) (needsRebuild bool, reason string) {
 		return true, fmt.Sprintf("index_meta.json reports index_type=%q, not scorch", indexType)
 	}
 
-	idx, err := bleve.OpenUsing(dir, map[string]interface{}{"bolt_timeout": indexOpenLockTimeout})
+	idx, err := openIndexRecovering(dir)
 	if err != nil {
 		if errors.Is(err, bolt.ErrTimeout) {
 			// Someone else holds the lock - on this stack that can only be
@@ -105,6 +230,24 @@ func indexNeedsRebuild(dir string) (needsRebuild bool, reason string) {
 	defer idx.Close()
 	return false, ""
 }
+
+// openIndexRecovering is bleve.OpenUsing with a panic turned into an error:
+// bbolt asserts rather than returns on some structural damage ("Page expected to
+// be: 8"), and an index like that is exactly one to rebuild, not one to crash
+// the dataservice on. Other damage makes bbolt read outside the file it has
+// mapped, which ends the process unless the goroutine asks for a panic instead.
+func openIndexRecovering(dir string) (idx bleve.Index, err error) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if r := recover(); r != nil {
+			idx, err = nil, fmt.Errorf("opening the index panicked: %v", r)
+		}
+	}()
+	return openIndex(dir, map[string]interface{}{"bolt_timeout": indexOpenLockTimeout})
+}
+
+// openIndex is a variable so a test can stand in an index whose open panics.
+var openIndex = bleve.OpenUsing
 
 // readIndexMetaType reads the "index_type" bleve records in index_meta.json
 // at the root of an index directory. Read directly off disk rather than
@@ -131,12 +274,34 @@ func readIndexMetaType(dir string) (string, error) {
 
 // rebuildIndexFromPublishedData rebuilds the search index from the assets and
 // exchange rates the last successful crawl already published, without
-// recrawling itch.io. Every input buildIndex needs - the asset list and the
+// recrawling itch.io. Every input storage.BuildIndex needs - the asset list and the
 // rate snapshot PriceUSD was converted with - is already on disk; nothing
 // this function does depends on state that lives only inside a running
 // crawl, which is what makes rebuilding in minutes possible instead of
 // needing a fresh six-hour run.
+//
+// The asset list holds the published games as well as the assets (the games
+// phase and the carry-over both write them there), so a rebuild keeps every
+// game the site was serving.
 func rebuildIndexFromPublishedData() error {
+	unlock, err := storage.LockPublish("index rebuild", 0)
+	if err != nil {
+		return fmt.Errorf("storage.LockPublish: %w", err)
+	}
+	defer unlock()
+	return rebuildPublished(false)
+}
+
+// publishRebuiltIndex is storage.PublishIndex for a rebuild, a variable so a test
+// can look at the world between the two writes of a rebuild.
+var publishRebuiltIndex = storage.PublishIndex
+
+// rebuildPublished is rebuildIndexFromPublishedData. markStale says the caller
+// goes on to rewrite assets.json (rebuildIndexOffline): the marker is left
+// right before the index is published, the first write, and the caller clears it
+// after the last. A rebuild that publishes the index alone writes nothing that
+// can disagree with assets.json, so it leaves none.
+func rebuildPublished(markStale bool) error {
 	assets, err := storage.GetAssets()
 	if err != nil {
 		return fmt.Errorf("storage.GetAssets: %w", err)
@@ -146,19 +311,21 @@ func rebuildIndexFromPublishedData() error {
 	// were collected at all; falling back keeps the rebuild from failing over
 	// a snapshot that is merely stale rather than absent - see doRefresh in
 	// internal/cache, which makes the same trade for the same reason.
-	rates, err := storage.GetRates()
-	if err != nil {
-		logging.Info("No stored exchange rates (%v); using the built-in snapshot from %s", err, money.Fallback().Date)
-		rates = money.Fallback()
-	}
+	rates := storedRates()
 
-	indexed, err := buildIndex(assets, rates)
+	indexed, err := storage.BuildIndex(assets, rates)
 	if err != nil {
-		return fmt.Errorf("buildIndex: %w", err)
+		return fmt.Errorf("storage.BuildIndex: %w", err)
 	}
 
 	logging.Info("Publishing rebuilt index to %s", storage.IndexPath())
-	if err := storage.PublishIndex(); err != nil {
+	if markStale {
+		markIndexStaleBeforePublish("rebuild-index")
+	}
+	if err := publishRebuiltIndex(); err != nil {
+		if markStale {
+			clearIndexStaleMarker()
+		}
 		return fmt.Errorf("storage.PublishIndex: %w", err)
 	}
 	// assets.json is not rewritten: it is exactly what was just read back out
@@ -168,108 +335,58 @@ func rebuildIndexFromPublishedData() error {
 	return nil
 }
 
-// indexBatchSize is how many documents buildIndex accumulates in one
-// bleve.Batch before flushing it to disk.
-const indexBatchSize = 1500
-
-// buildIndex builds a fresh index at storage.StagingIndexPath from assets and
-// rates and returns how many documents it wrote. Shared by
-// fetchAndStoreAssets (assets fresh off a crawl) and
-// rebuildIndexFromPublishedData (assets already on disk) - the two disagree
-// about where the assets and rates come from and what to do once the index
-// is built (a crawl also writes assets.json, stats and history; a rebuild
-// does not), but never about how a document is derived or batched, so that
-// part exists exactly once.
+// rebuildIndexOffline is the one-step rebuild an operator runs by hand
+// ("dataservice rebuild-index", see main): the index from the published
+// assets.json and rates, and then assets.json itself, rewritten as it is read
+// back (storage.GetAssets and PutAssets give every game its genre as a tag, so
+// data crawled before that gets it without a new crawl).
 //
-// The caller owns storage.PublishIndex(): building and publishing are kept
-// separate so a caller that wants to inspect or discard a build without
-// publishing it - a test, primarily - can.
-func buildIndex(assets []models.Asset, rates money.Rates) (count int, err error) {
-	// Built at the staging path, which sits beside the published index so
-	// that publishing is a rename rather than a copy. A previous run killed
-	// between creating this and publishing it would leave the directory
-	// behind, and bleve.New refuses to open a path that already exists.
-	staging := storage.StagingIndexPath()
-	if err := os.RemoveAll(staging); err != nil {
-		return 0, fmt.Errorf("clearing stale staging index at %s: %w", staging, err)
+// The index goes first and assets.json last, as in every publish (ADR 0005):
+// the webserver watches assets.json's time, so rewriting it is what tells a
+// running one to load the new index. It holds the publish lock for the whole
+// of it (storage.LockPublish), so it can run beside a crawl: it waits for a
+// publish in flight, and a publish waits for it.
+func rebuildIndexOffline() error {
+	if _, err := storage.GetAssetsUpdateTime(); err != nil {
+		return fmt.Errorf("nothing is published in %s to rebuild from: %w", storage.Dir(), err)
 	}
-	// bleve.New defaults to the scorch backend (index_meta.json records
-	// "index_type":"scorch") since bleve v2; that default is relied on here
-	// rather than pinned explicitly, because scorch is also the only backend
-	// v2 ships a writer for. The legacy upsidedown/boltdb format this
-	// replaced stored three copies of every field nobody read - see
-	// internal/storage's IndexMapping for what changed and why.
-	newIndex, err := bleve.New(staging, storage.IndexMapping())
-	// On any failure below, the half-built index must not be left where the
-	// next run would trip over it - but on success it has to survive this
-	// function returning, for the caller to publish. Named return plus a
-	// defer that checks it (rather than an unconditional one, which the
-	// staging directory this function built would not survive) is what makes
-	// that distinction; PublishIndex renames the directory away on success,
-	// so a defer that fired unconditionally would be racing it to delete the
-	// very thing about to be published.
-	defer func() {
-		if err != nil {
-			os.RemoveAll(staging)
-		}
-	}()
+	unlock, err := storage.LockPublish("rebuild-index", 0)
 	if err != nil {
-		return 0, fmt.Errorf("bleve.New: %w", err)
+		return fmt.Errorf("storage.LockPublish: %w", err)
 	}
-	logging.Info("Created new empty index at %s", staging)
+	defer unlock()
+	if err := rebuildPublished(true); err != nil {
+		return err
+	}
+	assets, err := storage.GetAssets()
+	if err != nil {
+		return fmt.Errorf("storage.GetAssets: %w", err)
+	}
+	if err := storage.PutAssets(assets); err != nil {
+		return fmt.Errorf("storage.PutAssets: %w", err)
+	}
+	clearIndexStaleMarker()
+	return nil
+}
 
-	// convert the assets to IndexedAssets, which are smaller and used for indexing
-	unpriced := 0
-	smolAssets := make([]models.IndexedAsset, len(assets))
-	for i, asset := range assets {
-		priceUSD, priced := asset.PriceUSD(rates)
-		if !priced {
-			unpriced++
-		}
-		smolAssets[i] = models.NewIndexedAsset(asset, priceUSD)
+// markIndexStaleBeforePublish leaves the stale marker just before the first of
+// the two writes of a publish (the index, then assets.json), so a process killed
+// between them leaves a marker for the next start to repair from. The caller
+// clears it (clearIndexStaleMarker) after the last write. A publish that cannot
+// leave the marker goes on: the data directory that refuses it refuses the
+// publish as well.
+func markIndexStaleBeforePublish(what string) {
+	if err := storage.MarkIndexStale(what + " in progress; the index and assets.json may disagree if this was cut short"); err != nil {
+		logging.Warning("Could not leave the %s marker before the %s publish: %v", storage.IndexStaleFileName, what, err)
 	}
-	if unpriced > 0 {
-		// Worth logging rather than swallowing: a jump here means itch.io is
-		// showing a currency format money.Parse does not know, and those assets
-		// are silently absent from every price filter until it does.
-		logging.Warning("Could not price %d/%d assets in dollars; they will not match price filters", unpriced, len(assets))
-	}
+}
 
-	// indexing the assets in batches
-	//
-	// Every write is checked, including the batch flushes and the close. They
-	// are what actually put documents on disk, so a failure ignored here does
-	// not produce a visible error - it produces a smaller index that publishes
-	// successfully and replaces a complete one, and the only symptom is assets
-	// that stop being findable.
-	b := newIndex.NewBatch()
-	assetsIndexed := 0
-	for i, asset := range smolAssets {
-		if err := b.Index(asset.GameId, asset); err != nil {
-			newIndex.Close() // clean up the failed new index
-			return 0, fmt.Errorf("indexing asset %s: %w", asset.GameId, err)
-		}
-		assetsIndexed++
-		// Flushed in batches rather than one bleve.Batch per document (too
-		// many small writes to be efficient) or one for the whole run (holds
-		// every document in memory at once). indexBatchSize is a round
-		// number chosen as a middle ground between the two, not a tuned one.
-		if i%indexBatchSize == 0 && i != 0 {
-			logging.Info("Batching assets: %d/%d", i, len(smolAssets))
-			if err := newIndex.Batch(b); err != nil {
-				newIndex.Close()
-				return 0, fmt.Errorf("writing batch at asset %d: %w", i, err)
-			}
-			b.Reset()
-		}
+// clearIndexStaleMarker removes the marker once both writes of a publish are
+// done (or the first one failed and changed nothing). Failing to remove it costs
+// one rebuild at the next start, and the marker's attempt limit stops that
+// being repeated for ever.
+func clearIndexStaleMarker() {
+	if err := storage.ClearIndexStale(); err != nil {
+		logging.Warning("Could not remove the %s marker; the next start will rebuild the index once: %v", storage.IndexStaleFileName, err)
 	}
-	if err := newIndex.Batch(b); err != nil { // the remainder
-		newIndex.Close()
-		return 0, fmt.Errorf("writing final batch: %w", err)
-	}
-	if err := newIndex.Close(); err != nil {
-		return 0, fmt.Errorf("closing new index: %w", err)
-	}
-	logging.Info("Successfully indexed %d assets", assetsIndexed)
-	return assetsIndexed, nil
 }

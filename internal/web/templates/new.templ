@@ -1,44 +1,86 @@
 package templates
 
+import "time"
 import "itchgrep/pkg/models"
 import "itchgrep/pkg/money"
 
+// arrivalGroup is the assets one update first found, under that update's date.
+type arrivalGroup struct {
+	Day    time.Time
+	Label  string
+	Assets []models.Asset
+}
+
+// groupArrivals splits newest-first arrivals into one group per update date
+// (UTC, the zone every stamp is written in), keeping their order. The label
+// leaves the year off for the newest year on the page and names it for any
+// other, so a list that spans New Year's does not read as one year.
+func groupArrivals(assets []models.Asset) []arrivalGroup {
+	var groups []arrivalGroup
+	for _, a := range assets {
+		day := a.FirstSeen.UTC().Truncate(24 * time.Hour)
+		if n := len(groups); n == 0 || !groups[n-1].Day.Equal(day) {
+			groups = append(groups, arrivalGroup{Day: day})
+		}
+		last := &groups[len(groups)-1]
+		last.Assets = append(last.Assets, a)
+	}
+	for i := range groups {
+		layout := "Jan 2"
+		if groups[i].Day.Year() != groups[0].Day.Year() {
+			layout = "Jan 2, 2006"
+		}
+		groups[i].Label = groups[i].Day.Format(layout)
+	}
+	return groups
+}
+
 // ArrivalsPage renders /new: up to maxNewAssets FirstSeen-stamped assets,
-// newest first, with no pagination and no sidebar - a page, not another way
-// to slice the catalog.
+// newest first, with no pagination and no tag list - a page, not another way to
+// slice the catalog. Cards are the search page's cards, grouped under the date
+// of the update that first found them.
 //
 // The list is the newest arrivals across all crawls, not only the latest one:
 // it is ordered by FirstSeen and capped, so it reaches back as far as the cap
-// does. The heading says "newest", not "this week", because the window is
-// whatever the cap reaches; the paragraph beneath gives the date of the latest
-// crawl, which is the freshest an arrival here can be.
-templ ArrivalsPage(assets []models.Asset, rates money.Rates, age Freshness) {
+// does. There is deliberately no "latest crawl" sentence: a crawl that only
+// refreshed games would make it false. Games never appear here and nothing on
+// the page depends on them, so a publish that changed only games changes
+// nothing about it.
+templ ArrivalsPage(assets []models.Asset, rates money.Rates) {
 	<div class="prose">
-		<h2>Newest arrivals</h2>
+		<h1 class="page-title">New Assets</h1>
 		if len(assets) == 0 {
 			<p>
-				ITCHGREP started recording when an asset first appears with
+				itchgrep started recording when an asset first appears with
 				this release, so nothing has been marked as new yet. The
 				next weekly crawl is the first one that can.
 			</p>
-		} else if age.Known() {
+		} else {
 			<p>
-				The newest assets across all crawls, most recent first, dated by
-				when this site first saw them rather than when they were published
-				on itch.io. The latest crawl completed
-				<time data-relative="age" datetime={ age.DateTime() } title={ age.Absolute() }>{ age.Label() }</time>{ "." }
+				Grouped by the update that first found them. The date is when
+				itchgrep first saw an asset, not when it was published on
+				itch.io. This page lists assets only, not games.
 			</p>
 		}
 	</div>
+	// hx-disable because AssetCard's filter links carry hx-target
+	// "#results-region", which only the search page has. Left live, htmx
+	// cancels the navigation and then fails to find the target
+	// (htmx:targetError), so every author and similar link here did nothing.
+	// Disabled, they are the plain links they already are.
 	if len(assets) > 0 {
-		// hx-disable because AssetCard's filter links carry hx-target
-		// "#results-region", which only the search page has. Left live,
-		// htmx cancels the navigation and then fails to find the target
-		// (htmx:targetError), so every tag and author link here did
-		// nothing. Disabled, they are the plain links they already are.
-		<div id="asset-list" class="asset-grid" hx-disable>
-			for _, asset := range assets {
-				@AssetCard(Filters{}, asset, rates)
+		<div id="asset-list" hx-disable>
+			for _, group := range groupArrivals(assets) {
+				<section class="arrivals" aria-labelledby={ "update-" + group.Day.Format("2006-01-02") }>
+					<h2 id={ "update-" + group.Day.Format("2006-01-02") } class="arrivals-title"><time datetime={ group.Day.Format("2006-01-02") }>{ group.Label }</time> Update</h2>
+					<div class="asset-list-wrap">
+						<div class="asset-grid">
+							for _, asset := range group.Assets {
+								@AssetCard(Filters{}, asset, rates)
+							}
+						</div>
+					</div>
+				</section>
 			}
 		</div>
 	}

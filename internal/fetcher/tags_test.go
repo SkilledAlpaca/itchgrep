@@ -1,10 +1,13 @@
 package fetcher
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,7 +47,7 @@ func TestDiscoverySeedPrefersTheTagDirectory(t *testing.T) {
 	defer srv.Close()
 	withSeedURLs(t, srv.URL+"/tags/assets", srv.URL+"/sitemaps/browse.xml")
 
-	seed, err := discoverySeed()
+	seed, _, err := discoverySeed(context.Background(), CatalogAssets, 0)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"pixel-art", "isometric"}, seed)
 }
@@ -60,7 +63,7 @@ func TestDiscoverySeedFallsBackToTheSitemap(t *testing.T) {
 	defer srv.Close()
 	withSeedURLs(t, srv.URL+"/tags/assets", srv.URL+"/sitemaps/browse.xml")
 
-	seed, err := discoverySeed()
+	seed, _, err := discoverySeed(context.Background(), CatalogAssets, 0)
 	require.NoError(t, err, "a missing tag directory must degrade, not abort the crawl")
 	assert.Equal(t, []string{"sitemap-only"}, seed)
 }
@@ -131,7 +134,7 @@ func TestUniqueTagSlugs(t *testing.T) {
 		<a href="/game-assets/newest">not a tag</a>
 		<a href="/games/tag-horror">different classification</a>
 	`
-	assert.Equal(t, []string{"pixel-art", "16x16"}, uniqueTagSlugs(doc))
+	assert.Equal(t, []string{"pixel-art", "16x16"}, uniqueTagSlugs(linkPatternFor(CatalogAssets), doc))
 }
 
 func TestDiscoverTagsWalksCoTagsFromASeed(t *testing.T) {
@@ -150,7 +153,7 @@ func TestDiscoverTagsWalksCoTagsFromASeed(t *testing.T) {
 	defer srv.Close()
 	withBaseURL(t, srv.URL)
 
-	tags, err := DiscoverTags([]string{"pixel-art"}, 0)
+	tags, err := DiscoverTags(CatalogAssets, []string{"pixel-art"}, 0)
 	require.NoError(t, err)
 
 	// Seeded with one tag, it should discover the co-tag and not loop on the
@@ -173,13 +176,165 @@ func TestDiscoverTagsSurvivesAnUnreachableFacet(t *testing.T) {
 	defer srv.Close()
 	withBaseURL(t, srv.URL)
 
-	tags, err := DiscoverTags([]string{"broken", "good"}, 0)
+	tags, err := DiscoverTags(CatalogAssets, []string{"broken", "good"}, 0)
 	require.NoError(t, err, "one bad facet must not discard a discovery pass costing hundreds of requests")
 	require.Len(t, tags, 1)
 	assert.Equal(t, "good", tags[0].Slug)
 }
 
 func TestDiscoverTagsRejectsAnEmptySeed(t *testing.T) {
-	_, err := DiscoverTags([]string{}, 0)
+	_, err := DiscoverTags(CatalogAssets, []string{}, 0)
 	assert.Error(t, err)
+}
+
+func TestUniqueTagSlugsCollapsesGenreAndTagForms(t *testing.T) {
+	// itch.io renders genre facets in the genre- form and facet co-links in the
+	// tag- form; both are the same slug, and a tag-<genre-slug> request is
+	// 301'd to the genre- page. One bare slug is the identity.
+	doc := `
+		<a href="/games/genre-action">action</a>
+		<a href="/games/tag-action">action again</a>
+		<a href="/games/tag-horror">horror</a>
+	`
+	assert.Equal(t, []string{"action", "horror"}, uniqueTagSlugs(linkPatternFor(CatalogGames), doc))
+}
+
+func TestDiscoverTagsStampsTheGamesCatalog(t *testing.T) {
+	// Both vocabularies live in one tags.json, and Tag.Catalog is the only
+	// thing that keeps a games slug from being served as an asset slug.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/games/tag-pixel-art":
+			fmt.Fprint(w, `<div class="game_count">36,324 results</div>
+				<a href="/games/tag-sprites">sprites</a>`)
+		case "/games/tag-sprites":
+			fmt.Fprint(w, `<div class="game_count">15,486 results</div>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	withBaseURL(t, srv.URL)
+
+	tags, err := DiscoverTags(CatalogGames, []string{"pixel-art"}, 0)
+	require.NoError(t, err)
+	require.Len(t, tags, 2)
+	assert.Equal(t, "games", tags[0].Catalog)
+	assert.Equal(t, "pixel-art", tags[0].Slug)
+	assert.Equal(t, "sprites", tags[1].Slug)
+}
+
+func TestDiscoverySeedForGamesReadsEveryVocabulary(t *testing.T) {
+	// Genres are the canonical taxonomy and carry the ~49 genre slugs; the
+	// other directories carry the long tail the BFS widens from. A directory
+	// that fails must degrade to the remaining ones, not abort seeding.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tags/genres":
+			fmt.Fprint(w, `<a href="/games/genre-action">action</a>
+				<a href="/games/genre-puzzle">puzzle</a>`)
+		case "/tags/platforms":
+			fmt.Fprint(w, `<a href="/games/tag-linux">linux</a>`)
+		case "/tags/styles":
+			http.Error(w, "gone", http.StatusInternalServerError)
+		case "/tags/tools":
+			fmt.Fprint(w, `<a href="/games/tag-unity">unity</a>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	withBaseURL(t, srv.URL)
+	prev := gameSeedURLs
+	gameSeedURLs = []string{srv.URL + "/tags/genres", srv.URL + "/tags/platforms", srv.URL + "/tags/styles", srv.URL + "/tags/tools"}
+	t.Cleanup(func() { gameSeedURLs = prev })
+
+	seed, _, err := discoverySeed(context.Background(), CatalogGames, 0)
+	require.NoError(t, err, "one dead directory must degrade, not abort the crawl")
+	assert.Equal(t, []string{"action", "puzzle", "linux", "unity"}, seed)
+}
+
+func TestDiscoverTagsFullNamesTheFacetsItCouldNotRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/game-assets/tag-good" {
+			fmt.Fprint(w, `<div class="game_count">100 results</div>`)
+			return
+		}
+		http.Error(w, "nope", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	withBaseURL(t, srv.URL)
+
+	d, err := DiscoverTagsFull(context.Background(), CatalogAssets, []string{"broken", "good"}, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, d.Tags, 1)
+	assert.Equal(t, []string{"broken"}, d.Failed)
+	assert.Equal(t, 2, d.Requests)
+}
+
+func TestARedirectHopThatWouldWaitPastTheClientTimeoutIsNotSentAndFailsAsPaused(t *testing.T) {
+	withFreshLimiter(t, 1000)
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/a" {
+			l := limiter()
+			l.mu.Lock()
+			l.pausedUntil = time.Now().Add(6 * time.Second)
+			l.mu.Unlock()
+			http.Redirect(w, r, "/b", http.StatusMovedPermanently)
+			return
+		}
+		fmt.Fprint(w, "ok")
+	}))
+	defer srv.Close()
+	client := newHTTPClient()
+	client.Timeout = 500 * time.Millisecond
+
+	start := time.Now()
+	_, _, err := doGetClient(context.Background(), client, srv.URL+"/a")
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrHopPaused)
+	assert.Less(t, time.Since(start), 2*time.Second, "it does not sleep the pause out only to time out")
+	assert.EqualValues(t, 1, hits.Load(), "the hop was not sent")
+}
+
+func TestTagDiscoveryAsksAgainAfterAPausedHopAndOnlyAFewTimes(t *testing.T) {
+	withFreshLimiter(t, 1000)
+	var firstHops atomic.Int64
+	var always atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/final" {
+			fmt.Fprint(w, `<span class="game_count">(10 results)</span>`)
+			return
+		}
+		if firstHops.Add(1) == 1 || always.Load() {
+			l := limiter()
+			l.mu.Lock()
+			l.pausedUntil = time.Now().Add(400 * time.Millisecond)
+			l.mu.Unlock()
+		}
+		http.Redirect(w, r, "/final", http.StatusMovedPermanently)
+	}))
+	defer srv.Close()
+	withBaseURL(t, srv.URL)
+	prev := httpClient
+	httpClient = newHTTPClient()
+	httpClient.Timeout = 250 * time.Millisecond
+	t.Cleanup(func() { httpClient = prev })
+
+	d, err := DiscoverTagsFull(context.Background(), CatalogGames, []string{"action"}, 5, 0)
+	require.NoError(t, err)
+	require.Len(t, d.Tags, 1, "the first try was held back and the second read the page")
+	assert.Equal(t, int64(10), d.Tags[0].Count)
+	assert.Empty(t, d.Failed)
+	assert.Equal(t, 2, d.Requests)
+
+	firstHops.Store(0)
+	always.Store(true)
+	d, err = DiscoverTagsFull(context.Background(), CatalogGames, []string{"action"}, 5, 0)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"action"}, d.Failed, "a pause that never lifts ends as an unread page")
+	assert.Equal(t, 1+maxPausedTagRetries, d.Requests, "after a bounded number of tries")
 }

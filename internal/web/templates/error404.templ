@@ -1,12 +1,69 @@
 package templates
 
+// Error404 is the FleeceForge 404 pattern (D7): the kit's wording, with Back to
+// search as the primary action and FleeceForge home as the secondary. LayoutHead
+// renders it inside the pattern's own <main class="ff-notfound"> and follows it
+// with the tumbleweed lane, so this is only the part between.
+//
+// No age line: Handle404 is wired up without a cache to ask, and a 404 is
+// about a URL that does not exist rather than about the data behind it, so the
+// handler passes it a Shell with only the build.
 templ Error404() {
-	// No age line: Handle404 is wired up without a cache to ask, and a 404 is
-	// about a URL that does not exist rather than about the data behind it, so
-	// the handler passes it an empty Shell.
-	<div class="notice">
-		<h2>404 — nothing here</h2>
-		<p><a href="/">Back to search</a></p>
+	<h1>This page has wandered off and isn’t here.</h1>
+	<p>Check the address, or use one of these links.</p>
+	<div class="ff-notfound-actions">
+		<a class="btn" href="/">Back to search</a>
+		<a class="btn alt" href="https://fleeceforge.com/">FleeceForge home</a>
+	</div>
+}
+
+// NotFoundLane is the tumbleweed that rolls across the bottom of the 404 page,
+// copied from the kit's notfound.html. Decorative and hidden from assistive
+// technology; ff-notfound.css stills it under reduced motion.
+templ NotFoundLane() {
+	<div class="fl-lane" aria-hidden="true">
+		<span class="fl-puff fl-p1"></span>
+		<span class="fl-puff fl-p2"></span>
+		<span class="fl-puff fl-p3"></span>
+		<div class="fl-roll">
+			<div class="fl-hop">
+				<div class="fl-squash">
+					<svg class="fl-ball" viewBox="-30 0 94 64" focusable="false" aria-hidden="true">
+						<path class="fl-sl" d="M7 47C-1 56-9 51-16 57S-24 61-28 58"></path>
+						<path class="fl-sf" d="M7 47C-1 56-9 51-16 57S-24 61-28 58"></path>
+						<g class="fl-spin">
+							<g class="fl-edge">
+								<circle cx="51.0" cy="34.7" r="9.2"></circle>
+								<circle cx="45.8" cy="45.3" r="8.2"></circle>
+								<circle cx="35.3" cy="50.9" r="9.6"></circle>
+								<circle cx="23.6" cy="49.3" r="8.6"></circle>
+								<circle cx="15.0" cy="41.0" r="9.4"></circle>
+								<circle cx="13.0" cy="29.3" r="8.4"></circle>
+								<circle cx="18.2" cy="18.7" r="9.8"></circle>
+								<circle cx="28.7" cy="13.1" r="8.4"></circle>
+								<circle cx="40.4" cy="14.7" r="9.2"></circle>
+								<circle cx="49.0" cy="23.0" r="8.8"></circle>
+								<circle cx="32" cy="32" r="21"></circle>
+							</g>
+							<g class="fl-wool">
+								<circle cx="51.0" cy="34.7" r="9.2"></circle>
+								<circle cx="45.8" cy="45.3" r="8.2"></circle>
+								<circle cx="35.3" cy="50.9" r="9.6"></circle>
+								<circle cx="23.6" cy="49.3" r="8.6"></circle>
+								<circle cx="15.0" cy="41.0" r="9.4"></circle>
+								<circle cx="13.0" cy="29.3" r="8.4"></circle>
+								<circle cx="18.2" cy="18.7" r="9.8"></circle>
+								<circle cx="28.7" cy="13.1" r="8.4"></circle>
+								<circle cx="40.4" cy="14.7" r="9.2"></circle>
+								<circle cx="49.0" cy="23.0" r="8.8"></circle>
+								<circle cx="32" cy="32" r="21"></circle>
+							</g>
+							<path class="fl-curl" d="M19 31C22 17 43 17 45 28S36 43 28 38 25 27 34 27"></path>
+						</g>
+					</svg>
+				</div>
+			</div>
+		</div>
 	</div>
 }
 
@@ -15,29 +72,50 @@ templ Error404() {
 // is what the visitor almost certainly wanted. firstPage is that address.
 templ BadPage(firstPage string) {
 	<div class="notice">
-		<h2>That page number is not valid</h2>
+		<h1>That page number is not valid.</h1>
 		<p>Page numbers start at 1 and count up from the first page of results.</p>
-		<p><a href={ templ.SafeURL(firstPage) }>Back to the first page</a></p>
+		<p class="notice-actions"><a class="btn" href={ templ.SafeURL(firstPage) }>Back to the first page</a></p>
+	</div>
+}
+
+// TooManyRequests answers a client over the rate limit on a page request. The
+// plain-text 429 it replaced gave a person nothing to do but guess.
+templ TooManyRequests() {
+	<div class="notice">
+		<h1>Too Many Requests</h1>
+		<p>You are going faster than this site allows. Wait a few seconds, then try again.</p>
+		<p class="notice-actions"><a class="btn" href="/">Back to search</a></p>
 	</div>
 }
 
 // NotReady is served while the webserver has no index to search: on a first run
 // the crawl has not published yet. It replaced a bare "Cache not ready yet"
 // string, which htmx dropped into the results grid as unstyled text with no
-// indication of what to do about it.
+// indication of what to do about it. It is swapped into the results region of a
+// page that already has its h1; IndexProblem is the page-level form.
 templ NotReady() {
 	<div class="notice">
-		<h2>Index not ready yet</h2>
+		<h2>Index Not Ready Yet</h2>
 		<p>
 			The search index is still being built. Try again in a few minutes.
 		</p>
 	</div>
 }
 
+// Busy covers a search refused because the server was at its limit of
+// searches at once: the visitor did nothing wrong and the same request works
+// shortly.
+templ Busy() {
+	<div class="notice">
+		<h2>The site is busy right now.</h2>
+		<p>Too many searches are running at once. Try again in a few seconds.</p>
+	</div>
+}
+
 // SearchFailed covers a query the index rejected.
 templ SearchFailed() {
 	<div class="notice">
-		<h2>That search could not be run</h2>
+		<h2>That search could not be run.</h2>
 		<p>Try different terms.</p>
 	</div>
 }

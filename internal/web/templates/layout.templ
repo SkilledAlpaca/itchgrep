@@ -8,18 +8,47 @@ templ Layout(title string, shell Shell, content templ.Component) {
 	@LayoutHead(title, nil, shell, content)
 }
 
+// Page names the page a request is for, so the nav (and, for Stats and Privacy, the footer)
+// can mark it aria-current. The errors leave it empty.
+type Page string
+
+const (
+	PageSearch  Page = "search"
+	PageNew     Page = "new"
+	PageSaved   Page = "saved"
+	PageAbout   Page = "about"
+	PageStats   Page = "stats"
+	PagePrivacy Page = "privacy"
+)
+
 // Shell is what the page frame needs to know that is not page content: the
-// masthead's two figures, and which skip link to offer. Every page renders the
-// same frame (skip link, masthead, <main>), so it lives here once rather than
-// at the top of six page templates.
+// index figures, which nav item is current, and which skip link to offer.
+// Every page renders the same frame (skip link, header, <main>, disclaimer,
+// footer), so it lives here once rather than at the top of every page template.
 type Shell struct {
 	Age      Freshness
 	Coverage Coverage
 
 	// Search marks the pages built around a result list. Their skip link goes
-	// straight to it, past the sidebar's forty-odd links, instead of to the top
-	// of <main>.
+	// straight to it, past the filter panel, instead of to the top of <main>.
 	Search bool
+
+	// Current is the nav item to mark aria-current="page".
+	Current Page
+
+	// Home marks the front page.
+	Home bool
+
+	// Tag is the slug of a /tag/{slug} page, which names it in a visible h1.
+	Tag string
+
+	// Heading is the visually hidden h1 of a search page. Pages with their own
+	// visible title leave it empty.
+	Heading string
+
+	// NotFound renders the content in the FleeceForge 404 pattern, whose own
+	// <main> carries the layout and is followed by the tumbleweed lane.
+	NotFound bool
 
 	// Build is the release that rendered the page. It goes out as a meta tag
 	// that app.js compares with the X-Itchgrep-Build header of every fragment
@@ -45,6 +74,16 @@ func (s Shell) skipLabel() string {
 	return "Skip to content"
 }
 
+// Theme-color per theme, matching the strip: --hhead in the kit's light and
+// dark tokens. app.js keeps the tag in step with the toggle.
+const (
+	themeColorLight = "#1f1612"
+	themeColorDark  = "#130f0d"
+)
+
+// chromeAsset is a file of the vendored FleeceForge kit.
+func chromeAsset(name string) string { return Asset("vendor/fleeceforge-chrome/" + name) }
+
 // LayoutHead is the page shell with room for extra <head> markup - currently
 // just the results page's feed auto-discovery link. A second templ function
 // rather than a variadic or options struct: templ components have no
@@ -55,47 +94,88 @@ templ LayoutHead(title string, head templ.Component, shell Shell, content templ.
 	<html lang="en">
 		<head>
 			<meta charset="UTF-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<meta name="description" content="Full-text search over itch.io game assets, by title, author, description and tag."/>
-			<meta name="color-scheme" content="dark light"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+			<meta name="description" content="Full-text search over itch.io games and game assets, by title, author, description, and tag."/>
+			<meta name="color-scheme" content="light dark"/>
+			<meta name="theme-color" content={ themeColorLight } media="(prefers-color-scheme: light)" data-theme-for="light"/>
+			<meta name="theme-color" content={ themeColorDark } media="(prefers-color-scheme: dark)" data-theme-for="dark"/>
 			<meta name="itchgrep-build" content={ shell.Build }/>
 			// htmx injects an inline <style> for .htmx-indicator unless told not
 			// to, and the CSP (style-src 'self') blocks it with a console error.
-			// The spinner is styled in app.css instead.
-			<meta name="htmx-config" content='{"includeIndicatorStyles":false}'/>
+			// The spinner is styled in app.css instead. The timeout ends a request
+			// that hangs, so app.js can say it failed (20 seconds).
+			<meta name="htmx-config" content='{"includeIndicatorStyles":false,"timeout":20000}'/>
 			<title>
 				{ title }
 			</title>
-			<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2314161a'/%3E%3Ctext x='8' y='12' font-family='monospace' font-size='11' font-weight='bold' text-anchor='middle' fill='%237ee787'%3E%3E%3C/text%3E%3C/svg%3E"/>
+			<link rel="icon" type="image/svg+xml" href={ templ.SafeURL(FaviconHref) }/>
+			<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"/>
+			// The kit's theme script runs blocking, ahead of the stylesheets and
+			// before first paint, so a saved light or dark choice is on <html>
+			// before anything is drawn. It reads localStorage inside try/catch,
+			// so a browser that throws still gets the system theme.
+			<script src={ chromeAsset("theme.js") }></script>
+			// The saved width choice, the same way: blocking, before first paint.
+			<script src={ Asset("width.js") }></script>
+			if shell.Search {
+				// The covers come from this host (the only one in the data and the
+				// only one img-src allows besides the site). The tag has no
+				// crossorigin attribute because an <img> without one asks without CORS:
+				// a preconnect with one opens a connection the covers would not use.
+				<link rel="preconnect" href="https://img.itch.zone"/>
+			}
+			<link href={ chromeAsset("ff-tokens.css") } rel="stylesheet"/>
+			<link href={ chromeAsset("ff-tokens-product.css") } rel="stylesheet"/>
+			<link href={ chromeAsset("ff-base.css") } rel="stylesheet"/>
+			<link href={ chromeAsset("ff-header.css") } rel="stylesheet"/>
+			<link href={ chromeAsset("ff-toggle.css") } rel="stylesheet"/>
+			<link href={ chromeAsset("ff-footer.css") } rel="stylesheet"/>
+			if shell.NotFound {
+				<link href={ chromeAsset("ff-notfound.css") } rel="stylesheet"/>
+			}
 			<link href={ Asset("app.css") } rel="stylesheet"/>
 			// Unlike the feed link (carried through the head param above, only
 			// on the results page), every page offers the same one search - so
 			// this belongs on the shell itself rather than behind the per-page
 			// extension point.
-			<link rel="search" type="application/opensearchdescription+xml" title="ITCHGREP" href="/opensearch.xml"/>
+			<link rel="search" type="application/opensearchdescription+xml" title="itchgrep" href="/opensearch.xml"/>
 			if head != nil {
 				@head
 			}
 			<!-- htmx must run first: app.js's htmx:beforeSwap/htmx:afterSwap
 			     listeners are meaningless before htmx registers the events they
-			     hook. Both are deferred, and defer preserves document order, so
-			     listing htmx first is what guarantees that ordering rather than
-			     hoping the browser schedules them right. -->
+			     hook. All three are deferred, and defer preserves document order,
+			     so listing htmx first is what guarantees that ordering rather than
+			     hoping the browser schedules them right. The kit's toggle script
+			     sits between them: it only wires the button. -->
 			<script src={ Asset("htmx.min.js") } defer></script>
+			<script src={ chromeAsset("toggle.js") } defer></script>
 			<script src={ Asset("app.js") } defer></script>
 		</head>
 		<body>
-			<a class="skip-link" href={ templ.SafeURL(shell.skipHref()) }>{ shell.skipLabel() }</a>
-			// The masthead is a sibling of <main>, not inside it: a <header>
-			// nested in <main> is not a banner landmark, and "skip to main"
-			// would land on the repeated masthead it was meant to skip.
-			@Masthead(shell.Age, shell.Coverage)
-			// tabindex -1 so the "Skip to content" fragment link moves focus
-			// here in every browser, not only those that track a sequential
-			// focus starting point. It is a script-focus target only.
-			<main id="main" tabindex="-1">
-				@content
-			</main>
+			<a class="ff-skip" href={ templ.SafeURL(shell.skipHref()) }>{ shell.skipLabel() }</a>
+			// One header band, a sibling of <main> rather than inside it: a
+			// <header> nested in <main> is not a banner landmark.
+			@Header(shell)
+			if shell.NotFound {
+				// tabindex -1 so the "Skip to content" fragment link moves focus
+				// here in every browser, not only those that track a sequential
+				// focus starting point. It is a script-focus target only.
+				<main id="main" class="ff-notfound" tabindex="-1">
+					@content
+				</main>
+				@NotFoundLane()
+			} else {
+				<main id="main" tabindex="-1" hx-history-elt>
+					if shell.Heading != "" {
+						<h1 class="visually-hidden">{ shell.Heading }</h1>
+					}
+					@content
+				</main>
+			}
+			@Disclaimer(shell)
+			@Footer(shell)
+			@ToTop()
 		</body>
 	</html>
 }

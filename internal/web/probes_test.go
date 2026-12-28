@@ -16,7 +16,7 @@ import (
 
 func TestLiveRoutesAreNeverProbes(t *testing.T) {
 	for _, path := range []string{
-		"/", "/results", "/about", "/stats", "/new", "/feed", "/saved",
+		"/", "/results", "/about", "/privacy", "/stats", "/new", "/feed", "/saved",
 		"/sitemap.xml", "/opensearch.xml", "/robots.txt", "/favicon.ico",
 		"/healthz", "/readyz",
 		"/static/app.css", "/static/app.0123456789ab.css", "/static/htmx.min.0123456789ab.js",
@@ -49,7 +49,7 @@ func TestProbeMatchingIsCaseInsensitive(t *testing.T) {
 
 func TestOrdinaryUnknownPathsAreNotProbes(t *testing.T) {
 	// A 404 for a path that is merely unknown, rather than shaped like a
-	// scanner sweep, must still reach the styled Handle404 - not this filter.
+	// scanner sweep, must still reach the styled HandleNotFound - not this filter.
 	assert.False(t, isProbe("/no-such-page"))
 	assert.False(t, isProbe("/results/extra"))
 }

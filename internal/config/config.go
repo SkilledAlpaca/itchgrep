@@ -114,6 +114,22 @@ func EnvInt(name string, def int64) int64 {
 	return parsed
 }
 
+// EnvNonNegativeInt is EnvInt except that zero is accepted: for a variable
+// where 0 is a real setting rather than a typo (GAMES_MAX_PAGES=0 turns the
+// games phase off). Negative and unparseable values fall back to def.
+func EnvNonNegativeInt(name string, def int64) int64 {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	parsed, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || parsed < 0 {
+		logging.Warning("Ignoring invalid %s=%q, using %d", name, v, def)
+		return def
+	}
+	return parsed
+}
+
 // EnvDuration reads name as a time.Duration (Go's duration syntax, e.g.
 // "24h"), falling back to def if the variable is unset, fails to parse, or is
 // not strictly positive. Unlike CrawlInterval above, zero has no special

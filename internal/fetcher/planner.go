@@ -101,10 +101,11 @@ var allFilters = []string{
 // available, which is why PlanSlices cannot simply recurse until every view
 // fits.
 type Slice struct {
-	Sort   string   // SortDefault, or one of the named orderings
-	Filter string   // FilterNone, or one of allFilters; never set alongside Sort
-	Tags   []string // canonical (lexicographic) order; empty means the root view
-	Count  int64    // reported result count, for ordering the crawl
+	Catalog Catalog  // which browse catalog this view lives under
+	Sort    string   // SortDefault, or one of the named orderings
+	Filter  string   // FilterNone, or one of allFilters; never set alongside Sort
+	Tags    []string // canonical (lexicographic) order; empty means the root view
+	Count   int64    // reported result count, for ordering the crawl
 
 	// PageInFull marks a view that must be paged to its end rather than
 	// abandoned once its yield drops off.
@@ -130,6 +131,11 @@ type Slice struct {
 	// anyway, and left uncapped they would each run the full 200 pages - about
 	// 50,000 pages between them.
 	PageInFull bool
+
+	// PageCap, when positive, lowers how many pages of the view are requested
+	// below what its count implies. Only the games plan sets it: it takes a
+	// shallow, equal-depth window onto many tags rather than all of a few.
+	PageCap int64
 }
 
 // Valid reports whether this slice satisfies the URL grammar above. A slice
@@ -172,7 +178,7 @@ func (s Slice) Valid() bool {
 
 // Path returns the URL path for this slice, in canonical form.
 func (s Slice) Path() string {
-	parts := []string{"/game-assets"}
+	parts := []string{"/" + s.Catalog.Path()}
 	if s.Sort != SortDefault {
 		parts = append(parts, s.Sort)
 	}
@@ -222,9 +228,20 @@ func (s Slice) IsNewestRoot() bool {
 // slice, or resuming skips views that were never crawled.
 func (s Slice) Label() string {
 	if s.IsRoot() {
+		if s.Catalog == CatalogGames {
+			return "games/root"
+		}
 		return "root"
 	}
-	return strings.TrimPrefix(s.Path(), "/game-assets/")
+	label := strings.TrimPrefix(s.Path(), "/"+s.Catalog.Path()+"/")
+	if s.Catalog == CatalogGames {
+		// Prefixed so games labels cannot collide with same-shaped asset
+		// labels ("tag-pixel-art" exists in both vocabularies) in the
+		// checkpoint's done-slices map, where a collision would read as
+		// "already crawled" and silently skip a view.
+		return "games/" + label
+	}
+	return label
 }
 
 // PagesToFetch is how many pages of this slice are worth requesting: the
@@ -235,7 +252,10 @@ func (s Slice) PagesToFetch(itemsPerPage int64) int64 {
 	}
 	pages := (s.Count + itemsPerPage - 1) / itemsPerPage
 	if pages > MaxPagesPerView {
-		return MaxPagesPerView
+		pages = MaxPagesPerView
+	}
+	if s.PageCap > 0 && pages > s.PageCap {
+		pages = s.PageCap
 	}
 	if pages < 1 {
 		return 1
@@ -245,15 +265,18 @@ func (s Slice) PagesToFetch(itemsPerPage int64) int64 {
 
 // PlanSlices turns a tag universe into the list of views to crawl.
 //
-// The plan rests on one observation: an asset is fully reachable if it carries
-// at least one tag whose total count fits within a single view. Assets carry
+// The plan rests on one observation: an entry is fully reachable if it carries
+// at least one tag whose total count fits within a single view. Entries carry
 // roughly nine tags each and most tags are small, so a slice per small tag
-// covers the large majority of the catalog. What remains - assets whose
+// covers the large majority of the catalog. What remains - entries whose
 // every tag is too big to page through - is reached by pairing big tags with
 // each other.
 //
+// Both catalogs plan identically: the games views speak the same grammar as
+// the asset ones, the same 36-per-page root and the same 200-page ceiling.
+//
 // Pure function: no I/O, no network. All the crawl's cost is decided here.
-func PlanSlices(tags []models.Tag, itemsPerPage int64) []Slice {
+func PlanSlices(catalog Catalog, tags []models.Tag, itemsPerPage int64) []Slice {
 	ceiling := MaxPagesPerView * itemsPerPage
 
 	var small, big []models.Tag
@@ -288,7 +311,7 @@ func PlanSlices(tags []models.Tag, itemsPerPage int64) []Slice {
 	// The root view is the only other untagged view, and it stops at 7,200.
 	// These are the only remaining place such an asset can surface.
 	for _, f := range allFilters {
-		out = append(out, Slice{Filter: f, Count: ceiling})
+		out = append(out, Slice{Catalog: catalog, Filter: f, Count: ceiling})
 	}
 
 	// A small tag fits in one view, so one slice covers it completely - and
@@ -296,7 +319,7 @@ func PlanSlices(tags []models.Tag, itemsPerPage int64) []Slice {
 	// one to its end is bounded work with guaranteed full coverage of its slice,
 	// and it is the only mechanism that reaches an unpopular asset at all.
 	for _, t := range small {
-		out = append(out, Slice{Tags: []string{t.Slug}, Count: t.Count, PageInFull: true})
+		out = append(out, Slice{Catalog: catalog, Tags: []string{t.Slug}, Count: t.Count, PageInFull: true})
 	}
 
 	// A big tag cannot be paged through, but each ordering exposes a different
@@ -305,7 +328,7 @@ func PlanSlices(tags []models.Tag, itemsPerPage int64) []Slice {
 	// stopped yielding - these are left abandonable.
 	for _, t := range big {
 		for _, srt := range allSorts {
-			out = append(out, Slice{Sort: srt, Tags: []string{t.Slug}, Count: t.Count})
+			out = append(out, Slice{Catalog: catalog, Sort: srt, Tags: []string{t.Slug}, Count: t.Count})
 		}
 		// Filters go further than orderings: they narrow the result set rather
 		// than reshuffling it, so free/tag-X and store/tag-X are disjoint and
@@ -317,7 +340,7 @@ func PlanSlices(tags []models.Tag, itemsPerPage int64) []Slice {
 		// of a shorter view, which FetchExhausted then handles, and it avoids a
 		// request per filter per tag just to size them up front.
 		for _, f := range allFilters {
-			out = append(out, Slice{Filter: f, Tags: []string{t.Slug}, Count: t.Count, PageInFull: true})
+			out = append(out, Slice{Catalog: catalog, Filter: f, Tags: []string{t.Slug}, Count: t.Count, PageInFull: true})
 		}
 	}
 
@@ -339,7 +362,7 @@ func PlanSlices(tags []models.Tag, itemsPerPage int64) []Slice {
 			if big[j].Count < count {
 				count = big[j].Count
 			}
-			out = append(out, Slice{Tags: []string{a, b}, Count: count})
+			out = append(out, Slice{Catalog: catalog, Tags: []string{a, b}, Count: count})
 		}
 	}
 
@@ -369,7 +392,92 @@ func PlanSlices(tags []models.Tag, itemsPerPage int64) []Slice {
 	// yield heuristic reads near-zero from the start and would kill it before
 	// it ranked anything.
 	return append([]Slice{
-		{Count: ceiling},
-		{Sort: SortNewest, Count: ceiling, PageInFull: true},
+		{Catalog: catalog, Count: ceiling},
+		{Catalog: catalog, Sort: SortNewest, Count: ceiling, PageInFull: true},
 	}, out...)
+}
+
+// GamesViewDepthCap is the most pages the games plan takes from one tag view,
+// however few tags there are. A view's depth is how far down a tag's own
+// popularity order the crawl reads, and the deeper it reads, the less popular
+// the games it reaches. It only matters when the vocabulary is small enough
+// that the budget would otherwise be spent on a few deep views, and it was
+// chosen by simulating the plan against a synthetic 1.9-million-game catalog
+// with 20 tags (the share of the sample inside the true top N, N being the
+// sample size): 97% at 8 pages, 84% at 16, 74% at 32, 70% at 64, and 68% at 200.
+// 32 is the deepest view that keeps about three quarters of the sample popular.
+// With 600 tags the budget fixes the depth at 8 and the share stays near 64%
+// whatever the cap, so the cap costs nothing there. See ADR 0010.
+const GamesViewDepthCap = 32
+
+// GamesViewDepth is how many pages the games plan reads from each tag view: the
+// budget left after the root view, shared evenly among the tags, so the budget
+// spreads over many tags instead of exhausting a few, and no deeper than
+// GamesViewDepthCap. At least one page.
+func GamesViewDepth(remaining int64, tags int) int64 {
+	if tags <= 0 || remaining <= 0 {
+		return 0
+	}
+	depth := remaining / int64(tags)
+	if depth > GamesViewDepthCap {
+		depth = GamesViewDepthCap
+	}
+	if depth < 1 {
+		depth = 1
+	}
+	return depth
+}
+
+// PlanGamesSlices is the plan for the games phase: a bounded sample of the
+// games catalog that is as popular as the budget allows, which is not what
+// PlanSlices produces. That plan is built to cover a catalog, and covering is
+// the opposite of sampling the popular end: its filter, re-ordering and
+// tag-pair views each page a long way down results that are already collected
+// elsewhere, and its newest and last-30-days views are recency windows, not
+// popularity ones.
+//
+// The games plan is the root view first, then the default-sort - that is,
+// popularity-ordered - view of each tag, the largest tags first, every view
+// read to the same shallow depth (GamesViewDepth). That is breadth first: with
+// budget pages to spend, the many tags each contribute their most popular games
+// rather than a few tags contributing thousands. There are no newest,
+// last-30-days, free, store or genre-filter views, no tag pairs, and no other
+// sort.
+//
+// budget is the pages the phase may still request. The root view is read to its
+// ceiling when the budget allows, since every page of it is one more of the
+// catalog's most popular games and nothing else gets that for free. The plan
+// may hold more views than budget pages can read; the crawl stops at the budget,
+// and the largest tags come first, so the cut falls on the smallest.
+//
+// Pure function: no I/O, no network.
+func PlanGamesSlices(tags []models.Tag, itemsPerPage, budget int64) []Slice {
+	ceiling := MaxPagesPerView * itemsPerPage
+	rootPages := int64(MaxPagesPerView)
+	if budget > 0 && budget < rootPages {
+		rootPages = budget
+	}
+	out := []Slice{{Catalog: CatalogGames, Count: ceiling, PageCap: rootPages}}
+
+	var usable []models.Tag
+	for _, t := range tags {
+		if t.Slug != "" && t.Count > 0 {
+			usable = append(usable, t)
+		}
+	}
+	sort.SliceStable(usable, func(i, j int) bool {
+		if usable[i].Count != usable[j].Count {
+			return usable[i].Count > usable[j].Count
+		}
+		return usable[i].Slug < usable[j].Slug
+	})
+
+	depth := GamesViewDepth(budget-rootPages, len(usable))
+	if depth == 0 {
+		return out
+	}
+	for _, t := range usable {
+		out = append(out, Slice{Catalog: CatalogGames, Tags: []string{t.Slug}, Count: t.Count, PageCap: depth})
+	}
+	return out
 }

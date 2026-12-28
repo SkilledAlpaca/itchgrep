@@ -1,22 +1,41 @@
 package cache
 
 import (
+	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"itchgrep/internal/logging"
 	"itchgrep/pkg/models"
+	"itchgrep/pkg/money"
+	"math"
+	"runtime/debug"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/blevesearch/bleve/v2"
-	"github.com/blevesearch/bleve/v2/search"
 	"github.com/blevesearch/bleve/v2/search/query"
 )
 
 // maxFacetTags is how many tags the sidebar asks bleve to count. The vocabulary
-// is ~600 tags and the sidebar shows a few dozen, but the facet has to be wide
+// is some 4,200 tags and the sidebar shows a few dozen, but the facet has to be wide
 // enough that the displayed head is the real head rather than the head of an
 // arbitrary truncation.
 const maxFacetTags = 200
+
+// MaxIndexResults is how deep into a result set the search index serves: a
+// request for hits past it is answered as a page past the end, without asking
+// the index. The index fills a collector sized from+size for every request, so
+// an uncapped page number made one request allocate a collector of hundreds of
+// thousands of entries, and a few hundred of them at once exhausted the
+// server's memory. Ten thousand results is 278 pages of 36, far past what a
+// person reads; a search that matters narrows long before that. The match total
+// is still the real one. Requests answered in memory (no text query) are not
+// bound by it.
+const MaxIndexResults = 10000
 
 // SearchOptions is one request for results. The zero value is the unfiltered
 // first page in popularity order, which is the site's front page.
@@ -38,6 +57,12 @@ type SearchOptions struct {
 	Sort   string // one of the Sort* constants; empty picks a sensible default
 	Page   int64
 
+	// Kind restricts to one catalog: models.KindAssets, models.KindGames, or
+	// "" for both. The catalogs are separate browses over one index, so this
+	// is a filter rather than a different search path - and one every request
+	// carries, since the ?kind= control shapes the whole result set.
+	Kind string
+
 	// MinFirstSeen filters to assets whose FirstSeenUnix is at least this
 	// value. Zero means no filter - most callers do not care when an asset
 	// first appeared, and a document stamped FirstSeenUnix 0 (unknown) would
@@ -51,9 +76,11 @@ type SearchOptions struct {
 	Limit int64
 
 	// Like, when set, is the GameId of an asset to find similar items to. The
-	// query narrows to a disjunction over that asset's own tags and excludes
-	// the asset itself; an unknown id yields an empty result set rather than
-	// an error, so a stale or hand-edited link degrades the same way an
+	// results are that asset's similarity list (see similar.go): the best few
+	// hundred listings of each catalog by the likeness of their tags, never the
+	// asset itself. Every other filter narrows that list, and the default
+	// order is the likeness. An unknown id yields an empty result set rather
+	// than an error, so a stale or hand-edited link degrades the same way an
 	// unknown tag does.
 	Like string
 
@@ -64,6 +91,28 @@ type SearchOptions struct {
 	// afterwards, so a caller that never will should say so up front rather
 	// than pay for it and discard the answer.
 	NoFacets bool
+
+	// WantCatalogs asks for Results.Catalogs: how many results each catalog
+	// holds under every other filter of this request, for the tabs. Only the
+	// page that renders the tabs sets it; a load-more page leaves it off and
+	// pays nothing.
+	WantCatalogs bool
+
+	// MinPrice and MaxPrice are the ends of a price range, canonical decimal
+	// text (models.CanonicalRange) in Currency, or US dollars when that is
+	// empty. Either may be empty: only Min means that amount and up, only Max
+	// means up to it, both inclusive. A range replaces Price. Free items match
+	// unless Min is above zero; an item whose price could not be read never
+	// matches, whichever ends are set.
+	MinPrice, MaxPrice string
+	Currency           string
+
+	// usdLo and usdHi are the range in dollars, filled by degraded from the
+	// loaded snapshot of exchange rates; hasRange is whether there is one.
+	// Every query path reads these and nothing else, so the in-memory engine and
+	// the index cannot disagree about a boundary.
+	usdLo, usdHi float64
+	hasRange     bool
 }
 
 // Results is one page of assets plus the context the UI needs around them: how
@@ -81,10 +130,65 @@ type Results struct {
 	// when Like was not set, or was set to an id nothing was found for.
 	LikeTitle string
 
+	// LikeNoTags is set when the ?like= source asset exists but has no tags,
+	// so there is nothing to compare it by and the empty answer says so.
+	LikeNoTags bool
+
 	// AnyWordFallback is set when no asset contains every word of the text
 	// query, and these results are the ones that match any word instead.
 	// The caller says so; otherwise the page would read as a normal match.
 	AnyWordFallback bool
+
+	// IndexAnswered is set when the search index produced this answer, which
+	// serves at most MaxIndexResults hits however many matched (Total is still
+	// the real count). The caller uses it to stop offering further pages at the
+	// cap and to say why.
+	IndexAnswered bool
+
+	// Catalogs is how many results each catalog holds under the filters of
+	// this request, when it asked (SearchOptions.WantCatalogs) and the dataset
+	// has both catalogs; nil otherwise. It counts in the same mode as the
+	// results (AnyWordFallback), from the same dataset.
+	Catalogs *Catalogs
+
+	// Dataset describes the dataset this answer was computed from. A page that
+	// shows more than the assets (their prices converted at the loaded rates, the
+	// controls the dataset can honor, the validator the response is stamped with)
+	// reads those from here rather than asking the cache again, which might by
+	// then have swapped in the next dataset.
+	Dataset DatasetInfo
+}
+
+// Catalogs is a result count per catalog. The count of everything is Assets
+// plus Games, so it is not stored.
+type Catalogs struct {
+	Assets, Games int64
+}
+
+// All is the count of both catalogs together.
+func (c Catalogs) All() int64 { return c.Assets + c.Games }
+
+// DatasetInfo is what a response needs to know about the dataset it was built
+// from, copied out of it so that it can be used after the request's view is
+// done.
+type DatasetInfo struct {
+	// Updated is when the dataset was published: the data time Last-Modified
+	// follows. Zero when nothing was loaded.
+	Updated time.Time
+	// Rates is the exchange-rate snapshot the dataset's prices convert with.
+	Rates money.Rates
+	// HasPriceBands, HasKind and HasGames are the dataset's capabilities (see the
+	// fields of the same names on the dataset).
+	HasPriceBands, HasKind, HasGames bool
+
+	hasRecency bool
+}
+
+// HasRecencyFor is Cache.HasRecencyFor for the dataset.
+func (d DatasetInfo) HasRecencyFor(kind string) bool { return recencyFor(d.hasRecency, kind) }
+
+func (d *dataset) info() DatasetInfo {
+	return DatasetInfo{Updated: d.dataUpdatedTime, Rates: d.rates, HasPriceBands: d.hasPriceBands, HasKind: d.hasKind, HasGames: d.hasGames, hasRecency: d.hasRecency}
 }
 
 // resolvedSort is the ordering to apply, filling in the default. Relevance is
@@ -95,16 +199,20 @@ func (o SearchOptions) resolvedSort() string {
 	case models.SortPopular, models.SortTitle, models.SortPrice, models.SortRecent, models.SortNew:
 		return o.Sort
 	case models.SortRelevance:
-		if o.Query == "" {
-			return models.SortPopular
+		if o.Query != "" {
+			return models.SortRelevance
 		}
-		return models.SortRelevance
-	default:
-		if o.Query == "" {
-			return models.SortPopular
-		}
-		return models.SortRelevance
 	}
+	// The likeness is what a similarity list is for, so it leads while there is
+	// one, whatever else narrows it. Asking for it with no source is asking for
+	// nothing to rank by.
+	if o.Like != "" {
+		return models.SortSimilar
+	}
+	if o.Query == "" {
+		return models.SortPopular
+	}
+	return models.SortRelevance
 }
 
 // filtered reports whether anything narrows the catalog. An unfiltered,
@@ -112,21 +220,231 @@ func (o SearchOptions) resolvedSort() string {
 // answer than a search.
 func (o SearchOptions) filtered() bool {
 	return o.Query != "" || len(o.Tags) > 0 || len(o.ExcludeTags) > 0 ||
-		o.Price != "" || o.Author != "" || o.MinFirstSeen > 0 || o.Like != ""
+		o.Price != "" || o.hasRange || o.MinPrice != "" || o.MaxPrice != "" || o.Author != "" || o.Kind != "" || o.MinFirstSeen > 0 || o.Like != ""
 }
 
-// EnsureFresh reloads the dataset if storage holds a newer one. If the refresh
-// fails it logs and carries on: whatever was previously loaded (if anything) is
-// served rather than failing the request. Cheap when nothing changed - the
-// staleness check is throttled (see IsCacheExpired) - so the handlers that
-// answer a conditional request call it before comparing the data time, or a
-// process that only ever sent 304s would never notice a new publish.
+// EnsureFresh starts a reload of the dataset if storage holds a newer one, and
+// never makes a request wait for it once a dataset is loaded: the refresh runs
+// in the background, requests go on answering from the dataset they have, and
+// the first request after the swap sees the new one. The reload does its work
+// beside the live dataset and swaps it in whole (see doRefresh), and only one
+// runs at a time. A failure is logged and the loaded dataset keeps serving.
+// Cheap when nothing changed - the staleness check is throttled (see
+// IsCacheExpired) - so the handlers that answer a conditional request call it
+// before comparing the data time, or a process that only ever sent 304s would
+// never notice a new publish.
+//
+// Before the first dataset there is nothing to serve meanwhile, so the request
+// that notices waits for the load, as it always has: the answer is a page, or
+// ErrNotReady if the load failed. A refresh that fails on files it has already
+// failed on returns at once (see ErrBackedOff), so a broken publish costs one
+// attempt, not one per request.
 func (c *Cache) EnsureFresh() {
-	if c.IsCacheExpired() {
-		if err := c.RefreshDataCache(); err != nil {
-			logging.Error("Failed to refresh cache, serving previous data if available: %v", err)
+	if !c.IsCacheExpired() {
+		return
+	}
+	if !c.Ready() {
+		c.reportRefresh(c.RefreshDataCache())
+		return
+	}
+	c.refreshMu.Lock()
+	busy := c.refreshing || c.closed
+	c.refreshMu.Unlock()
+	if busy {
+		return
+	}
+	go c.refreshInBackground()
+}
+
+// refreshInBackground is one refresh no request is waiting for. A panic in it
+// would end the process (no HTTP server is above this goroutine to recover it),
+// so it is caught here; the refresh itself already turns the panics it expects,
+// from the index, into errors (see safeRefresh).
+func (c *Cache) refreshInBackground() {
+	defer func() {
+		if r := recover(); r != nil {
+			logging.Error("Background refresh panicked, keeping what is loaded: %v\n%s", r, debug.Stack())
+		}
+	}()
+	c.reportRefresh(c.RefreshDataCache())
+}
+
+func (c *Cache) reportRefresh(err error) {
+	if err != nil && !errors.Is(err, ErrBackedOff) && !errors.Is(err, ErrClosed) {
+		logging.Error("Failed to refresh cache, serving previous data if available: %v", err)
+	}
+}
+
+// degraded drops what the loaded dataset cannot answer, so a stale link
+// degrades to the reading a visitor would recognize rather than an empty page.
+//
+// The flags are the view's, so a refresh landing mid-request cannot hand a
+// request one dataset's answer for one flag and the next dataset's for another.
+func (v *view) degraded(opts SearchOptions) SearchOptions {
+	// A recency ordering is only offered when the loaded dataset actually
+	// carries ranks for what was asked for; asking for one anyway - from a stale
+	// bookmark, from an index built before the crawl started collecting them, or
+	// over games alone, which carry none - falls back rather than returning
+	// everything in the arbitrary order of "no rank at all".
+	if opts.Sort == models.SortRecent && !recencyFor(v.hasRecency, opts.Kind) {
+		opts.Sort = models.SortPopular
+	}
+
+	// Same treatment for the bounded price filters, and for the same reason: a
+	// bookmark carrying ?price=under-5 against an index with no converted prices
+	// would otherwise return an empty page rather than the results the rest of
+	// the URL asks for. Dropping the clause is the reading a visitor would
+	// recognize; an empty page is not.
+	if !v.hasPriceBands && (opts.Price == models.PricingUnder5 || opts.Price == models.PricingUnder20) {
+		opts.Price = ""
+	}
+	opts = v.resolvePriceRange(opts, v.hasPriceBands)
+	// A pre-games index has no Kind field at all. A games filter then matches
+	// nothing, which is the honest answer - the dataset holds no games - while
+	// an assets filter would match nothing for the wrong reason, so it degrades
+	// to no filter: the whole dataset is assets.
+	if opts.Kind == models.KindAssets && !v.hasKind {
+		opts.Kind = ""
+	}
+	return opts
+}
+
+// TagCounts is every tag the matches of opts carry, most used first, with how
+// many matches carry it. Unlike Results.Tags it has no cap and no floor: it is
+// the whole vocabulary a visitor can narrow by, which is what finding a tag by
+// name needs, where the sidebar's ranked head would hide the long tail.
+// Applied tags are in it (their count is the match total); tags in
+// ExcludeTags are in it too, with their catalog-wide count, so the list can
+// offer to stop hiding them.
+//
+// Page, Sort, and Limit are ignored. An unfiltered request is answered from the
+// whole-dataset histogram, and a request with no text query counts its matches'
+// tags in the engine's memory, with no search slot. Only a text query asks the
+// index, for one pass over its matches (which takes a slot), the same pass a
+// narrowed search already makes for its sidebar.
+func (c *Cache) TagCounts(opts SearchOptions) ([]models.Tag, error) {
+	return c.TagCountsContext(context.Background(), opts)
+}
+
+// TagCountsContext is TagCounts for a request: it gives up when ctx ends, and
+// waits for a search slot only when the answer needs the index.
+func (c *Cache) TagCountsContext(ctx context.Context, opts SearchOptions) ([]models.Tag, error) {
+	c.EnsureFresh()
+	v, done := c.view()
+	defer done()
+	opts = v.degraded(opts)
+	opts.Page, opts.Limit = 1, 0
+
+	if v.index == nil || v.data == nil {
+		return nil, ErrNotReady
+	}
+
+	var counts map[string]int64
+	if !opts.filtered() {
+		counts = v.tagCatalog
+	} else {
+		var like *simList
+		if opts.Like != "" {
+			idx, ok := v.dataMap[opts.Like]
+			if !ok {
+				return v.withExcluded(nil, opts), nil
+			}
+			var err error
+			if like, err = v.similar(ctx, idx); err != nil {
+				return nil, err
+			}
+		}
+		var err error
+		if counts, err = v.facetAll(ctx, opts, like); err != nil {
+			return nil, err
 		}
 	}
+	tags := make([]models.Tag, 0, len(counts)+len(opts.ExcludeTags))
+	for slug, n := range counts {
+		if n > 0 {
+			tags = append(tags, models.Tag{Slug: slug, Count: n})
+		}
+	}
+	return v.withExcluded(tags, opts), nil
+}
+
+// facetAll counts every tag over the matches of opts, from memory: a request
+// with no text query is a pass over the engine, and one with text takes the
+// matches from the index and the tags from the engine (see docMap). A text query
+// that no document satisfies in full is run again with any-word matching, as a
+// normal search is, so the list agrees with the results beside it.
+func (v *view) facetAll(ctx context.Context, opts SearchOptions, like *simList) (map[string]int64, error) {
+	if engineServes(opts) {
+		return v.facetEngine(opts, like), nil
+	}
+	for _, anyWord := range []bool{false, true} {
+		if anyWord && !canFallBack(opts) {
+			break
+		}
+		got, err := v.collect(ctx, buildQueryMode(opts, like, anyWord), opts.resolvedSort(), like, 0, true, nil)
+		if err != nil {
+			return nil, err
+		}
+		if got.total == 0 && !anyWord && canFallBack(opts) {
+			continue
+		}
+		return v.eng.countMap(got.counts), nil
+	}
+	return map[string]int64{}, nil
+}
+
+// facetEngine is facetAll for a request with no text query.
+func (v *view) facetEngine(opts SearchOptions, like *simList) map[string]int64 {
+	e := v.eng
+	f := e.filterFor(opts, like)
+	counts := make([]int32, len(e.tagSlugs))
+	count := func(i int) {
+		if e.matches(f, i) {
+			for _, t := range e.tagList[e.tagOff[i]:e.tagOff[i+1]] {
+				counts[t]++
+			}
+		}
+	}
+	switch {
+	case f.none:
+	case f.sim != nil:
+		for _, p := range f.sim.byPos {
+			count(int(p))
+		}
+	default:
+		for i := 0; i < e.n; i++ {
+			count(i)
+		}
+	}
+	return e.countMap(counts)
+}
+
+// withExcluded adds the hidden tags the matches cannot carry, ordered like the
+// rest: count descending, then slug. The Games tab's own list breaks a tie in
+// count by itch.io's total first, as its sidebar does (see rankLift).
+func (v *view) withExcluded(tags []models.Tag, opts SearchOptions) []models.Tag {
+	have := make(map[string]struct{}, len(tags))
+	for _, t := range tags {
+		have[t.Slug] = struct{}{}
+	}
+	for _, slug := range opts.ExcludeTags {
+		if _, ok := have[slug]; !ok {
+			tags = append(tags, models.Tag{Slug: slug, Count: v.catalogFor(opts)[slug]})
+		}
+	}
+	byTotals := opts.kindOnly() && opts.resolvedKind() == models.KindGames
+	slices.SortFunc(tags, func(a, b models.Tag) int {
+		if a.Count != b.Count {
+			return cmp.Compare(b.Count, a.Count)
+		}
+		if byTotals {
+			if x, y := v.gameTotals[a.Slug], v.gameTotals[b.Slug]; x != y {
+				return cmp.Compare(y, x)
+			}
+		}
+		return cmp.Compare(a.Slug, b.Slug)
+	})
+	return tags
 }
 
 // Find answers a search, a filtered browse, or the plain front page.
@@ -136,88 +454,87 @@ func (c *Cache) EnsureFresh() {
 // a search with an empty query, and two code paths would only differ in which
 // filters they forgot to apply.
 func (c *Cache) Find(opts SearchOptions) (Results, error) {
+	return c.FindContext(context.Background(), opts)
+}
+
+// FindContext is Find for a request. A search that needs the index waits for a
+// slot (ErrBusy when none frees in time) and stops when ctx ends; answers
+// served from memory take no slot and cannot be refused, except that a similarity
+// list not built yet waits for a build slot of its own (see view.similar).
+func (c *Cache) FindContext(ctx context.Context, opts SearchOptions) (Results, error) {
 	if opts.Page < 1 {
 		return Results{}, fmt.Errorf("cache: page must be >= 1, got %d", opts.Page)
 	}
 
 	c.EnsureFresh()
 
-	// A recency ordering is only offered when the loaded dataset actually
-	// carries ranks; asking for one anyway - from a stale bookmark, or from an
-	// index built before the crawl started collecting them - falls back rather
-	// than returning everything in the arbitrary order of "no rank at all".
-	if opts.Sort == models.SortRecent && !c.HasRecency() {
-		opts.Sort = models.SortPopular
+	v, done := c.view()
+	defer done()
+	res, err := v.find(ctx, opts)
+	if err == nil {
+		res.Dataset = v.info()
 	}
+	return res, err
+}
 
-	// Same treatment for the bounded price filters, and for the same reason: a
-	// bookmark carrying ?price=under-5 against an index with no converted prices
-	// would otherwise return an empty page rather than the results the rest of
-	// the URL asks for. Dropping the clause is the reading a visitor would
-	// recognize; an empty page is not.
-	if !c.HasPriceBands() && (opts.Price == models.PricingUnder5 || opts.Price == models.PricingUnder20) {
-		opts.Price = ""
-	}
+// find answers opts from this view's dataset.
+func (v *view) find(ctx context.Context, opts SearchOptions) (Results, error) {
+	opts = v.degraded(opts)
+	// Tabs are only drawn for a dataset with both catalogs.
+	opts.WantCatalogs = opts.WantCatalogs && v.hasKind && v.hasGames
 
 	if !opts.filtered() && opts.resolvedSort() == models.SortPopular {
-		return c.browse(opts.Page)
-	}
-	if res, handled, err := c.searchEngine(opts); handled {
+		res, err := v.browse(opts.Page)
+		if err == nil && opts.WantCatalogs && v.eng != nil {
+			res.Catalogs = &Catalogs{Assets: v.eng.assets, Games: v.eng.games}
+		}
 		return res, err
 	}
-	return c.search(opts)
+	if res, handled, err := v.searchEngine(ctx, opts); handled {
+		return res, err
+	}
+	return v.searchIndexContext(ctx, opts, true)
 }
 
 // browse serves the unfiltered listing straight from the popularity-sorted
 // slice built at refresh time. No index involved: this is the front page and
 // every scroll of it, and a match-all query against bleve would be work done
 // solely to arrive back at the order the slice is already in.
-func (c *Cache) browse(page int64) (Results, error) {
-	c.cacheLock.RLock()
-	defer c.cacheLock.RUnlock()
-
-	if c.data == nil {
+func (v *view) browse(page int64) (Results, error) {
+	if v.data == nil {
 		return Results{}, ErrNotReady
 	}
 
-	start := (page - 1) * c.pageSize
+	start := (page - 1) * v.pageSize
 	// start < 0 covers a page number large enough to overflow this
 	// multiplication and wrap negative - pageParam rejects that before a
 	// request ever reaches here (see maxPage), but this guard is what keeps a
 	// negative start from reaching the slice below and panicking, for any
 	// caller that did not go through pageParam.
-	if start < 0 || start >= int64(len(c.data)) {
+	if start < 0 || start >= int64(len(v.data)) {
 		// Out of range: an empty page (not an error) is how infinite scroll on
 		// the client knows to stop requesting further pages.
-		return Results{Total: int64(len(c.data)), Tags: c.tagCounts}, nil
+		return Results{Total: int64(len(v.data)), Tags: v.tagCounts}, nil
 	}
-	end := start + c.pageSize
-	if end < start || end > int64(len(c.data)) {
+	end := start + v.pageSize
+	if end < start || end > int64(len(v.data)) {
 		// end < start is the same overflow, one multiplication later: start
 		// was small enough to pass the guard above, but adding pageSize wrapped
 		// past int64's range.
-		end = int64(len(c.data))
+		end = int64(len(v.data))
 	}
 	return Results{
-		Assets: c.data[start:end],
-		Total:  int64(len(c.data)),
-		Tags:   c.tagCounts,
+		Assets: v.data[start:end],
+		Total:  int64(len(v.data)),
+		Tags:   v.tagCounts,
 	}, nil
 }
 
-// search answers a request against the search index, through the hit cache when
-// it is a text query the cache can hold.
-func (c *Cache) search(opts SearchOptions) (Results, error) {
-	return c.searchIndex(opts, true)
-}
-
-// searchIndex is search with the hit cache optional. The parity tests call it
-// with the cache off, to compare the index's answer with the engine's.
-func (c *Cache) searchIndex(opts SearchOptions, useHitCache bool) (Results, error) {
-	c.cacheLock.RLock()
-	defer c.cacheLock.RUnlock()
-
-	if c.index == nil {
+// searchIndexContext answers a request against the search index, through the
+// hit cache when it is a text query the cache can hold (useHitCache is for the
+// parity tests, which compare the index's answer with the engine's).
+func (v *view) searchIndexContext(ctx context.Context, opts SearchOptions, useHitCache bool) (Results, error) {
+	if v.index == nil {
 		return Results{}, ErrNotReady
 	}
 
@@ -227,21 +544,26 @@ func (c *Cache) searchIndex(opts SearchOptions, useHitCache bool) (Results, erro
 	// this reuses that lookup instead of adding a second, index-side way of
 	// reading the same document.
 	var likeTitle string
-	var likeTags []string
+	var like *simList
+	likeNoTags := false
 	if opts.Like != "" {
-		idx, ok := c.dataMap[opts.Like]
+		idx, ok := v.dataMap[opts.Like]
 		if !ok {
 			// Unknown id: nothing to be similar to. Answered as a normal
 			// empty result rather than an error, the same way an unknown tag
 			// or author matches nothing instead of failing the request.
 			return Results{}, nil
 		}
-		source := c.data[idx]
+		source := v.data[idx]
 		likeTitle = source.Title
-		likeTags = source.Tags
+		likeNoTags = len(source.Tags) == 0
+		var err error
+		if like, err = v.similar(ctx, idx); err != nil {
+			return Results{}, err
+		}
 	}
 
-	from64 := (opts.Page - 1) * c.pageSize
+	from64 := (opts.Page - 1) * v.pageSize
 	if from64 < 0 {
 		// A page number large enough to overflow that multiplication wraps
 		// negative. pageParam rejects it before a request reaches here (see
@@ -249,29 +571,52 @@ func (c *Cache) searchIndex(opts SearchOptions, useHitCache bool) (Results, erro
 		// for a negative from, so any other caller gets the same "out of
 		// range" empty page browse() gives rather than whatever bleve would
 		// do with it.
-		return Results{LikeTitle: likeTitle}, nil
+		return Results{LikeTitle: likeTitle, LikeNoTags: likeNoTags}, nil
 	}
-	size64 := c.pageSize
+	size64 := v.pageSize
 	if opts.Limit > 0 {
 		size64 = opts.Limit
 	}
 
+	// Past the cap there is nothing to ask the index for: answer as a page past
+	// the end, the way an out-of-range page of a short result set is.
+	if from64 >= MaxIndexResults {
+		return Results{LikeTitle: likeTitle, LikeNoTags: likeNoTags, IndexAnswered: true}, nil
+	}
+	if from64+size64 > MaxIndexResults {
+		size64 = MaxIndexResults - from64
+	}
+
 	// A text search is the expensive request, and the same one is asked for
 	// again for every further page: serve it from the hit cache when it fits.
-	if useHitCache && c.hits != nil && hitCacheable(opts) && from64+size64 <= hitCacheDepth*c.pageSize {
-		entry, err := c.hits.get(hitKey(opts), func() (*hitEntry, error) {
+	if useHitCache && v.hits != nil && hitCacheable(opts) && from64+size64 <= hitCacheDepth*v.pageSize && hitCacheDepth*v.pageSize <= MaxIndexResults {
+		entry, err := v.hits.getContext(ctx, hitKey(opts), func(ctx context.Context) (*hitEntry, error) {
 			// The whole depth in one pass, facet included, whichever page asked
 			// first: the pages after it are then slices of the same answer.
-			ans, err := c.queryIndex(opts, likeTags, 0, int(hitCacheDepth*c.pageSize), true)
+			ans, err := v.queryIndex(ctx, opts, like, 0, int(hitCacheDepth*v.pageSize), true)
 			if err != nil {
 				return nil, err
 			}
-			return &hitEntry{pos: ans.pos, total: ans.total, tags: ans.tags, anyWord: ans.anyWord}, nil
+			ent := &hitEntry{pos: ans.pos, total: ans.total, tags: ans.tags, anyWord: ans.anyWord}
+			ent.cat.Store(ans.cat)
+			return ent, nil
 		})
 		if err != nil {
 			return Results{}, err
 		}
-		results := Results{Total: entry.total, LikeTitle: likeTitle, AnyWordFallback: entry.anyWord}
+		results := Results{Total: entry.total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: entry.anyWord, IndexAnswered: true}
+		if opts.WantCatalogs && entry.total > 0 {
+			// An entry filled by a request that did not ask for the counts (a
+			// load-more page, or a deep link) gets them now, and keeps them.
+			if entry.catalogs() == nil {
+				cat, err := v.countCatalogsHeld(ctx, opts, like, entry.total, entry.anyWord)
+				if err != nil {
+					return Results{}, err
+				}
+				entry.cat.Store(cat)
+			}
+			results.Catalogs = entry.catalogs()
+		}
 		if !opts.NoFacets {
 			results.Tags = entry.tags
 		}
@@ -281,21 +626,50 @@ func (c *Cache) searchIndex(opts SearchOptions, useHitCache bool) (Results, erro
 				end = int64(len(entry.pos))
 			}
 			for _, p := range entry.pos[from64:end] {
-				results.Assets = append(results.Assets, c.data[p])
+				results.Assets = append(results.Assets, v.data[p])
 			}
 		}
 		return results, nil
 	}
 
-	ans, err := c.queryIndex(opts, likeTags, int(from64), int(size64), !opts.NoFacets)
+	ans, err := v.queryIndex(ctx, opts, like, int(from64), int(size64), !opts.NoFacets)
 	if err != nil {
 		return Results{}, err
 	}
-	results := Results{Total: ans.total, Tags: ans.tags, LikeTitle: likeTitle, AnyWordFallback: ans.anyWord}
+	results := Results{Total: ans.total, Tags: ans.tags, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: ans.anyWord, IndexAnswered: true, Catalogs: ans.cat}
 	for _, p := range ans.pos {
-		results.Assets = append(results.Assets, c.data[p])
+		results.Assets = append(results.Assets, v.data[p])
 	}
 	return results, nil
+}
+
+// indexSearch runs one search in the index, inside a search slot and under ctx.
+// Every request-path search goes through here, so the number running at once is
+// bounded and one whose caller has gone stops instead of finishing for no one.
+func (v *view) indexSearch(ctx context.Context, req *bleve.SearchRequest) (*bleve.SearchResult, error) {
+	if ctx.Value(slotHeld{}) == nil {
+		release, err := v.slots.acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	return v.index.SearchInContext(ctx, req)
+}
+
+// slotHeld marks a context whose caller already holds a search slot, for a
+// request that makes more than one index search and takes the slot once for all
+// of them (see holdSlot).
+type slotHeld struct{}
+
+// holdSlot takes a search slot for every index search made under the returned
+// context, which the caller must give back with release.
+func (v *view) holdSlot(ctx context.Context) (held context.Context, release func(), err error) {
+	release, err = v.slots.acquire(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return context.WithValue(ctx, slotHeld{}, true), release, nil
 }
 
 // indexAnswer is what one pass through the search index yields, already mapped
@@ -307,73 +681,130 @@ type indexAnswer struct {
 	tags  []models.Tag
 	// anyWord marks an answer produced by the any-word fallback.
 	anyWord bool
+	// cat is the tab counts, when the request asked for them and found a match.
+	cat *Catalogs
+	// dropped is the number of matches with no asset behind them, which a pass
+	// that counts catalogs cannot place in one.
+	dropped int
 }
 
 // queryIndex runs opts against the search index for hits [from, from+size) and,
-// when facets is set, the sidebar. Caller holds cacheLock.
+// when facets is set, the sidebar.
 //
 // A text query of two or more words that matches nothing under the all-words
 // rule is run again with any-word matching, filters unchanged, and the answer
 // is flagged. The second pass costs only when the first found nothing.
-func (c *Cache) queryIndex(opts SearchOptions, likeTags []string, from, size int, facets bool) (indexAnswer, error) {
-	ans, err := c.runQuery(opts, likeTags, from, size, facets, false)
+//
+// A request that wants the tab counts (opts.WantCatalogs) takes one search slot
+// for everything it asks the index, and gets the counts from the same pass that
+// finds its hits (see catalogSplit), in the word mode the hits were found in.
+func (v *view) queryIndex(ctx context.Context, opts SearchOptions, like *simList, from, size int, facets bool) (indexAnswer, error) {
+	if !opts.WantCatalogs {
+		return v.queryWords(ctx, opts, like, from, size, facets, false)
+	}
+	held, release, err := v.holdSlot(ctx)
+	if err != nil {
+		return indexAnswer{}, err
+	}
+	defer release()
+	ans, err := v.queryWords(held, opts, like, from, size, facets, true)
+	if err != nil {
+		return ans, err
+	}
+	if ans.dropped > 0 {
+		// A match with no asset has no catalog the pass can read, so the pass
+		// cannot split. Ask the index for the catalogs directly.
+		if ans, err = v.queryWords(held, opts, like, from, size, facets, false); err == nil && ans.total > 0 {
+			ans.cat, err = v.countCatalogs(held, opts, like, ans.total, ans.anyWord)
+		}
+	}
+	return ans, err
+}
+
+// queryWords is queryIndex's all-words search and, when that finds nothing, its
+// any-word one. With split set, each is a pass that counts the catalogs.
+func (v *view) queryWords(ctx context.Context, opts SearchOptions, like *simList, from, size int, facets, split bool) (indexAnswer, error) {
+	ans, err := v.runQuery(ctx, opts, like, from, size, facets, false, split)
 	if err != nil || ans.total > 0 || !canFallBack(opts) {
 		return ans, err
 	}
-	ans, err = c.runQuery(opts, likeTags, from, size, facets, true)
+	ans, err = v.runQuery(ctx, opts, like, from, size, facets, true, split)
 	ans.anyWord = err == nil && ans.total > 0
 	return ans, err
 }
 
-func (c *Cache) runQuery(opts SearchOptions, likeTags []string, from, size int, facets bool, anyWord bool) (indexAnswer, error) {
-	searchRequest := bleve.NewSearchRequestOptions(buildQueryMode(opts, likeTags, anyWord), size, from, false)
-	searchRequest.SortBy(sortOrder(opts.resolvedSort()))
-	// A narrowed search ranks its tags by lift, which needs every tag the
-	// matches carry: the niche ones that make the ranking useful sit far below
-	// the 200 most common. bleve counts every term whatever the size, so asking
-	// for them all costs only the longer sort, not another pass.
-	byLift := opts.filtered()
-	facetSize := maxFacetTags
-	if byLift && len(c.tagCatalog) > facetSize {
-		facetSize = len(c.tagCatalog)
+// countCatalogs is the tab counts of a text search that matched total results,
+// in the mode the results were found in, for an answer that did not count them
+// (a page that did not ask, or an index with matches the asset list lacks). The
+// request's own catalog is the total it already has; the others cost one
+// count-only search (see countMatches).
+func (v *view) countCatalogs(ctx context.Context, opts SearchOptions, like *simList, total int64, anyWord bool) (*Catalogs, error) {
+	count := func(kind string) (int64, error) {
+		other := opts
+		other.Kind = kind
+		return v.countMatches(ctx, buildQueryMode(other, like, anyWord))
 	}
-	if facets {
-		searchRequest.AddFacet("tags", bleve.NewFacetRequest("TagSlugs", facetSize))
+	switch opts.resolvedKind() {
+	case models.KindAssets:
+		g, err := count(models.KindGames)
+		if err != nil {
+			return nil, err
+		}
+		return &Catalogs{Assets: total, Games: g}, nil
+	case models.KindGames:
+		a, err := count(models.KindAssets)
+		if err != nil {
+			return nil, err
+		}
+		return &Catalogs{Assets: a, Games: total}, nil
 	}
+	g, err := count(models.KindGames)
+	if err != nil {
+		return nil, err
+	}
+	return &Catalogs{Assets: total - g, Games: g}, nil
+}
 
-	searchResult, err := c.index.Search(searchRequest)
+// countCatalogsHeld is countCatalogs under a slot of its own.
+func (v *view) countCatalogsHeld(ctx context.Context, opts SearchOptions, like *simList, total int64, anyWord bool) (*Catalogs, error) {
+	held, release, err := v.holdSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return v.countCatalogs(held, opts, like, total, anyWord)
+}
+
+func (v *view) runQuery(ctx context.Context, opts SearchOptions, like *simList, from, size int, facets, anyWord, split bool) (indexAnswer, error) {
+	q := opts
+	var cs *catalogSplit
+	if split {
+		// No catalog clause: the pass sorts the matches into catalogs itself.
+		cs = &catalogSplit{only: opts.resolvedKind()}
+		q.Kind = ""
+	}
+	got, err := v.collect(ctx, buildQueryMode(q, like, anyWord), opts.resolvedSort(), like, from+size, facets, cs)
 	if err != nil {
 		return indexAnswer{}, err
 	}
 
-	ans := indexAnswer{total: int64(searchResult.Total)}
-	if byLift {
-		ans.tags = c.liftTags(searchResult.Facets["tags"], opts.Tags, ans.total)
-	} else {
-		ans.tags = facetTags(searchResult.Facets["tags"], opts.Tags)
+	ans := indexAnswer{total: got.total, pos: []int32{}, dropped: got.dropped}
+	if cs != nil && got.dropped == 0 {
+		ans.cat = &Catalogs{Assets: cs.assets, Games: cs.games}
 	}
-	// A hit with no asset behind it is dropped rather than rendered. The index
-	// and the asset list are published together and loaded together, but not
-	// atomically with respect to each other: a crawl that publishes between
-	// this refresh reading assets.json and opening the index leaves the two
-	// describing slightly different datasets. The map lookup would then return
-	// a zero Asset, which renders as a card with no title, no link and no
-	// image - worse than one fewer result on the page.
-	missing := 0
-	ans.pos = make([]int32, 0, len(searchResult.Hits))
-	for _, hit := range searchResult.Hits {
-		idx, ok := c.dataMap[hit.ID]
-		if !ok {
-			missing++
-			continue
-		}
-		ans.pos = append(ans.pos, int32(idx))
+	if facets {
+		// A narrowed search ranks its tags by lift, which needs every tag the
+		// matches carry: the niche ones that make the ranking useful sit far below
+		// the 200 most common.
+		ans.tags = v.rankLift(v.eng.countTags(got.counts), opts, ans.total)
 	}
-	if missing > 0 {
-		logging.Warning("Dropped %d hit(s) with no asset behind them; the index and the asset list disagree", missing)
+	// A hit with no asset behind it is dropped rather than rendered (see
+	// docMap.pos): a zero Asset would render as a card with no title, no link and
+	// no image - worse than one fewer result on the page.
+	if from < len(got.pos) {
+		ans.pos = got.pos[from:]
 	}
-
-	logging.Info("Got %d hits for %s", searchResult.Total, describe(opts))
+	logging.Info("Got %d hits for %s", got.total, describe(opts))
 	return ans, nil
 }
 
@@ -390,8 +821,8 @@ func canFallBack(opts SearchOptions) bool {
 }
 
 // buildQuery assembles the text query and the filters into one bleve query.
-// likeTags is the ?like= source asset's own tags, already resolved by the
-// caller - buildQuery has no dataMap access of its own, and takes them as
+// like is the ?like= source asset's similarity list, already built by the
+// caller - buildQuery has no dataMap access of its own, and takes it as
 // input the same way it takes every other filter value.
 //
 // The filters are separate conjuncts rather than extra clauses on the fuzzy
@@ -399,13 +830,13 @@ func canFallBack(opts SearchOptions) bool {
 // document is in the result set at all, whereas the text query decides where in
 // it the document ranks. Folding "free" into the disjunction would merely make
 // free assets score higher, which is not what a toggle labeled Free means.
-func buildQuery(opts SearchOptions, likeTags []string) query.Query {
-	return buildQueryMode(opts, likeTags, false)
+func buildQuery(opts SearchOptions, like *simList) query.Query {
+	return buildQueryMode(opts, like, false)
 }
 
 // buildQueryMode is buildQuery with the text words either all required
 // (anyWord false) or any one sufficient, the fallback queryIndex uses.
-func buildQueryMode(opts SearchOptions, likeTags []string, anyWord bool) query.Query {
+func buildQueryMode(opts SearchOptions, like *simList, anyWord bool) query.Query {
 	var conjuncts []query.Query
 
 	// Quoted runs are pulled out first and matched as phrases, which is the one
@@ -441,8 +872,19 @@ func buildQueryMode(opts SearchOptions, likeTags []string, anyWord bool) query.Q
 		aq.SetField("AuthorKey")
 		conjuncts = append(conjuncts, aq)
 	}
+	if opts.hasRange {
+		conjuncts = append(conjuncts, rangeQuery(opts.usdLo, opts.usdHi))
+	}
 	if pq := priceQuery(opts.Price); pq != nil {
 		conjuncts = append(conjuncts, pq)
+	}
+	// Kind is the ?kind= catalog split: assets and games share one index and
+	// are told apart by this term alone. Unknown values are ignored, the same
+	// rule priceQuery applies to Price.
+	if kind := opts.resolvedKind(); kind != "" {
+		tq := bleve.NewTermQuery(kind)
+		tq.SetField("Kind")
+		conjuncts = append(conjuncts, tq)
 	}
 	if opts.MinFirstSeen > 0 {
 		min := float64(opts.MinFirstSeen)
@@ -452,21 +894,17 @@ func buildQueryMode(opts SearchOptions, likeTags []string, anyWord bool) query.Q
 		conjuncts = append(conjuncts, rq)
 	}
 	if opts.Like != "" {
-		if len(likeTags) == 0 {
-			// A source asset with no tags at all has nothing to be similar
-			// by. Matching nothing here, rather than falling through to an
-			// unfiltered search, keeps this the same reading an unknown id
-			// gets: "similar to X" with no basis for "similar" is not "show
-			// everything".
+		if like == nil || len(like.pos) == 0 {
+			// A source asset with no tags at all, or no close neighbor, has
+			// nothing to be similar by. Matching nothing here, rather than
+			// falling through to an unfiltered search, keeps this the same
+			// reading an unknown id gets: "similar to X" with no basis for
+			// "similar" is not "show everything".
 			conjuncts = append(conjuncts, bleve.NewMatchNoneQuery())
 		} else {
-			var likeDisjuncts []query.Query
-			for _, tag := range likeTags {
-				tq := bleve.NewTermQuery(tag)
-				tq.SetField("TagSlugs")
-				likeDisjuncts = append(likeDisjuncts, tq)
-			}
-			conjuncts = append(conjuncts, bleve.NewDisjunctionQuery(likeDisjuncts...))
+			// The words are looked for among the listings of the similarity
+			// list, which the index cannot rank but can be told the ids of.
+			conjuncts = append(conjuncts, bleve.NewDocIDQuery(like.gameIDs()))
 		}
 	}
 
@@ -475,11 +913,6 @@ func buildQueryMode(opts SearchOptions, likeTags []string, anyWord bool) query.Q
 		tq := bleve.NewTermQuery(tag)
 		tq.SetField("TagSlugs")
 		exclusions = append(exclusions, tq)
-	}
-	if opts.Like != "" {
-		// Without this the source asset would appear in its own "similar"
-		// list - it necessarily shares every one of its own tags.
-		exclusions = append(exclusions, bleve.NewDocIDQuery([]string{opts.Like}))
 	}
 
 	if len(exclusions) > 0 {
@@ -504,6 +937,17 @@ func buildQueryMode(opts SearchOptions, likeTags []string, anyWord bool) query.Q
 		return conjuncts[0]
 	}
 	return bleve.NewConjunctionQuery(conjuncts...)
+}
+
+// resolvedKind maps opts.Kind to a catalog value the index can filter on, or
+// "" for anything else - the same "ignore a value we do not know" rule
+// priceQuery applies to Price.
+func (o SearchOptions) resolvedKind() string {
+	switch o.Kind {
+	case models.KindAssets, models.KindGames:
+		return o.Kind
+	}
+	return ""
 }
 
 // priceQuery turns a price filter into a query, or nil for "no filter".
@@ -558,6 +1002,42 @@ func indexHasPriceUSD(index bleve.Index) bool {
 	return res.Total > 0
 }
 
+// indexHasFirstSeen reports whether an index carries FirstSeenUnix, which the
+// "new" ordering sorts by, the way indexHasPriceUSD asks for PriceUSD: every
+// document a current dataservice writes has it (zero when unknown).
+func indexHasFirstSeen(index bleve.Index) bool {
+	min := 0.0
+	inclusive := true
+	rq := bleve.NewNumericRangeInclusiveQuery(&min, nil, &inclusive, nil)
+	rq.SetField("FirstSeenUnix")
+
+	res, err := index.Search(bleve.NewSearchRequestOptions(rq, 0, 0, false))
+	if err != nil {
+		logging.Error("Could not probe the index for FirstSeenUnix: %v", err)
+		return false
+	}
+	return res.Total > 0
+}
+
+// indexHasKind reports whether an index carries the catalog field at all, by
+// asking it the same question the ?kind= filter asks. Every document a current
+// dataservice writes has Kind set (NewIndexedAsset normalizes the empty value
+// to "assets"), so a field that exists has at least this one term in it; an
+// index built before the field existed has no document in it whatsoever.
+// Errors count as absent, which is the safe direction - it hides the games
+// control rather than offering one that cannot work.
+func indexHasKind(index bleve.Index) bool {
+	tq := bleve.NewTermQuery(models.KindAssets)
+	tq.SetField("Kind")
+
+	res, err := index.Search(bleve.NewSearchRequestOptions(tq, 0, 0, false))
+	if err != nil {
+		logging.Error("Could not probe the index for Kind: %v", err)
+		return false
+	}
+	return res.Total > 0
+}
+
 // phraseQuery matches an exact run of words across the fields worth searching,
 // with the same field weighting the loose query uses.
 func phraseQuery(phrase string) query.Query {
@@ -602,64 +1082,6 @@ func splitPhrases(q string) (phrases []string, rest string) {
 	return phrases, strings.TrimSpace(strings.Join(loose, " "))
 }
 
-// sortOrder maps an ordering onto the bleve sort fields that implement it.
-// Every ordering ends in a deterministic tiebreak, so that paging through a
-// result set cannot show the same asset twice or skip one: bleve's default
-// tiebreak is document ID order, which is stable, but only after the fields we
-// asked for - and InvPopularity is unique enough to settle almost everything.
-func sortOrder(sort string) []string {
-	switch sort {
-	case models.SortTitle:
-		return []string{"SortTitle", "InvPopularity"}
-	case models.SortPopular:
-		return []string{"InvPopularity"}
-	case models.SortPrice:
-		// Free first, then cheapest upward, with the unpriced parked at
-		// UnknownPrice where they belong: last, and visibly so.
-		return []string{"PriceUSD", "InvPopularity"}
-	case models.SortRecent:
-		// Everything without a newest-view rank shares one enormous value, so
-		// the popularity tiebreak is doing real work here rather than settling
-		// the occasional draw.
-		return []string{"RecencyRank", "InvPopularity"}
-	case models.SortNew:
-		// Descending, unlike RecencyRank above: a later FirstSeenUnix is a
-		// newer arrival, whereas a smaller InvRecency is. Assets stamped on the
-		// same publish tie on FirstSeenUnix, hence the same popularity tiebreak.
-		return []string{"-FirstSeenUnix", "InvPopularity"}
-	default:
-		return []string{"-_score", "InvPopularity"}
-	}
-}
-
-// facetTags turns a bleve facet into the sidebar's list, dropping the tags
-// already applied. Those are shown as removable chips above the results
-// instead, and every one of them necessarily has a count equal to the total,
-// so leaving them in the sidebar would put a row of useless entries at the top
-// of it.
-func facetTags(facet *search.FacetResult, applied []string) []models.Tag {
-	if facet == nil {
-		return nil
-	}
-	skip := make(map[string]struct{}, len(applied))
-	for _, t := range applied {
-		skip[t] = struct{}{}
-	}
-
-	// v2's FacetResult.Terms is a *TermFacets accessor type rather than a plain
-	// slice (it also backs sorting/trimming internally), so the terms come out
-	// through .Terms() instead of ranging the field directly.
-	terms := facet.Terms.Terms()
-	out := make([]models.Tag, 0, len(terms))
-	for _, term := range terms {
-		if _, ok := skip[term.Term]; ok {
-			continue
-		}
-		out = append(out, models.Tag{Slug: term.Term, Count: int64(term.Count)})
-	}
-	return out
-}
-
 // minFacetCount is the fewest results a tag must be on to be offered for a
 // narrowed search: a tag on one or two results is noise however high its lift.
 // The floor is three, or one percent of the matches for a large result set. It
@@ -680,45 +1102,84 @@ func minFacetCount(total int64) int64 {
 	return min
 }
 
-// liftTags ranks the tags of a narrowed result set by how over-represented
-// they are against the whole catalog: (count/total) / (catalogCount/catalogSize).
-// Ranked by raw count, the sidebar is the same forty catalog-wide favorites
-// (2d, pixel-art, ...) for every search, which is a description of the
-// catalog rather than of the search.
+// tagFloor is the fewest results a tag must be on to be offered, given the
+// counts of the candidates (every tag on some but not all of the results, the
+// applied ones left out).
 //
-// A tag on every result is dropped, as are the applied ones (shown as chips),
-// and anything under minFacetCount. Ties break by count, then slug, so the
-// order is stable. Lift is compared by cross-multiplying the integers, which
-// is exact and allocates no floats: total and the catalog size are common to
-// every tag, so a beats b exactly when count_a*cat_b > count_b*cat_a.
-//
-// Caller holds cacheLock.
-func (c *Cache) liftTags(facet *search.FacetResult, applied []string, total int64) []models.Tag {
-	if len(c.tagCatalog) == 0 {
-		// No catalog histogram (a cache built without one): the raw order is
-		// the only one available.
-		return facetTags(facet, applied)
+// It is minFacetCount, with one exception for a result set whose tags are all
+// small: when fewer than rankedWanted candidates reach that floor but at least
+// that many have three results, the floor comes down to the count of the
+// rankedWanted most common. The crawler reads about the same few hundred games
+// for every tag, so over the games catalog every tag sits far under one percent
+// of the games and the plain floor would leave the sidebar empty. A set with
+// ordinary tags reaches the plain floor with room to spare and is unchanged.
+func tagFloor(total int64, counts []int64) int64 {
+	floor := minFacetCount(total)
+	least := min(3, max(total-1, 1))
+	if floor <= least {
+		return floor
 	}
-	if facet == nil {
-		return nil
+	sorted := slices.Clone(counts)
+	slices.SortFunc(sorted, func(a, b int64) int { return cmp.Compare(b, a) })
+	reaching := sort.Search(len(sorted), func(i int) bool { return sorted[i] < floor })
+	if reaching >= rankedWanted || len(sorted) < rankedWanted || sorted[rankedWanted-1] < least {
+		return floor
 	}
-	terms := facet.Terms.Terms()
-	counts := make([]models.Tag, len(terms))
-	for i, term := range terms {
-		counts[i] = models.Tag{Slug: term.Term, Count: int64(term.Count)}
-	}
-	return c.rankLift(counts, applied, total)
+	return sorted[rankedWanted-1]
 }
 
-// rankLift is liftTags over counts that have already been taken out of
-// wherever they were counted: bleve's facet, or the in-memory engine's pass.
-// Caller holds cacheLock.
-func (c *Cache) rankLift(terms []models.Tag, applied []string, total int64) []models.Tag {
-	floor := minFacetCount(total)
+// rankedWanted is how many tags a result set should be able to offer before its
+// floor is lowered to find them: the front page draws its ten from a pool of a
+// hundred, and a narrowed search keeps a few dozen.
+const rankedWanted = 40
 
+// catalogFor is the tag histogram a request is ranked against: its own
+// catalog's when it names one, the whole dataset's otherwise.
+func (v *view) catalogFor(opts SearchOptions) map[string]int64 {
+	if kind := opts.resolvedKind(); kind != "" {
+		if hist, ok := v.kindCatalog[kind]; ok {
+			return hist
+		}
+	}
+	return v.tagCatalog
+}
+
+// kindOnly reports whether a catalog is all that narrows the request: the tab's
+// own front page.
+func (o SearchOptions) kindOnly() bool {
+	return o.resolvedKind() != "" && o.Query == "" && len(o.Tags) == 0 && len(o.ExcludeTags) == 0 &&
+		o.Price == "" && !o.hasRange && o.MinPrice == "" && o.MaxPrice == "" && o.Author == "" &&
+		o.MinFirstSeen == 0 && o.Like == ""
+}
+
+// rankLift ranks the tags of a narrowed result set by lift, from counts taken
+// by a pass over the matches (see docMap and searchEngine).
+//
+// The Games tab's own front page is the one request ranked another way. Its
+// matches are the whole catalog, so every tag's lift is the same. It is ordered
+// by our own count, the number shown beside the tag, highest first; itch.io's
+// total for the tag (see gameTotals) breaks a tie, then the slug. The floor is
+// the least that is not noise, so the block is never empty.
+func (v *view) rankLift(terms []models.Tag, opts SearchOptions, total int64) []models.Tag {
+	applied := opts.Tags
+	byTotals := opts.kindOnly() && opts.resolvedKind() == models.KindGames
+
+	counts := make([]int64, 0, len(terms))
+	for _, term := range terms {
+		if term.Count < total && !slices.Contains(applied, term.Slug) {
+			counts = append(counts, term.Count)
+		}
+	}
+	floor := tagFloor(total, counts)
+	if byTotals {
+		floor = min(3, max(total-1, 1))
+	}
+
+	catalog := v.catalogFor(opts)
 	type ranked struct {
-		tag models.Tag
-		cat int64
+		tag   models.Tag
+		cat   int64
+		total int64
 	}
 	cands := make([]ranked, 0, len(terms))
 terms:
@@ -732,16 +1193,25 @@ terms:
 				continue terms
 			}
 		}
-		cat := c.tagCatalog[term.Slug]
+		cat := catalog[term.Slug]
 		if cat < count {
 			// The index and the asset list can disagree for a moment around a
 			// publish; a catalog count below the match count cannot be right.
 			cat = count
 		}
-		cands = append(cands, ranked{term, cat})
+		cands = append(cands, ranked{term, cat, v.gameTotals[term.Slug]})
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		a, b := cands[i], cands[j]
+		if byTotals {
+			if a.tag.Count != b.tag.Count {
+				return a.tag.Count > b.tag.Count
+			}
+			if a.total != b.total {
+				return a.total > b.total
+			}
+			return a.tag.Slug < b.tag.Slug
+		}
 		if l, r := a.tag.Count*b.cat, b.tag.Count*a.cat; l != r {
 			return l > r
 		}
@@ -769,12 +1239,6 @@ func tagHistogram(assets []models.Asset) map[string]int64 {
 		}
 	}
 	return counts
-}
-
-// countTags builds the whole-dataset tag histogram used for the unfiltered
-// browse, in the same descending-count order bleve returns a facet in.
-func countTags(assets []models.Asset) []models.Tag {
-	return topTags(tagHistogram(assets))
 }
 
 // topTags orders a histogram by count and keeps the sidebar's head.
@@ -821,6 +1285,12 @@ func describe(opts SearchOptions) string {
 	if opts.Price != "" {
 		parts = append(parts, opts.Price)
 	}
+	if opts.hasRange {
+		parts = append(parts, "price range")
+	}
+	if kind := opts.resolvedKind(); kind != "" {
+		parts = append(parts, "catalog "+kind)
+	}
 	if opts.MinFirstSeen > 0 {
 		parts = append(parts, fmt.Sprintf("first seen >= %d", opts.MinFirstSeen))
 	}
@@ -830,4 +1300,88 @@ func describe(opts SearchOptions) string {
 	parts = append(parts, fmt.Sprintf("page %d", opts.Page))
 	parts = append(parts, "sorted by "+opts.resolvedSort())
 	return strings.Join(parts, ", ")
+}
+
+// TagVocabulary is every tag a search can name: the discovered universe and
+// every tag the loaded data carries, which should be the same set but is not
+// guaranteed to be (a tag can reach the data before the universe is
+// rediscovered). Sorted, each slug once.
+func (c *Cache) TagVocabulary() []string {
+	d := c.current()
+	seen := make(map[string]struct{}, len(d.tagUniverse)+len(d.tagCatalog))
+	for _, t := range d.tagUniverse {
+		seen[t.Slug] = struct{}{}
+	}
+	for slug := range d.tagCatalog {
+		seen[slug] = struct{}{}
+	}
+	slugs := make([]string, 0, len(seen))
+	for slug := range seen {
+		slugs = append(slugs, slug)
+	}
+	slices.Sort(slugs)
+	return slugs
+}
+
+// rangeSlack is the relative slack on the ends of a price range, absorbing the
+// last bit of floating point so an end typed at exactly an item's price cannot
+// miss it.
+const rangeSlack = 1e-9
+
+// resolvePriceRange turns the typed range into dollars with the snapshot of
+// exchange rates the index was built with, or drops it when the index carries
+// no dollar prices (as it does for the preset bands). A range replaces the
+// preset price.
+//
+// Each end is widened by half of the smallest unit the chosen currency shows,
+// because prices are shown rounded to that unit: an item displayed at exactly
+// the typed amount is inside the range, even when its unrounded dollar value is
+// a fraction of a cent either side. A missing Max is capped just under
+// models.UnknownPrice, which is what keeps unreadable prices out of a Min-only
+// range.
+func (v *view) resolvePriceRange(opts SearchOptions, priceBands bool) SearchOptions {
+	opts.hasRange, opts.usdLo, opts.usdHi = false, 0, 0
+	min, max := models.CanonicalRange(opts.MinPrice, opts.MaxPrice)
+	if min == "" && max == "" {
+		return opts
+	}
+	opts.Price = ""
+	if !priceBands {
+		return opts
+	}
+	rates := v.rates
+	cur := opts.Currency
+	if !rates.Has(cur) {
+		cur = "USD"
+	}
+	half := 0.5 * math.Pow10(-money.MinorDigits(cur))
+	hi := models.UnknownPrice - 1
+	if max != "" {
+		v, _ := strconv.ParseFloat(max, 64)
+		u, ok := rates.ToUSD(v+half, cur)
+		if !ok {
+			return opts
+		}
+		hi = u * (1 + rangeSlack)
+	}
+	lo := 0.0
+	if min != "" {
+		v, _ := strconv.ParseFloat(min, 64)
+		u, ok := rates.ToUSD(v-half, cur)
+		if !ok {
+			return opts
+		}
+		lo = u * (1 - rangeSlack)
+	}
+	opts.hasRange, opts.usdLo, opts.usdHi = true, lo, hi
+	return opts
+}
+
+// rangeQuery is the index's form of the range: inclusive at both ends over the
+// stored dollar value.
+func rangeQuery(lo, hi float64) query.Query {
+	inclusive := true
+	rq := bleve.NewNumericRangeInclusiveQuery(&lo, &hi, &inclusive, &inclusive)
+	rq.SetField("PriceUSD")
+	return rq
 }

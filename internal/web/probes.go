@@ -49,6 +49,7 @@ var liveRoutes = map[string]bool{
 	"/":               true,
 	"/results":        true,
 	"/about":          true,
+	"/privacy":        true,
 	"/stats":          true,
 	"/new":            true,
 	"/feed":           true,

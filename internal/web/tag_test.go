@@ -53,7 +53,7 @@ func tagRouter(t *testing.T) *chi.Mux {
 	h := NewHandler(loadedTagCache(t), 0, nil)
 	r := chi.NewRouter()
 	r.Get("/tag/{slug}", h.HandleTag)
-	r.NotFound(Handle404)
+	r.NotFound(h.HandleNotFound)
 	return r
 }
 
@@ -126,5 +126,5 @@ func TestTagPagePastTheEndLinksBackToTheTagPage(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	body := w.Body.String()
 	assert.Contains(t, body, "No more results")
-	assert.Contains(t, body, `<a href="/tag/pixel-art">Back to the first page</a>`)
+	assert.Contains(t, body, `<a class="btn" href="/tag/pixel-art">Back to the first page</a>`)
 }

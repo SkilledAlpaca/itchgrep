@@ -1,6 +1,7 @@
 package templates
 
 import "net/url"
+import "strconv"
 import "strings"
 import "itchgrep/pkg/models"
 import "itchgrep/pkg/money"
@@ -14,6 +15,16 @@ type Results struct {
 	Tags    []models.Tag
 	Page    int64
 	HasMore bool
+
+	// AllTags is the whole tag vocabulary of these results, set only for the
+	// no-script "Show all tags" page (Filters.AllTags). With scripting on the
+	// list is fetched when it is wanted instead.
+	AllTags []models.Tag
+
+	// Notes are what a "#" search could not honor, as plain sentences: a tag
+	// that does not exist, a limit that was reached. They show above the tag
+	// list and in the live status.
+	Notes []string
 
 	// Rates converts prices for display. Carried on the results rather than
 	// looked up by the templates because it has to be the same snapshot the
@@ -30,29 +41,78 @@ type Results struct {
 	// same reason: they would match nothing and look like an answer.
 	HasPriceBands bool
 
+	// HasKind reports whether the index carries the catalog field ?kind=
+	// filters on. When it does not - an index built before games were indexed -
+	// the games control is not rendered: an ordering or filter offered over data
+	// that cannot support it is worse than one that is missing.
+	HasKind bool
+
+	// HasGames reports whether the index holds any game at all. The catalog
+	// tabs depend on this rather than on HasKind: an index can carry the field
+	// and hold assets only, and a games tab over it links to an empty page.
+	HasGames bool
+
+	// TagPage is the slug when this render is the /tag/{slug} page itself. A
+	// fragment never sets it: the first filter change leaves the tag page.
+	TagPage string
+
 	// LikeTitle is the title of the ?like= source asset, carried alongside the
 	// results rather than looked up again by the template - see
 	// cache.Results.LikeTitle. Empty when Like is unset or matched nothing.
 	LikeTitle string
+	// LikeNoTags is set when the ?like= source exists but has no tags, which the
+	// empty list says in so many words (see noSimilar).
+	LikeNoTags bool
 
 	// Generation names the data and the code the page was rendered from: the
 	// dataset's publish time in Unix seconds, a dash, and a prefix of app.js's
-	// content fingerprint. The sidebar's on-demand list is fetched under it, so a
-	// new publish, or a deploy that changes the script (and with it the markup
-	// the list is swapped into), gets its own cache key at the edge.
+	// content fingerprint. The tag list is fetched under it, so a new publish,
+	// or a deploy that changes the script (and with it the markup the list is
+	// swapped into), gets its own cache key at the edge.
 	Generation string
 
 	// AnyWordFallback is set when no asset contains every query word and
 	// these are the ones matching any word. See cache.Results.AnyWordFallback.
 	AnyWordFallback bool
 
+	// ShownCap, when non-zero, is the most results the list can reach however
+	// many matched: the search index serves no deeper (cache.MaxIndexResults).
+	// HasMore is false once the list reaches it, and the list says so in place of
+	// the end marker.
+	ShownCap int64
+
 	// FirstPageURL, when set, is where "back to the first page" goes, for a
 	// page whose first page is not at f.PageURL(1) - a /tag/{slug} page.
 	FirstPageURL string
+
+	// Catalogs is how many results each catalog tab would show under the
+	// current filters, in the same mode as the results (see
+	// cache.Results.Catalogs). Nil when the tabs have no counts to show, and
+	// then they are drawn without.
+	Catalogs *CatalogCounts
+}
+
+// CatalogCounts is the count beside each catalog tab. All is the two together.
+type CatalogCounts struct {
+	Assets, Games int64
+}
+
+// All is the count of the All tab.
+func (c CatalogCounts) All() int64 { return c.Assets + c.Games }
+
+// For is the count of the tab for kind: "" for All, or a catalog.
+func (c CatalogCounts) For(kind string) int64 {
+	switch kind {
+	case models.KindAssets:
+		return c.Assets
+	case models.KindGames:
+		return c.Games
+	}
+	return c.All()
 }
 
 // priceFilterLabel is the human name of a price filter, for the control and for
-// the removable chip that reports it.
+// the title and the live status that report it.
 func priceFilterLabel(price string) string {
 	switch price {
 	case models.PricingFree:
@@ -68,29 +128,26 @@ func priceFilterLabel(price string) string {
 	}
 }
 
-// sidebarTags is how many facets the sidebar renders. The vocabulary runs to
-// several hundred tags and the long tail is single-digit counts, so showing all
-// of them would bury the useful ones under noise, and sending all of them to
-// every visitor, on every filter tap, was most of the markup of a results page.
-// The rest is fetched on demand (see TagList) or, with scripting off, by
-// following the "More tags" link to a page that lists them all.
-const sidebarTags = 40
+// popularTags is how many tags the block shows before "Show all tags": two
+// rows of five on a wide screen. Phones show the first six of them (CSS), three
+// rows of two, so the block never pushes the results far down.
+const popularTags = 10
 
-// MoreTagsParam is the query parameter of the no-script "More tags" link. It
-// asks the full page to list every tag in the sidebar and changes nothing
+// MoreTagsParam is the query parameter of the no-script "Show all tags" link.
+// It asks the full page to list every tag in the block and changes nothing
 // about which assets match.
 const MoreTagsParam = "alltags"
 
-// tagTailURL is the endpoint that renders the whole ranked sidebar list for
-// these filters, the same query string the results fragment takes (so it is as
-// cacheable as the results it belongs to) plus v, the generation the page was rendered
-// from: the data time and a prefix of app.js's fingerprint (see Generation). Each generation is its own cache key, so a copy of the
-// fragment from before a publish is never handed to a page from after it.
+// tagListURL is the endpoint that renders every tag of these results as rows,
+// the same query string the results fragment takes (so it is as cacheable as the
+// results it belongs to) plus v, the generation the page was rendered from: the
+// data time and a prefix of app.js's fingerprint (see Generation). Each
+// generation is its own cache key, so a copy from before a publish is never
+// handed to a page from after it.
 //
 // Sort and currency are carried only when set: they change nothing about the
-// tags, but the rows' links lead to a results page and have to keep them. The
-// common case has neither, and shares one key.
-func tagTailURL(f Filters, generation string) string {
+// tags, but the rows' links lead to a results page and have to keep them.
+func tagListURL(f Filters, generation string) string {
 	v := f.Values()
 	if generation != "" {
 		v.Set("v", generation)
@@ -101,37 +158,42 @@ func tagTailURL(f Filters, generation string) string {
 	return "/results/tags?" + v.Encode()
 }
 
-// moreTagsHref is the no-script "More tags" destination: this page again with
-// the whole list.
-func moreTagsHref(f Filters, r Results) string {
+// allTagsHref is the no-script "Show all tags" destination: this page again with
+// the whole list. With the list already open, the same page without it.
+func allTagsHref(f Filters, r Results) string {
+	f.AllTags = !f.AllTags
 	if r.FirstPageURL != "" {
-		return r.FirstPageURL + "?" + MoreTagsParam + "=1"
+		if f.AllTags {
+			return r.FirstPageURL + "?" + MoreTagsParam + "=1"
+		}
+		return r.FirstPageURL
 	}
-	f.AllTags = true
 	return f.PageURL(1)
 }
 
-// sidebarHead is the tags the sidebar renders in the page itself.
-func sidebarHead(f Filters, tags []models.Tag) []models.Tag {
-	if f.AllTags || len(tags) <= sidebarTags {
+// poolAttrs hands app.js the tags to draw the front page's ten from. The server
+// still renders the ten most used, so the page is the same bytes for everyone
+// and without scripting; the draw happens in the browser (see PoolAttr).
+func poolAttrs(f Filters, r Results) templ.Attributes {
+	pool := PoolAttr(f, r.Tags)
+	if pool == "" {
+		return nil
+	}
+	return templ.Attributes{"data-pool": pool, "data-pool-key": PoolKey(f)}
+}
+
+// popularHead is the tags the block shows before it is opened.
+func popularHead(tags []models.Tag) []models.Tag {
+	if len(tags) <= popularTags {
 		return tags
 	}
-	return tags[:sidebarTags]
+	return tags[:popularTags]
 }
 
-// sidebarRest is how many tags the page leaves for TagList.
-func sidebarRest(f Filters, tags []models.Tag) int {
-	if f.AllTags || len(tags) <= sidebarTags {
-		return 0
-	}
-	return len(tags) - sidebarTags
-}
-
-// facetHref is where a sidebar tag link goes. On the bare front page that is
-// the tag's own page, /tag/{slug}: crawlers get one clean, canonical, followable
-// path per tag, and everything else stays a nofollow query string. The htmx
-// attributes are unchanged either way, so with scripting on the click still
-// swaps results in place and pushes the /?tags= address.
+// facetHref is where a tag link in the block goes. On the bare front page that
+// is the tag's own page, /tag/{slug}: crawlers get one clean, canonical,
+// followable path per tag, and everything else stays a nofollow query string.
+// app.js turns a click on either into the same in-place swap.
 func facetHref(f Filters, slug string) string {
 	if f.Bare() {
 		return "/tag/" + url.PathEscape(slug)
@@ -142,21 +204,50 @@ func facetHref(f Filters, slug string) string {
 // activeAttrs marks the control for the filter that is currently applied.
 var activeAttrs = templ.Attributes{"aria-current": "true"}
 
-func excludeAttrs(slug string) templ.Attributes {
-	return templ.Attributes{
-		"title":      "Hide assets tagged " + slug,
-		"aria-label": "Hide assets tagged " + slug,
-	}
-}
-
 // anyWordNote is shown beside the count when no asset has every query word.
 const anyWordNote = "No results contain every word; showing results that match any word."
 
-func resultSummary(r Results) string {
-	if r.Total == 1 {
-		return "1 asset"
+// resultNoun is what the count counts. The noun follows the catalog: a
+// games-filtered page counts games, an assets-filtered one assets, and an
+// unfiltered one over an index that holds both counts "results", because
+// calling a mixed list "assets" would be a sentence the visitor has to
+// distrust. An index with no games says "assets", as it always has.
+func resultNoun(f Filters, r Results) (singular, plural string) {
+	switch {
+	case f.Kind == models.KindGames:
+		return "game", "games"
+	case f.Kind == models.KindAssets:
+		return "asset", "assets"
+	case r.HasGames:
+		return "result", "results"
 	}
-	return humanizeCount(r.Total) + " assets"
+	return "asset", "assets"
+}
+
+func resultSummary(f Filters, r Results) string {
+	one, many := resultNoun(f, r)
+	if r.Total == 1 {
+		return "1 " + one
+	}
+	return humanizeCount(r.Total) + " " + many
+}
+
+// maxQueryShown is how much of a query the results heading echoes. The box
+// above it holds the whole thing; the heading only has to say what was asked.
+const maxQueryShown = 60
+
+func queryExcerpt(q string) string {
+	runes := []rune(q)
+	if len(runes) <= maxQueryShown {
+		return q
+	}
+	return string(runes[:maxQueryShown]) + "…"
+}
+
+// addSentence appends one more sentence to the status. It drops a full stop
+// the status already ends with, so two sentences never meet as "..".
+func addSentence(status, next string) string {
+	return strings.TrimSuffix(status, ".") + ". " + next
 }
 
 // resultStatus is what the live region says after a swap: the count, and what
@@ -164,22 +255,25 @@ func resultSummary(r Results) string {
 // ("17 assets" after adding a tag that excluded nothing), and a live region
 // whose text did not change may not be announced at all.
 //
-// A reached cap is appended because the sidebar says so only in the swapped
+// A reached cap is appended because the tag block says so only in the swapped
 // region, which is not live: the visitor is otherwise never told why the tag
-// links went dead.
+// links went dead. So are the notes of a "#" search, for the same reason.
 func resultStatus(f Filters, r Results) string {
-	status := resultSummary(r)
-	if summary := filterSummary(f, r.LikeTitle); summary != "" {
-		status += " for " + summary
+	status := resultSummary(f, r)
+	if sentence := filterSentence(f, r.LikeTitle); sentence != "" {
+		status += " " + sentence
 	}
 	if r.AnyWordFallback {
-		status += ". " + anyWordNote
+		status = addSentence(status, anyWordNote)
 	}
 	if f.AtTagLimit() {
-		status += ". Tag limit reached."
+		status = addSentence(status, "Tag limit reached.")
 	}
 	if f.AtNotTagLimit() {
-		status += ". Exclusion limit reached."
+		status = addSentence(status, "Hide limit reached.")
+	}
+	if len(r.Notes) > 0 {
+		status = addSentence(status, strings.Join(r.Notes, " "))
 	}
 	return status
 }
@@ -191,12 +285,12 @@ func resultStatus(f Filters, r Results) string {
 // rule about filter links (rel, aria state) is made once.
 //
 // href is a parameter, not derived from next, because the one link that should
-// differ is the unfiltered sidebar's, which points at /tag/{slug} - see
-// facetHref. attrs carries per-link extras such as aria-current.
+// differ is the unfiltered front page's tag links, which point at /tag/{slug} -
+// see facetHref. attrs carries per-link extras such as aria-current.
 //
 // hx-target and hx-swap are not repeated on every link: htmx inherits them, and
 // the .search-page container carries them (see Index). A page has hundreds of
-// these links, and the sidebar alone has eighty.
+// these links, and the open tag list (about 4,200 rows) has thousands more.
 templ filterLink(class string, href string, next Filters, attrs templ.Attributes) {
 	<a
 		class={ class }
@@ -228,68 +322,187 @@ templ control(class string, next Filters, label string) {
 	}
 }
 
-// removable renders a control that removes a filter. The ✕ is decoration, so it
-// is hidden from assistive technology and the action is spelled out instead:
-// screen readers announce the glyph as "multiplication x". The leading spaces
-// are string expressions because templ trims literal whitespace at the edge of
-// an element, which would glue the hidden text onto the label.
-templ removable(class string, next Filters, label string) {
-	@filterLink(class, next.ShareURL(), next, nil) {
-		{ label }<span class="visually-hidden">{ " (remove filter)" }</span><span aria-hidden="true">{ " ✕" }</span>
-	}
-}
-
-// sortOption renders one segment of the sort control, active or not.
-templ sortOption(f Filters, sort string, label string) {
-	if f.ResolvedSort() == sort {
-		<span class="segment is-active" aria-current="true">{ label }</span>
-	} else {
-		@control("segment", f.WithSort(sort), label)
-	}
-}
-
-templ SortControl(f Filters, hasRecency bool) {
-	<div class="segmented" role="group" aria-label="Sort order">
-		if f.Query != "" {
-			@sortOption(f, models.SortRelevance, "Best match")
-		}
-		@sortOption(f, models.SortPopular, "Popular")
-		if hasRecency {
-			// Only when the dataset carries newest-view ranks. This is not a
-			// sort by date - itch.io's listings have none - but by position in
-			// itch.io's own newest view, and over an index with no such
-			// positions it would order by nothing while claiming otherwise.
-			@sortOption(f, models.SortRecent, "Recently added")
-		}
-		@sortOption(f, models.SortPrice, "Cheapest")
-		@sortOption(f, models.SortTitle, "A–Z")
-	</div>
-}
-
-// priceOption renders one price filter. Selecting the active one again clears
-// it, so the control is a toggle rather than a radio group with no way back.
-templ priceOption(f Filters, price string) {
-	if f.Price == price {
-		@filterLink("segment is-active", f.WithPrice(price).ShareURL(), f.WithPrice(price), activeAttrs) {
-			{ priceFilterLabel(price) }<span class="visually-hidden">{ " (remove filter)" }</span><span aria-hidden="true">{ " ✕" }</span>
+// catalogTab is one catalog choice. Unlike the price and sort filters it is
+// never a toggle: All is a real, selectable state, so the control always shows
+// which catalog is in force.
+templ catalogTab(f Filters, kind string, label string, counts *CatalogCounts) {
+	if f.Kind == kind {
+		@filterLink("cat-tab is-active", f.WithKindSet(kind).ShareURL(), f.WithKindSet(kind), activeAttrs) {
+			@catalogLabel(label, counts, kind)
 		}
 	} else {
-		@control("segment", f.WithPrice(price), priceFilterLabel(price))
+		@filterLink("cat-tab", f.WithKindSet(kind).ShareURL(), f.WithKindSet(kind), nil) {
+			@catalogLabel(label, counts, kind)
+		}
 	}
 }
 
-templ PriceControl(f Filters, hasPriceBands bool) {
-	<div class="segmented" role="group" aria-label="Price">
-		@priceOption(f, models.PricingFree)
-		if hasPriceBands {
-			// Free and paid are read straight off the listing, so they work on
-			// any index. The bounded bands need a converted dollar value, which
-			// only an index built by a dataservice that collects one carries.
-			@priceOption(f, models.PricingUnder5)
-			@priceOption(f, models.PricingUnder20)
+// catalogLabel is a tab's label and, when there is one, its count in the tag
+// list's short form with the exact figure for a screen reader: "Assets,
+// 175,834 results". The label stays the start of the accessible name, and the
+// short form is hidden from it so the figure is not read twice. The exact form
+// comes first, right after the label, so nothing else sits between them.
+templ catalogLabel(label string, counts *CatalogCounts, kind string) {
+	if counts == nil {
+		{ label }
+	} else {
+		{ label }
+		{{ n := counts.For(kind) }}
+		<span class="visually-hidden">{ ", " + catalogCountTitle(n) }</span>
+		<span class="cat-count" aria-hidden="true" title={ catalogCountTitle(n) }>{ shortCount(n) }</span>
+	}
+}
+
+// catalogCountTitle is a tab's exact count, as a phrase.
+func catalogCountTitle(n int64) string {
+	if n == 1 {
+		return "1 result"
+	}
+	return humanizeCount(n) + " results"
+}
+
+// CatalogTabs picks the catalog the results come from: All, Assets, Games, as
+// underlined text.
+//
+// Only rendered when the index holds games. A pre-games index has none, and so
+// does one whose games phase collected nothing; a tab offering them would be a
+// link to an empty page - a claim about itch.io rather than about the index.
+templ CatalogTabs(f Filters, hasGames bool, counts *CatalogCounts) {
+	if hasGames {
+		<div class={ "catalog-tabs", templ.KV("has-counts", counts != nil) } role="group" aria-label="Catalog">
+			@catalogTab(f, "", "All", counts)
+			@catalogTab(f, models.KindAssets, "Assets", counts)
+			@catalogTab(f, models.KindGames, "Games", counts)
+		</div>
+	}
+}
+
+templ priceChoice(f Filters, price string) {
+	<option value={ price } selected?={ f.Price == price }>{ priceFilterLabel(price) }</option>
+}
+
+templ sortChoice(f Filters, sort string, label string) {
+	<option value={ sort } selected?={ f.ResolvedSort() == sort }>{ label }</option>
+}
+
+// rangeValue is the price-select value that means "a range of my own". It is
+// not a filter by itself: the range lives in min and max.
+const rangeValue = "range"
+
+// FilterSelects is the right half of the one filter row: the Price select with
+// its Custom range inputs, and the Sort select, each with its visible label.
+// With scripting on, app.js submits the form when a select changes; without it
+// the Apply button is the way to submit. Price and Sort are separate forms so
+// that choosing a preset price leaves no range behind, while choosing a sort
+// keeps whatever price is set.
+templ FilterSelects(f Filters, r Results) {
+	<form class="filter-form price-form" method="get" action="/" hx-get="/results" hx-target="#results-region" hx-swap="innerHTML">
+		@hiddenFields(f, fieldsForPrice)
+		<label class="select-field">
+			<span class="select-label">Price</span>
+			<select id="price-select" name="price" autocomplete="off" data-autosubmit data-range-toggle>
+				<option value="" selected?={ f.Price == "" && !f.HasRange() }>Any</option>
+				@priceChoice(f, models.PricingFree)
+				if r.HasPriceBands {
+					// Free and paid are read straight off the listing, so they
+					// work on any index. The bounded bands and a range need a
+					// converted dollar value, which only an index built by a
+					// dataservice that collects one carries.
+					@priceChoice(f, models.PricingUnder5)
+					@priceChoice(f, models.PricingUnder20)
+				}
+				@priceChoice(f, models.PricingPaid)
+				if r.HasPriceBands {
+					<option value={ rangeValue } selected?={ f.HasRange() }>Custom range</option>
+				}
+			</select>
+		</label>
+		<button type="submit" class="btn alt sm no-app">Apply</button>
+	</form>
+	if r.HasPriceBands {
+		@RangeForm(f)
+	}
+	@CurrencyControl(f, r.Rates)
+	<form class="filter-form sort-form" method="get" action="/" hx-get="/results" hx-target="#results-region" hx-swap="innerHTML">
+		@hiddenFields(f, fieldsForSort)
+		<label class="select-field">
+			<span class="select-label">Sort</span>
+			<select id="sort-select" name="sort" autocomplete="off" data-autosubmit>
+				if f.Like != "" {
+					@sortChoice(f, models.SortSimilar, "Most similar")
+				}
+				if f.Query != "" {
+					@sortChoice(f, models.SortRelevance, "Best match")
+				}
+				@sortChoice(f, models.SortPopular, "Popular")
+				if r.HasRecency && f.Kind != models.KindGames {
+					// Only when the dataset carries newest-view ranks, and not
+					// for games alone: games carry no recency rank, so over
+					// them it would order by nothing while claiming otherwise.
+					@sortChoice(f, models.SortRecent, "Recently added")
+				}
+				@sortChoice(f, models.SortPrice, "Cheapest")
+				@sortChoice(f, models.SortTitle, "A–Z")
+			</select>
+		</label>
+		<button type="submit" class="btn alt sm no-app">Apply</button>
+	</form>
+}
+
+// rangeCurrency is the currency the Min and Max amounts are in: the one prices
+// are shown in, or US dollars when none is chosen.
+func rangeCurrency(f Filters) string {
+	if f.Currency != "" {
+		return f.Currency
+	}
+	return "USD"
+}
+
+// RangeForm is the Custom range: Min and Max, in the selected currency, and an
+// Apply button. It is its own form so it works with scripting off; with it,
+// the price select reveals it (is-open) and the form is otherwise out of the
+// way. An empty end is open-ended.
+templ RangeForm(f Filters) {
+	<form class={ "filter-form range-form", templ.KV("is-open", f.HasRange()) } method="get" action="/" hx-get="/results" hx-target="#results-region" hx-swap="innerHTML" data-range-form>
+		@hiddenFields(f, fieldsForRange)
+		<p id="range-unit" class="range-unit">Price range in { rangeCurrency(f) }</p>
+		<label class="select-field">
+			<span class="select-label">Min</span>
+			<input class="range-input" type="number" name="min" aria-describedby="range-unit" value={ f.Min } min="0" step="any" inputmode="decimal" placeholder="0" autocomplete="off"/>
+		</label>
+		<label class="select-field">
+			<span class="select-label">Max</span>
+			<input class="range-input" type="number" name="max" aria-describedby="range-unit" value={ f.Max } min="0" step="any" inputmode="decimal" placeholder="Any" autocomplete="off"/>
+		</label>
+		<button type="submit" class="btn alt sm">Apply</button>
+	</form>
+}
+
+// FilterRow is the one row of filters above the cards: the catalog on the left,
+// the selects and the infinite scroll toggle on the right. The toggle is an
+// icon, so its name is the aria-label and the tip shows the same words on hover
+// and keyboard focus. The icon is "infinity" from Material Design Icons
+// (pictogrammers.com, Apache License 2.0).
+templ FilterRow(f Filters, r Results) {
+	<div class="filter-wrap"><div class="filter-row">
+		@CatalogTabs(f, r.HasGames, r.Catalogs)
+		@FilterSelects(f, r)
+		<button type="button" class="autoload js-only" data-autoload aria-pressed="false" aria-label="Infinite scroll">
+			<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M18.6,6.62C21.58,6.62 24,9 24,12C24,14.96 21.58,17.37 18.6,17.37C17.15,17.37 15.8,16.81 14.78,15.8L12,13.34L9.17,15.85C8.2,16.82 6.84,17.38 5.4,17.38C2.42,17.38 0,14.96 0,12C0,9.04 2.42,6.62 5.4,6.62C6.84,6.62 8.2,7.18 9.22,8.2L12,10.66L14.83,8.15C15.8,7.18 17.16,6.62 18.6,6.62M7.8,14.39L10.5,12L7.84,9.65C7.16,8.97 6.31,8.62 5.4,8.62C3.53,8.62 2,10.13 2,12C2,13.87 3.53,15.38 5.4,15.38C6.31,15.38 7.16,15.03 7.8,14.39M16.2,9.61L13.5,12L16.16,14.35C16.84,15.03 17.7,15.38 18.6,15.38C20.47,15.38 22,13.87 22,12C22,10.13 20.47,8.62 18.6,8.62C17.69,8.62 16.84,8.97 16.2,9.61Z"></path></svg>
+			<span class="autoload-tip" aria-hidden="true">Infinite scroll</span>
+		</button>
+		if f.Currency != "" {
+			<p class="currency-note">
+				≈ converted at
+				<a href={ templ.SafeURL(r.Rates.Source) } target="_blank" rel="noopener">ECB rates
+					@NewTabHint()
+				</a>
+				if date := RatesDate(r.Rates.Date); date != "" {
+					of { date }
+				}
+			</p>
 		}
-		@priceOption(f, models.PricingPaid)
-	</div>
+	</div></div>
 }
 
 // CurrencyControl converts displayed prices into one currency.
@@ -300,25 +513,18 @@ templ PriceControl(f Filters, hasPriceBands bool) {
 // does. It changes nothing about which assets match: this is a reading aid, and
 // the conversions are approximate by construction.
 templ CurrencyControl(f Filters, rates money.Rates) {
-	<form class="currency" method="get" action="/" hx-get="/results" hx-target="#results-region" hx-swap="innerHTML">
-		@hiddenFilters(f, false)
-		<label class="currency-label" for="currency-select">Show prices in</label>
-		<select id="currency-select" name="cur" class="currency-select">
-			<option value="" selected?={ f.Currency == "" }>as listed</option>
-			for _, code := range rates.Currencies() {
-				<option value={ code } selected?={ f.Currency == code }>{ code }</option>
-			}
-		</select>
-		<button type="submit" class="currency-go">Set</button>
-		if f.Currency != "" {
-			<span class="currency-note">
-				≈ converted at
-				<a href={ templ.SafeURL(rates.Source) } target="_blank" rel="noopener">ECB rates
-					@NewTabHint()
-				</a>
-				of { rates.Date }
-			</span>
-		}
+	<form class="filter-form currency-form" method="get" action="/" hx-get="/results" hx-target="#results-region" hx-swap="innerHTML">
+		@hiddenFields(f, fieldsForCurrency)
+		<label class="select-field">
+			<span class="select-label">Currency</span>
+			<select id="currency-select" name="cur" autocomplete="off" data-autosubmit>
+				<option value="" selected?={ f.Currency == "" }>As listed</option>
+				for _, code := range rates.Currencies() {
+					<option value={ code } selected?={ f.Currency == code }>{ money.Label(code) }</option>
+				}
+			</select>
+		</label>
+		<button type="submit" class="btn alt sm no-app">Apply</button>
 	</form>
 }
 
@@ -330,24 +536,43 @@ func oobAttrs(oob bool) templ.Attributes {
 }
 
 // SearchFilters is the search box's hidden fields in their wrapper. oob adds
-// the attribute that makes htmx swap it in from a fragment.
+// the attribute that makes htmx swap it in from a fragment. data-query is the
+// text the box should hold once a search has run: the text with its "#" words
+// taken out, which is not always what was typed.
 templ SearchFilters(f Filters, oob bool) {
-	<div id="search-filters" class="search-filters" data-query={ f.Query } { oobAttrs(oob)... }>
-		@hiddenFilters(f, true)
+	<div id="search-filters" class="search-filters" data-query={ f.BoxText() } { oobAttrs(oob)... }>
+		@hiddenFields(f, fieldsForSearch)
 	</div>
 }
 
-// hiddenFilters carries the current filter state through a form submission, so
-// that changing the currency or running a new search does not silently discard
-// the tags and the query the visitor already chose.
-//
-// The two forms own different fields. The search box supplies q itself and
-// deliberately drops like, since a typed search is a new intent rather than a
-// refinement of "similar to X". It keeps sort: a visitor who chose an ordering
-// still wants it for the next search. The currency form supplies cur itself and
-// keeps everything else.
-templ hiddenFilters(f Filters, forSearchBox bool) {
-	if !forSearchBox && f.Query != "" {
+// fieldSet says which form a block of hidden fields belongs to, because each
+// form supplies some fields itself and must not also carry them as hidden
+// ones.
+type fieldSet int
+
+const (
+	// fieldsForSearch is the search box. It supplies q itself and deliberately
+	// drops like, since a typed search is a new intent rather than a
+	// refinement of "similar to X". It keeps sort and price: a visitor who
+	// chose them still wants them for the next search.
+	fieldsForSearch fieldSet = iota
+	// fieldsForCurrency is the Currency form, which supplies cur itself.
+	fieldsForCurrency
+	// fieldsForPrice is the Price select, which supplies price itself and
+	// leaves out any range: choosing a preset replaces it.
+	fieldsForPrice
+	// fieldsForRange is the Custom range form, which supplies min and max and
+	// leaves out the preset for the same reason.
+	fieldsForRange
+	// fieldsForSort is the Sort select, which supplies sort itself.
+	fieldsForSort
+)
+
+// hiddenFields carries the current filter state through a form submission, so
+// that changing a select or running a new search does not silently discard the
+// tags and the query the visitor already chose.
+templ hiddenFields(f Filters, set fieldSet) {
+	if set != fieldsForSearch && f.Query != "" {
 		<input type="hidden" name="q" value={ f.Query }/>
 	}
 	for _, tag := range f.Tags {
@@ -356,160 +581,301 @@ templ hiddenFilters(f Filters, forSearchBox bool) {
 	for _, tag := range f.NotTags {
 		<input type="hidden" name="not" value={ tag }/>
 	}
-	if !forSearchBox && f.Like != "" {
+	if set != fieldsForSearch && f.Like != "" {
 		<input type="hidden" name="like" value={ f.Like }/>
 	}
 	if f.Author != "" {
 		<input type="hidden" name="author" value={ f.Author }/>
 	}
-	if f.Price != "" {
+	if set != fieldsForPrice && set != fieldsForRange && f.Price != "" {
 		<input type="hidden" name="price" value={ f.Price }/>
 	}
-	if f.Sort != "" {
+	if set != fieldsForPrice && set != fieldsForRange && f.Min != "" {
+		<input type="hidden" name="min" value={ f.Min }/>
+	}
+	if set != fieldsForPrice && set != fieldsForRange && f.Max != "" {
+		<input type="hidden" name="max" value={ f.Max }/>
+	}
+	if f.Kind != "" {
+		<input type="hidden" name="kind" value={ f.Kind }/>
+	}
+	if set != fieldsForSort && f.Sort != "" {
 		<input type="hidden" name="sort" value={ f.Sort }/>
 	}
-	if forSearchBox && f.Currency != "" {
+	if set != fieldsForCurrency && f.Currency != "" {
 		<input type="hidden" name="cur" value={ f.Currency }/>
 	}
 }
 
-// ActiveFilters shows what is currently narrowing the results, each removable.
-// Without it a tag applied from the sidebar, then scrolled past, is invisible -
-// and an empty result set looks like a broken search rather than an
-// over-constrained one.
-templ ActiveFilters(f Filters, likeTitle string) {
-	if f.Any() {
-		<div class="active-filters">
-			<span class="active-label">Filtering by</span>
-			if f.Query != "" {
-				<span class="chip is-query">“{ f.Query }”</span>
+// activeItem is one removable entry of the "Showing" line. It is text, not a
+// chip: the name, then a × that says what it does. The × is decoration, so it
+// is hidden from assistive technology and the action is spelled out instead:
+// screen readers announce the glyph as "multiplication x". The name sits in its
+// own span so a long value truncates with an ellipsis instead of widening the
+// page (WCAG 1.4.10); the hidden text is a string expression because templ
+// trims literal whitespace at the edge of an element.
+templ activeItem(next Filters, slug string, name string) {
+	@activeEntry(next, slug, name, false)
+}
+
+// activeTag is activeItem for a tag, with the same colored "#" before the name
+// that the tag list shows.
+templ activeTag(next Filters, slug string, name string) {
+	@activeEntry(next, slug, name, true)
+}
+
+templ activeEntry(next Filters, slug string, name string, hash bool) {
+	@filterLink("active-item", next.ShareURL(), next, templ.Attributes{"title": "Remove " + name, "data-active": slug}) {
+		<span class="active-name">
+			if hash {
+				<span class="tag-hash" aria-hidden="true">#</span>{ name }
+			} else {
+				{ name }
 			}
-			for _, tag := range f.Tags {
-				@removable("chip is-removable", f.WithoutTag(tag), tag)
-			}
-			for _, tag := range f.NotTags {
-				@removable("chip is-removable is-excluded", f.WithoutNotTag(tag), "not "+tag)
-			}
-			if f.Like != "" && likeTitle != "" {
-				// Guarded on likeTitle rather than just f.Like: an id that
-				// matched nothing has no title to name, and a chip reading
-				// "similar to  ✕" would be worse than no chip at all - the
-				// empty-result page below already explains the miss.
-				@removable("chip is-removable", f.WithoutLike(), "similar to "+likeTitle)
-			}
-			if f.Author != "" {
-				@removable("chip is-removable is-author", f.WithAuthor(f.Author), "by "+f.Author)
-			}
-			if f.Price != "" {
-				@removable("chip is-removable", f.WithPrice(f.Price), priceFilterLabel(f.Price))
-			}
-			if f.Narrowed() {
-				@control("clear-filters", f.Cleared(), "Clear filters")
-			}
-		</div>
+		</span><span class="visually-hidden">{ " (remove filter)" }</span><span class="active-x" aria-hidden="true">×</span>
 	}
 }
 
-// TagSidebar lists the tags carried by the current results, with counts. The
-// counts are over the whole match set rather than the visible page, which is
-// what makes it a map of the results rather than a description of them: at a
-// glance it says how much of a search is pixel art and how much is 3D.
-//
-// Only the head is rendered here. The rest is one request away: app.js fetches
-// it from data-tail-url when the visitor focuses "Find a tag" or follows "More
-// tags". Without scripting "More tags" is an ordinary link to this page with
-// every tag listed.
-templ TagSidebar(f Filters, r Results) {
-	<aside class="facets" aria-label="Filter by tag">
-		<h2 class="facets-heading">Tags</h2>
-		if len(r.Tags) == 0 {
-			<p class="facets-empty">No tags to narrow by.</p>
-		} else {
-			// A disclosure so a phone does not open on a screenful of tags with
-			// the first result below the fold. Rendered open: with scripting off
-			// the list is simply there, as it always was, and the summary can
-			// still fold it. app.js folds it on a narrow viewport and keeps it
-			// open on a wide one, where CSS hides the summary.
-			<details class="facets-details" open>
-				<summary class="facets-toggle">Filter by tag</summary>
-				<label class="facet-search-label" for="facet-search">Find a tag</label>
-				<input
-					type="text"
-					id="facet-search"
-					class="facet-search"
-					placeholder="find a tag..."
-					autocomplete="off"
-					data-facet-search
-				/>
-				<ul
-					class="facet-list"
-					id="facet-list"
-					if sidebarRest(f, r.Tags) > 0 {
-						data-tail-url={ tagTailURL(f, r.Generation) }
-						hx-sync="this:replace"
+// ActiveFilters is the line above the tag list that says what is narrowing the
+// results beyond what the controls already say: the tags shown and hidden, a
+// similarity source, an author, each removable, and "Clear all" when there is
+// more than one. The query, price, sort, and catalog never repeat here; the
+// box, the selects, and the tabs show those. A tag applied from the list, then
+// scrolled past, would be invisible without it - and an empty result set looks
+// like a broken search rather than an over-constrained one.
+templ ActiveFilters(f Filters, likeTitle string) {
+	if f.HasChips(likeTitle) {
+		<p class="tags-active" data-tags-active>
+			if len(f.Tags) > 0 {
+				<span class="active-group">
+					<span class="active-label">Showing:</span>
+					for _, tag := range f.Tags {
+						@activeTag(f.WithoutTag(tag), tag, TagName(tag))
 					}
-				>
-					for _, tag := range sidebarHead(f, r.Tags) {
-						@facetItem(f, tag, false)
+				</span>
+			}
+			if len(f.NotTags) > 0 {
+				<span class="active-group">
+					<span class="active-label">Hiding:</span>
+					for _, tag := range f.NotTags {
+						@activeTag(f.WithoutNotTag(tag), tag, TagName(tag))
 					}
-				</ul>
-				if n := sidebarRest(f, r.Tags); n > 0 {
-					<p class="facets-more-wrap">
-						<a class="facets-more" href={ templ.SafeURL(moreTagsHref(f, r)) } rel="nofollow" data-facets-more>
-							More tags<span class="visually-hidden">{ " (" + humanizeCount(int64(n)) + " more)" }</span>
-						</a>
-					</p>
-				}
-				if f.AtTagLimit() {
-					<p class="facets-empty">Tag limit reached.</p>
-				}
-				if f.AtNotTagLimit() {
-					<p class="facets-empty">Exclusion limit reached.</p>
-				}
-			</details>
-		}
-	</aside>
+				</span>
+			}
+			if f.HasRange() {
+				<span class="active-group">
+					<span class="active-label">Price:</span>
+					@activeItem(f.WithoutRange(), "range", f.RangeLabel())
+				</span>
+			}
+			if f.Like != "" && likeTitle != "" {
+				// Guarded on likeTitle rather than just f.Like: an id that
+				// matched nothing has no title to name, and an entry reading
+				// "Similar to  ×" would be worse than none - the empty-result
+				// page already explains the miss.
+				<span class="active-group">
+					<span class="active-label">Similar to:</span>
+					@activeItem(f.WithoutLike(), "like", displayTitle(likeTitle))
+				</span>
+			}
+			if f.Author != "" {
+				<span class="active-group">
+					<span class="active-label">By:</span>
+					@activeItem(f.WithAuthor(f.Author), "author", f.Author)
+				</span>
+			}
+			if f.ChipCount() > 1 {
+				@control("clear-filters", f.ChipsCleared(), "Clear all")
+			}
+		</p>
+	}
 }
 
-// facetItem is one row of the sidebar: the tag link and its exclude control.
-// tail marks a row that belongs to the on-demand part of the list; those start
-// hidden and app.js reveals them when the visitor searches or asks for more.
-templ facetItem(f Filters, tag models.Tag, tail bool) {
-	<li data-facet={ tag.Slug } data-facet-tail?={ tail } hidden?={ tail }>
-		if f.AtTagLimit() {
-			// Plain text, not a link: WithTag refuses at the
-			// cap, so the link would lead to the page it is on.
-			<span class="facet is-capped">
-				<span class="facet-name">{ tag.Slug }</span>
-				<span class="facet-count">{ humanizeCount(tag.Count) }</span>
-			</span>
-		} else {
-			@filterLink("facet", facetHref(f, tag.Slug), f.WithTag(tag.Slug), nil) {
-				<span class="facet-name">{ tag.Slug }</span>
-				<span class="facet-count">{ humanizeCount(tag.Count) }</span>
-			}
+func tagsHeading(r Results) string {
+	if r.TagPage != "" {
+		return "Related Tags"
+	}
+	return "Tags"
+}
+
+func tagCountTitle(n int64) string {
+	if n == 1 {
+		return "1 listing"
+	}
+	return humanizeCount(n) + " listings"
+}
+
+func rowClass(f Filters, slug string) string {
+	switch {
+	case f.HasTag(slug):
+		return "tag-row is-shown"
+	case f.HasNotTag(slug):
+		return "tag-row is-hidden"
+	}
+	return "tag-row"
+}
+
+// tagPick is the main control of a row: it shows the tag, or stops showing or
+// hiding it when it already does. At the cap it is a button that says why
+// nothing happens, because a link would lead to the page it is on.
+templ tagPick(f Filters, tag models.Tag, head bool) {
+	{{ name := TagName(tag.Slug) }}
+	if f.HasTag(tag.Slug) {
+		@filterLink("tag-pick", f.WithoutTag(tag.Slug).ShareURL(), f.WithoutTag(tag.Slug), activeAttrs) {
+			@tagLabel(name, tag.Count)
+			<span class="visually-hidden">{ " (showing, select to stop)" }</span>
 		}
-		// A sibling of the facet link rather than a child of it:
-		// nesting one anchor inside another is invalid, and
-		// browsers resolve it by silently dropping the inner one.
-		// Omitted at the exclusion cap for the reason above.
-		if !f.AtNotTagLimit() {
-			@filterLink("facet-exclude", f.WithNotTag(tag.Slug).ShareURL(), f.WithNotTag(tag.Slug), excludeAttrs(tag.Slug)) {
-				−
-			}
+	} else if f.AtTagLimit() {
+		<button type="button" class="tag-pick is-capped" data-limit-text={ ShowLimitNote() } aria-disabled="true">
+			@tagLabel(name, tag.Count)
+		</button>
+	} else if f.HasNotTag(tag.Slug) {
+		@filterLink("tag-pick", f.WithTag(tag.Slug).ShareURL(), f.WithTag(tag.Slug), nil) {
+			@tagLabel(name, tag.Count)
+			<span class="visually-hidden">{ " (hidden, select to show instead)" }</span>
+		}
+	} else if head {
+		@filterLink("tag-pick", facetHref(f, tag.Slug), f.WithTag(tag.Slug), nil) {
+			@tagLabel(name, tag.Count)
+		}
+	} else {
+		@filterLink("tag-pick", f.WithTag(tag.Slug).ShareURL(), f.WithTag(tag.Slug), nil) {
+			@tagLabel(name, tag.Count)
+		}
+	}
+}
+
+// tagLabel is "# Name 32K": an accent #, the readable name, and the rounded
+// count with the exact one in its title. The # is decoration; the screen-reader
+// text is the name and "32K listings".
+templ tagLabel(name string, count int64) {
+	<span class="tag-name"><span class="tag-hash" aria-hidden="true">#</span><span class="tag-text">{ name }</span></span>
+	<span class="tag-count" title={ tagCountTitle(count) }>{ shortCount(count) }<span class="visually-hidden">{ " listings" }</span></span>
+}
+
+// tagHide is the row's second control: hide the tag, or stop hiding it. At the
+// exclusion cap it is a button that says why nothing happens, as tagPick is at
+// the other.
+templ tagHide(f Filters, tag models.Tag) {
+	{{ name := TagName(tag.Slug) }}
+	if f.HasNotTag(tag.Slug) {
+		@filterLink("tag-hide", f.WithoutNotTag(tag.Slug).ShareURL(), f.WithoutNotTag(tag.Slug), templ.Attributes{"aria-label": "Stop hiding " + name}) {
+			Undo
+		}
+	} else if f.AtNotTagLimit() {
+		<button type="button" class="tag-hide is-capped" data-limit-text={ HideLimitNote() } aria-disabled="true" aria-label={ "Hide " + name }>
+			Hide
+		</button>
+	} else {
+		@filterLink("tag-hide", f.WithNotTag(tag.Slug).ShareURL(), f.WithNotTag(tag.Slug), templ.Attributes{"aria-label": "Hide " + name}) {
+			Hide
+		}
+	}
+}
+
+// tagRow is one row of a tag list. The head rows carry no Hide control: the
+// block shows it only when opened, and then its rows come from TagRows.
+templ tagRow(f Filters, tag models.Tag, head bool) {
+	<li class={ rowClass(f, tag.Slug) } data-slug={ tag.Slug } data-n={ strconv.FormatInt(tag.Count, 10) }>
+		@tagPick(f, tag, head)
+		if !head {
+			@tagHide(f, tag)
 		}
 	</li>
 }
 
-// TagList is the whole ranked sidebar list as rows: the fragment app.js swaps
-// into the list. The head rows are shown, the rest start hidden for the same
-// reason the page's tail does: the visitor chooses when they appear. Sending the
-// head again, not just the tail, is what lets the swap replace the list instead
-// of appending to a head that may come from another data generation.
-templ TagList(f Filters, tags []models.Tag) {
-	for i, tag := range tags {
-		@facetItem(f, tag, i >= sidebarTags)
+// TagRows is the whole tag list as rows: what /results/tags returns, what the
+// no-script "Show all tags" page renders in place, and what app.js searches and
+// sorts.
+templ TagRows(f Filters, tags []models.Tag) {
+	for _, tag := range tags {
+		@tagRow(f, tag, false)
 	}
+}
+
+// TagBlock is the tags under the search box: a heading, the ten most used tags
+// as "# Name 32K" in columns, and "Show all tags", which opens the same block in
+// place - most used or A to Z, every row with a Hide control. A line above the list says what is already showing or hidden.
+//
+// The counts are over the whole match set rather than the visible page, which
+// is what makes the list a map of the results rather than a description of
+// them: at a glance it says how much of a search is pixel art and how much is
+// 3D. A narrowed search ranks its tags by how over-represented they are, so the
+// ten are the useful ones for this search; an unfiltered one shows the most
+// used.
+//
+// Only ten are in the page. The rest is one request away: app.js fetches it
+// from data-tags-url when the visitor opens the block or starts typing "#" in
+// the search box, and searches it as they type. Without scripting "Show all
+// tags" is an ordinary link to this page with every tag listed.
+templ TagBlock(f Filters, r Results) {
+	<section
+		id="tags"
+		class={ "tags", templ.KV("is-open", f.AllTags && len(r.AllTags) > 0) }
+		aria-label={ tagsHeading(r) }
+		data-tags
+		data-tags-url={ tagListURL(f, r.Generation) }
+	>
+		if r.Total > 0 && len(r.Tags) > 0 {
+			<div class="tags-head">
+				<h2 id="tags-heading" class="tags-title">{ tagsHeading(r) }</h2>
+				<div class="tags-order" role="group" aria-label="Order of the tag list" data-tags-order hidden>
+					<button type="button" data-order="count" aria-pressed="true">Most used</button>
+					<button type="button" data-order="az" aria-pressed="false">A to Z</button>
+				</div>
+				<a class="tags-more no-app" href={ templ.SafeURL(allTagsHref(f, r)) } rel="nofollow">
+					if f.AllTags {
+						Show fewer tags
+					} else {
+						Show all tags
+					}
+				</a>
+				<button type="button" class="tags-toggle js-only" aria-expanded={ strconv.FormatBool(f.AllTags && len(r.AllTags) > 0) } aria-controls="tag-lists" data-tags-toggle>
+					if f.AllTags {
+						Show fewer tags
+					} else {
+						Show all tags
+					}
+				</button>
+			</div>
+		}
+		@ActiveFilters(f, r.LikeTitle)
+		if len(r.Notes) > 0 {
+			<p class="tags-notes">
+				for _, note := range r.Notes {
+					<span class="tags-note">{ note }</span>
+				}
+			</p>
+		}
+		if f.AtTagLimit() || f.AtNotTagLimit() {
+			<p class="tags-limit">
+				if f.AtTagLimit() {
+					<span>Tag limit reached: remove a tag to show another.</span>
+				}
+				if f.AtNotTagLimit() {
+					<span>Hide limit reached: stop hiding a tag to hide another.</span>
+				}
+			</p>
+		}
+		if r.Total > 0 && len(r.Tags) > 0 {
+			<div id="tag-lists" class="tags-body">
+				<p class="tags-help">Choose a tag to see only listings that have it. Choose Hide to leave them out.</p>
+				<div class="tags-scroll" data-tags-scroll>
+					<ul class="tag-grid" data-list="popular" aria-labelledby="tags-heading" hidden?={ f.AllTags && len(r.AllTags) > 0 } { poolAttrs(f, r)... }>
+						for _, tag := range popularHead(r.Tags) {
+							@tagRow(f, tag, true)
+						}
+					</ul>
+					if f.AllTags && len(r.AllTags) > 0 {
+						<ul class="tag-grid" data-list="all" aria-labelledby="tags-heading">
+							@TagRows(f, r.AllTags)
+						</ul>
+					}
+					<p class="tags-none" data-tags-none hidden></p>
+				</div>
+			</div>
+		}
+	</section>
 }
 
 // ResultsFragment is the response to a first-page /results request: the region
@@ -536,44 +902,59 @@ templ TagList(f Filters, tags []models.Tag) {
 templ ResultsFragment(f Filters, r Results) {
 	<title>{ PageTitle(f, r.LikeTitle) }</title>
 	<p id="result-status" hx-swap-oob="innerHTML">{ resultStatus(f, r) }</p>
+	// Empties the tag page's heading: the first filter change leaves it.
+	<div id="tag-head" class="tag-head" hx-swap-oob="true"></div>
 	@SearchFilters(f, true)
 	@ResultsRegion(f, r)
 }
 
-// ResultsRegion is everything below the search box: the sidebar, the controls
-// and the first page of results. It is what every filter link swaps, because
-// changing a filter changes all three - the tag counts in the sidebar are
+// ResultsHeading is the results header and the focus target after every swap.
+// It names the count and, when there is one, the query; on the front page it
+// is simply "Popular", which is what the unsearched list is.
+templ ResultsHeading(f Filters, r Results) {
+	// The skip link's target and, after a filter swap, where focus lands (see
+	// app.js). Visible rather than visually hidden: a focus ring on an element
+	// nobody can see tells a sighted keyboard user nothing. tabindex -1 so it
+	// is a script and fragment target without becoming a tab stop.
+	<h2 id="results" class={ "results-heading", templ.KV("visually-hidden", f.TabOnly() && r.TagPage == "") } tabindex="-1">
+		if f.TabOnly() && r.TagPage == "" {
+			Popular
+		} else {
+			<span class="results-count">{ resultSummary(f, r) }</span>
+			if f.Like != "" && r.LikeTitle != "" {
+				<span class="results-for">similar to</span> <span class="results-query">{ likeName(f, r.LikeTitle) }</span>
+			}
+			if f.Query != "" {
+				<span class="results-for">for</span> <span class="results-query">“{ queryExcerpt(f.Query) }”</span>
+			}
+		}
+	</h2>
+	if r.AnyWordFallback {
+		// Visible, unlike the sentence in #result-status, so sighted visitors
+		// and full page loads see it too. Not a live region: the status line
+		// already announces it.
+		<p class="result-note">{ anyWordNote }</p>
+	}
+}
+
+// ResultsRegion is everything below the search box: the tags, the one row of
+// filters, the heading, and the first page of results. It is what every filter
+// link swaps, because changing a filter changes all of it - the tag counts are
 // counts within the new result set, not the old one.
+//
+// With nothing to show it keeps only what is narrowing the search and the empty
+// state, which carries its own heading: no controls offered over no results.
 templ ResultsRegion(f Filters, r Results) {
-	@TagSidebar(f, r)
-	<div class="results-main">
-		<div class="toolbar">
-			<div class="toolbar-lead">
-				// The skip link's target and, after a filter swap, where focus
-				// lands (see app.js). Visible rather than visually hidden: a
-				// focus ring on an element nobody can see tells a sighted
-				// keyboard user nothing. tabindex -1 so it is a script and
-				// fragment target without becoming a tab stop.
-				<h2 id="results" class="results-heading" tabindex="-1">Results</h2>
-				// The count is the visible half. Announcing it is the job of
-				// #result-status, which lives outside this region.
-				<span class="result-count">{ resultSummary(r) }</span>
-				if r.AnyWordFallback {
-					// Visible, unlike the sentence in #result-status, so sighted
-					// visitors and full page loads see it too. Not a live region:
-					// the status line already announces it.
-					<span class="result-note">{ anyWordNote }</span>
-				}
+	<div class={ "results-layout", templ.KV("is-empty", r.Total == 0) }>
+		@TagBlock(f, r)
+		if r.Total > 0 {
+			@FilterRow(f, r)
+			@ResultsHeading(f, r)
+		}
+		<div class="asset-list-wrap">
+			<div id="asset-list" class="asset-grid">
+				@AssetPage(f, r)
 			</div>
-			<div class="toolbar-controls">
-				@PriceControl(f, r.HasPriceBands)
-				@SortControl(f, r.HasRecency)
-			</div>
-		</div>
-		@CurrencyControl(f, r.Rates)
-		@ActiveFilters(f, r.LikeTitle)
-		<div id="asset-list" class="asset-grid">
-			@AssetPage(f, r)
 		</div>
 	</div>
 }

@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -37,8 +39,8 @@ func TestRecordRequestUnderRace(t *testing.T) {
 func TestRingZeroesAStaleBucketOnDayRollover(t *testing.T) {
 	c := New()
 	dayOne := time.Date(2026, 1, 1, 3, 30, 0, 0, time.UTC)
-	c.bumpDay(dayOne)
-	c.bumpDay(dayOne.Add(10 * time.Hour)) // same UTC day
+	c.bumpDay(dayOne, "")
+	c.bumpDay(dayOne.Add(10*time.Hour), "") // same UTC day
 
 	idx := dayOne.Unix() / secondsPerDay % daysKept
 	assert.EqualValues(t, 2, c.days[idx].Searches)
@@ -46,7 +48,7 @@ func TestRingZeroesAStaleBucketOnDayRollover(t *testing.T) {
 	// daysKept days later lands on the same ring slot but a different epoch
 	// day; the stale count must not bleed into the new one.
 	later := dayOne.AddDate(0, 0, daysKept)
-	c.bumpDay(later)
+	c.bumpDay(later, "")
 
 	assert.EqualValues(t, 1, c.days[idx].Searches)
 	assert.Equal(t, later.Unix()/secondsPerDay, c.days[idx].EpochDay)
@@ -54,8 +56,8 @@ func TestRingZeroesAStaleBucketOnDayRollover(t *testing.T) {
 
 func TestDaysSplitAtUTCMidnight(t *testing.T) {
 	c := New()
-	c.bumpDay(time.Date(2026, 3, 1, 23, 59, 59, 0, time.UTC))
-	c.bumpDay(time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC))
+	c.bumpDay(time.Date(2026, 3, 1, 23, 59, 59, 0, time.UTC), "")
+	c.bumpDay(time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC), "")
 
 	var days int
 	for _, d := range c.Snapshot().Days {
@@ -85,7 +87,7 @@ func TestRestoreDaysDropsBucketsOlderThanTheWindow(t *testing.T) {
 	assert.EqualValues(t, 8, total, "the out-of-window bucket must be dropped")
 
 	// A restored day keeps counting where it left off rather than resetting.
-	c.bumpDay(now)
+	c.bumpDay(now, "")
 	assert.EqualValues(t, 6, c.days[today%daysKept].Searches)
 }
 
@@ -93,8 +95,8 @@ func TestDaysSurviveASnapshotRoundTrip(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 
 	c := New()
-	c.bumpDay(time.Now())
-	c.bumpDay(time.Now())
+	c.bumpDay(time.Now(), "")
+	c.bumpDay(time.Now(), "")
 	require.NoError(t, c.PersistNow())
 
 	restored := Restore().Snapshot()
@@ -183,7 +185,7 @@ func TestBreakdownIsExhaustive(t *testing.T) {
 	c := New()
 	for _, route := range []string{
 		routeIndex, routeResults, routeAbout, routeStats, routeStatic,
-		routeNew, routeFeed, routeTag, routeSaved,
+		routeNew, routeFeed, routeTag, routeSaved, routePrivacy,
 		"/robots.txt", "/sitemap.xml", "/opensearch.xml", "/.well-known/security.txt", "",
 	} {
 		c.RecordRequest(route, false, 200)
@@ -191,7 +193,7 @@ func TestBreakdownIsExhaustive(t *testing.T) {
 
 	snap := c.Snapshot()
 	sum := snap.Index + snap.Results + snap.About + snap.Stats + snap.Static +
-		snap.New + snap.Feed + snap.Tag + snap.Saved + snap.Other
+		snap.New + snap.Feed + snap.Tag + snap.Saved + snap.Privacy + snap.Other
 	assert.Equal(t, snap.Total, sum, "the named buckets plus Other must account for every request")
 	assert.EqualValues(t, 5, snap.Other, "the five routes with no dedicated bucket")
 }
@@ -259,4 +261,102 @@ func TestTagTailIsOtherAndNeverASearch(t *testing.T) {
 	assert.EqualValues(t, 0, snap.Results)
 	assert.EqualValues(t, 1, snap.Other)
 	assert.EqualValues(t, 0, snap.Searches)
+}
+
+func TestSearchesAreCountedByTab(t *testing.T) {
+	c := New()
+	for i := 0; i < 3; i++ {
+		c.RecordRequestTab(routeIndex, true, 200, models.KindGames)
+	}
+	c.RecordRequestTab(routeResults, true, 200, models.KindAssets)
+	c.RecordRequestTab(routeResults, true, 200, "")
+	c.RecordRequestTab(routeResults, true, 200, "something else")
+	c.RecordRequestTab(routeResults, false, 200, models.KindGames)
+	c.RecordRequestTab(routeResults, true, 503, models.KindGames)
+
+	snap := c.Snapshot()
+	assert.EqualValues(t, 6, snap.Searches)
+	var assets, games, total uint64
+	for _, d := range snap.Days {
+		assets, games, total = assets+d.AssetSearches, games+d.GameSearches, total+d.Searches
+	}
+	assert.EqualValues(t, 1, assets)
+	assert.EqualValues(t, 3, games)
+	assert.EqualValues(t, 6, total, "a tab's searches are part of the total, not extra to it")
+	assert.EqualValues(t, time.Now().UTC().Unix()/secondsPerDay, snap.TabsSince)
+}
+
+func TestTabCountsSurviveARestart(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	c := New()
+	c.tabsSince -= 3
+	c.RecordRequestTab(routeIndex, true, 200, models.KindGames)
+	require.NoError(t, c.PersistNow())
+
+	snap := Restore().Snapshot()
+	assert.EqualValues(t, c.tabsSince, snap.TabsSince, "the day counting began is kept, not reset by the restart")
+	var games uint64
+	for _, d := range snap.Days {
+		games += d.GameSearches
+	}
+	assert.EqualValues(t, 1, games)
+}
+
+func TestAnOldTrafficFileLoadsAndStartsCountingByTabToday(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+	today := time.Now().UTC().Unix() / secondsPerDay
+	old := fmt.Sprintf(`{"FirstSeen":"2026-01-01T00:00:00Z","Total":7,"Searches":4,"Days":[{"EpochDay":%d,"Searches":4}]}`, today)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "traffic.json"), []byte(old), 0o644))
+
+	snap := Restore().Snapshot()
+	assert.EqualValues(t, 4, snap.Searches)
+	assert.EqualValues(t, today, snap.TabsSince)
+	for _, d := range snap.Days {
+		assert.Zero(t, d.AssetSearches+d.GameSearches)
+	}
+}
+
+func TestANewTrafficFileStillReadsInTheOldShape(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	c := New()
+	c.RecordRequestTab(routeIndex, true, 200, models.KindGames)
+	require.NoError(t, c.PersistNow())
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("DATA_DIR"), "traffic.json"))
+	require.NoError(t, err)
+
+	// What a version from before counting by tab declared, decoded strictly:
+	// every key in the new file must be one it knows or be skippable, and the
+	// keys it does know must keep their meaning.
+	type oldBucket struct {
+		EpochDay int64
+		Searches uint64
+	}
+	var old struct {
+		FirstSeen time.Time
+		Total     uint64
+		Searches  uint64
+		Days      [daysKept]oldBucket
+	}
+	require.NoError(t, json.Unmarshal(raw, &old))
+	assert.EqualValues(t, 1, old.Searches)
+	var n uint64
+	for _, d := range old.Days {
+		n += d.Searches
+	}
+	assert.EqualValues(t, 1, n)
+}
+
+func TestTrafficFileHoldsOnlyCounts(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	c := New()
+	c.RecordRequestTab(routeIndex, true, 200, models.KindAssets)
+	require.NoError(t, c.PersistNow())
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("DATA_DIR"), "traffic.json"))
+	require.NoError(t, err)
+	var generic map[string]any
+	require.NoError(t, json.Unmarshal(raw, &generic))
+	for k := range generic {
+		assert.Contains(t, []string{"FirstSeen", "Total", "Index", "Results", "About", "Stats", "Static", "New", "Feed", "Tag", "Saved", "Privacy", "Other", "Searches", "Days", "TabsSince"}, k)
+	}
 }

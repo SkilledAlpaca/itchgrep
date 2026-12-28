@@ -1,0 +1,25 @@
+{
+  "version": "2026-11-26.1",
+  "files": {
+    "ff-chrome.css": "df71e1ac64d7fc5a69a9ff0f1896ac0725a65184f6cf01482f705d21b40b0a0d",
+    "ff-tokens.css": "113d80aa5772ed3e028cd9f659e4169d8c5f4f3ca049ce576b7a7557fd15b8cf",
+    "ff-base.css": "45ca950ff2f5a14d728708c0511ea26f3560ad20a47a94a2939e5e18e299deef",
+    "ff-header.css": "77d333fb97eaffe69a562b4c2cbec24ee10c8edd758bb390d073cab0c0831533",
+    "ff-toggle.css": "8bf076d53f3ac04a3bc5c968e601817347e87510734dc6b8db5df7b482b16c40",
+    "ff-footer.css": "9c3561291e43851d89151e1f93cbf39527e94ba0d685a7f06969dea9e6eaa11d",
+    "ff-notfound.css": "c10de2106387d4814f111e59f077b9e5abb0e83826899e73e53d8bbb4233965f",
+    "ff-tokens-product.css": "cc3a4184e862cb34d3ddeb12ab80f6de874e110672ba9d700e67a6f0f68fc2bc",
+    "ff-compact.css": "6e2639b29b438a867a9805f17054be30fd4cf15065127dba425c38936c4e6d15",
+    "theme.js": "666dfd05a19408151cdad690f54d5032cb0ee96c1377fa115827fe361d17afc3",
+    "toggle.js": "12f922fe014923e0dbb759178a8ce55b0aa5a1d14f3035c4af312a5443a62311",
+    "header.html": "8e45b466f74289639b95d1c6b193c3e5bdc53cf005381b8f0cdd953232726f61",
+    "notfound.html": "7407afefb1c38bdde6bc3ca1ede59e3fdeb5effe60be5a54afde3e7a2f377373",
+    "toggle.html": "0242673e949612e53fb416f0596028414ae36bf791ebb37242f431ca2a828ccc",
+    "footer.html": "06f30429dce7a5cc6eea7fa4e140ed1ba2b80037350589f536c8793853549f5c",
+    "header-compact.html": "48f7c12f415bd9274f13b0afc263e0b94569a5c0f824ba61c585329022aca0f1",
+    "header-compact-neutral.html": "9e7ea946b30decc2a5d9e93893f2874b10d3d3a819847f4ec870582e6c3f82a8",
+    "footer-compact.html": "4e59731dd6b5c7a81a4b17fc371d782156d5d9ec376633fc2151f2763e1f1212",
+    "footer-compact-neutral.html": "df89734e521090a8c8510a3a94e9f68ad7e14f067635d24e8bea229483271fb2",
+    "fleeceforge-logo-v2-150.png": "60256c54280b0fa271ee2c7517e5dbc68db808bed7df746d9fcf83a43b76471b"
+  }
+}

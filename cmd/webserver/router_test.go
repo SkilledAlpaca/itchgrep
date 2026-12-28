@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"itchgrep/internal/cache"
 	"itchgrep/internal/metrics"
 	"itchgrep/internal/web"
+	"itchgrep/internal/web/static"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -108,5 +110,87 @@ func TestInfraAndNotFoundRoutesAreRateLimited(t *testing.T) {
 		req2.RemoteAddr = addr
 		r.ServeHTTP(second, req2)
 		assert.Equal(t, http.StatusTooManyRequests, second.Code, "%s: a second request from the same client must now be rate limited", path)
+	}
+}
+
+// TestHashedStaticFilesAreNotRateLimited is the regression test for the shell
+// loading about eleven static files on a first visit: two quick first visits
+// behind one address drained the shared bucket and the stylesheet got a 429.
+// Fingerprinted files are immutable and served from memory, so they draw no
+// token; every other route, including a bare or stale static name, still does.
+func TestHashedStaticFilesAreNotRateLimited(t *testing.T) {
+	t.Setenv("RATE_LIMIT_RPS", "1")
+	t.Setenv("RATE_LIMIT_BURST", "1")
+	h := web.NewHandler(cache.NewCache(36), 0, nil)
+	r := newRouter(h, metrics.New(), web.NewLimiter())
+
+	hashed := static.URL("app.css")
+	for i := 0; i < 30; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, hashed, nil)
+		req.RemoteAddr = "10.1.0.1:1111"
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, "request %d for %s", i, hashed)
+	}
+
+	// The same client is still limited everywhere else: the static files drew nothing,
+	// so the first request passes and the second is refused.
+	for i, want := range []int{http.StatusNotFound, http.StatusTooManyRequests} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/no-such-page", nil)
+		req.RemoteAddr = "10.1.0.2:1111"
+		r.ServeHTTP(w, req)
+		require.Equal(t, want, w.Code, "non-static request %d", i)
+	}
+
+	bare := "/static/app.css"
+	var codes []int
+	for i := 0; i < 3; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, bare, nil)
+		req.RemoteAddr = "10.1.0.3:1111"
+		r.ServeHTTP(w, req)
+		codes = append(codes, w.Code)
+	}
+	assert.Contains(t, codes, http.StatusTooManyRequests, "the unversioned name keeps the limit")
+}
+
+// hammer sends n requests from one client and returns the status codes.
+func hammer(r http.Handler, method, target, remote string, n int) []int {
+	var codes []int
+	for i := 0; i < n; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, target, nil)
+		req.RemoteAddr = remote
+		r.ServeHTTP(w, req)
+		codes = append(codes, w.Code)
+	}
+	return codes
+}
+
+// TestStaticExemptionOnlyCoversRealHashedFilesRoutedAsStatic closes the
+// bypasses: the exemption must agree with the router about what a path is, and
+// only a path that resolves to an embedded hashed file may skip the limit.
+func TestStaticExemptionOnlyCoversRealHashedFilesRoutedAsStatic(t *testing.T) {
+	t.Setenv("RATE_LIMIT_RPS", "1")
+	t.Setenv("RATE_LIMIT_BURST", "1")
+	h := web.NewHandler(cache.NewCache(36), 0, nil)
+	r := newRouter(h, metrics.New(), web.NewLimiter())
+	hashed := static.URL("app.css")
+
+	encoded := "/%73tatic" + strings.TrimPrefix(hashed, "/static")
+	assert.Contains(t, hammer(r, http.MethodGet, encoded, "10.2.0.1:1", 5), http.StatusTooManyRequests,
+		"an encoded /static prefix is routed elsewhere, so it keeps the limit")
+
+	assert.Contains(t, hammer(r, http.MethodGet, "/static/does-not-exist.css", "10.2.0.2:1", 5), http.StatusTooManyRequests,
+		"a miss under /static stays limited")
+
+	for _, code := range hammer(r, http.MethodGet, hashed, "10.2.0.3:1", 20) {
+		assert.Equal(t, http.StatusOK, code)
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		assert.Contains(t, hammer(r, method, hashed, "10.2.0.4:1", 5), http.StatusTooManyRequests,
+			method+" on a static path is limited")
 	}
 }

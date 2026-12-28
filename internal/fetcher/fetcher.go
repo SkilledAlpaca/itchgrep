@@ -7,14 +7,18 @@
 package fetcher
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"itchgrep/internal/logging"
 	"itchgrep/pkg/models"
 	"math"
 	"math/rand"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -35,6 +39,39 @@ type itchResponse struct {
 	NumItems int64  `json:"num_items"`
 	Page     int64  `json:"page"`
 	Content  string `json:"content"`
+}
+
+// Catalog is an itch.io browse catalog: a root path whose views share one
+// result space. itchgrep indexes two - game asset packs and games - and both
+// speak the same browse URL grammar and the same cell markup, so the catalog
+// is the only difference between them.
+//
+// The zero value is treated as CatalogAssets: every Slice, count and tag
+// written before games were indexed came from the asset catalog, and the
+// crawler's checkpoint grammar keeps working across the upgrade without a
+// migration.
+type Catalog string
+
+const (
+	CatalogAssets Catalog = "game-assets"
+	CatalogGames  Catalog = "games"
+)
+
+// Path is the browse path segment the catalog owns. The zero value maps to
+// the asset catalog, so an unset Catalog never produces an invalid URL.
+func (c Catalog) Path() string {
+	if c == CatalogGames {
+		return "games"
+	}
+	return "game-assets"
+}
+
+// Kind is the models.Kind value entries from this catalog carry.
+func (c Catalog) Kind() string {
+	if c == CatalogGames {
+		return models.KindGames
+	}
+	return models.KindAssets
 }
 
 // UserAgent identifies the crawler to itch.io and links back to the repo, so
@@ -65,7 +102,123 @@ func newHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		Jar:     jar,
+		// itch.io canonicalizes some browse paths with a 301 that drops the
+		// query string - /games/tag-action goes to /games/genre-action, and
+		// two tags out of lexicographic order flip - which would silently
+		// cost every page parameter: the followed request comes back as an
+		// HTML page, not the JSON envelope. Restore the original query onto
+		// the canonical path before the client follows (see checkRedirect).
+		CheckRedirect: checkRedirect,
 	}
+}
+
+// maxRedirects is how many redirects one browse request may follow. itch.io's
+// canonicalizing redirects are one or two hops (a tag that became a genre, a
+// tag pair out of order); a chain longer than this is a loop or a hostile
+// server, and ends in an error rather than running until the client timeout.
+const maxRedirects = 5
+
+// hopEpochKey carries, in a request's context, the refusal epoch the request's
+// latest hop was issued under. doGetClient reads it back so a 429 on a hop
+// reports the epoch the hop went out under, not the first request's.
+type hopEpochKey struct{}
+
+// hopDeadlineKey carries, in a request's context, the moment the client's total
+// timeout ends the request. The client enforces that timeout outside the
+// context a redirect policy sees, so the policy has to be told.
+type hopDeadlineKey struct{}
+
+// ErrHopPaused is what a redirect hop fails with when the fleet pause or the
+// limiter's queue would outlast the time the client has left for the request.
+// The hop was not sent, so nothing was asked of itch.io and the page was not
+// refused: the caller tries it again once the pause is over. Without it the hop
+// waits the pause out and then the request dies on the client's timeout.
+var ErrHopPaused = errors.New("a redirect hop would wait longer than the request has time left; not sent")
+
+// paceHop makes a redirect hop wait for the limiter's next slot and for any
+// fleet pause, like a request of its own. The first request is paced by
+// doGetClient before the client is called; the client follows redirects on its
+// own, so without this a chain of hops costs itch.io several requests for one
+// slot, and a pause opened by a 429 does not hold the hops back.
+//
+// A wait that would run past the request's deadline ends the hop with
+// ErrHopPaused instead of sleeping it out.
+func paceHop(req *http.Request) error {
+	if deadline, ok := req.Context().Value(hopDeadlineKey{}).(time.Time); ok {
+		if limiter().wait() >= time.Until(deadline) {
+			return ErrHopPaused
+		}
+	}
+	epoch, err := limiter().acquireCtx(req.Context())
+	if err != nil {
+		return err
+	}
+	if holder, ok := req.Context().Value(hopEpochKey{}).(*atomic.Uint64); ok {
+		holder.Store(epoch)
+	}
+	return nil
+}
+
+// sameOrigin reports whether two URLs have the same scheme and host:port.
+func sameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && a.Host == b.Host
+}
+
+// hopStaysOnItch reports whether a redirect hop may be followed: it goes to the
+// origin that was first asked, or to https on an itch.io host by name, on the
+// default port and without credentials. The first origin is allowed as it is,
+// so a test server on a loopback address still works; in production it is
+// https://itch.io.
+func hopStaysOnItch(first, hop *url.URL) bool {
+	if hop.User != nil || hop.Opaque != "" {
+		return false
+	}
+	if sameOrigin(first, hop) {
+		return true
+	}
+	if hop.Scheme != "https" {
+		return false
+	}
+	if p := hop.Port(); p != "" && p != "443" {
+		return false
+	}
+	return itchHost(hop.Hostname())
+}
+
+// checkRedirect is the client's redirect policy. It keeps a limit of five
+// redirects, which a custom policy replaces, so a loop ends in an error rather
+// than running until the client timeout. It follows only hops that stay on
+// itch.io over https (see hopStaysOnItch). It restores each parameter a hop
+// lost, not only a query lost whole: itch.io's genre redirects keep page and
+// drop format, and without format the page comes back as HTML. A parameter the
+// redirect does carry keeps the redirect's value. It does so on every hop, since
+// two canonicalizing redirects in a row each drop them, and only onto the host
+// that was asked, so the page parameters never go to a different site. Last, it
+// paces the hop (paceHop).
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	if !hopStaysOnItch(via[0].URL, req.URL) {
+		return fmt.Errorf("redirect refused: %s is not an itch.io https address", req.URL.Redacted())
+	}
+	prev := via[len(via)-1]
+	if req.URL.Host == prev.URL.Host {
+		if req.URL.RawQuery == "" {
+			req.URL.RawQuery = prev.URL.RawQuery
+		} else {
+			query, lost := req.URL.Query(), false
+			for name, values := range prev.URL.Query() {
+				if !query.Has(name) {
+					query[name], lost = values, true
+				}
+			}
+			if lost {
+				req.URL.RawQuery = query.Encode()
+			}
+		}
+	}
+	return paceHop(req)
 }
 
 // defaultScrapeRPS is the outbound request rate used when SCRAPE_RPS is
@@ -101,6 +254,7 @@ const maxScrapeRPS = 1000
 // stable order rather than bunching.
 type rateLimiter struct {
 	mu       sync.Mutex
+	rps      int           // requests per second, from SCRAPE_RPS
 	interval time.Duration // fixed spacing between requests, from SCRAPE_RPS
 	next     time.Time     // earliest start time for the next request
 
@@ -118,37 +272,72 @@ type rateLimiter struct {
 	pausedUntil time.Time
 }
 
+// wait is how long a request asking now would wait for its slot and for any
+// pause, without reserving the slot.
+func (l *rateLimiter) wait() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return max(time.Until(l.next), time.Until(l.pausedUntil), 0)
+}
+
 // acquire blocks until this caller's reserved slot comes up. It returns the
 // refusal epoch the request is being issued under, which must be handed back
 // to pause if the request comes back 429.
 func (l *rateLimiter) acquire() uint64 {
-	l.mu.Lock()
-	start := l.next
-	if now := time.Now(); start.Before(now) {
-		start = now
-	}
-	l.next = start.Add(l.interval)
-	l.mu.Unlock()
+	epoch, _ := l.acquireCtx(context.Background())
+	return epoch
+}
 
-	if d := time.Until(start); d > 0 {
-		time.Sleep(d)
-	}
-
-	// The slot above was reserved before this request's turn came round. A
-	// 429 reported in the meantime may have opened a cooldown that this
-	// worker must respect too, so re-check rather than firing on the strength
-	// of a stale reservation. The epoch is read here, after the wait, so a
-	// request that sat out a cooldown is correctly issued under the new one.
+// acquireCtx is acquire that gives up when ctx ends, returning its error. A
+// pause can be two minutes long, so a caller with a deadline must be able to
+// leave the queue instead of sleeping the pause out.
+func (l *rateLimiter) acquireCtx(ctx context.Context) (uint64, error) {
 	for {
 		l.mu.Lock()
-		wait := time.Until(l.pausedUntil)
-		epoch := l.epoch
+		start := l.next
+		if now := time.Now(); start.Before(now) {
+			start = now
+		}
+		if start.Before(l.pausedUntil) {
+			start = l.pausedUntil
+		}
+		l.next = start.Add(l.interval)
 		l.mu.Unlock()
 
-		if wait <= 0 {
-			return epoch
+		if err := sleepCtx(ctx, time.Until(start)); err != nil {
+			return 0, err
 		}
-		time.Sleep(wait)
+
+		// The slot above was reserved before this request's turn came round. A
+		// 429 reported in the meantime may have opened a cooldown that this
+		// worker must respect too, so re-check rather than firing on the strength
+		// of a stale reservation, and take a new slot: every worker that slept
+		// through the 429 would otherwise fire in the instant the pause lifts.
+		// The epoch is read here, after the wait, so a request that sat out a
+		// cooldown is correctly issued under the new one.
+		l.mu.Lock()
+		paused := time.Now().Before(l.pausedUntil)
+		epoch := l.epoch
+		l.mu.Unlock()
+		if !paused {
+			return epoch, nil
+		}
+	}
+}
+
+// sleepCtx sleeps for d, or until ctx ends, whichever comes first. It returns
+// ctx's error in the second case, and also when ctx had already ended.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -193,7 +382,13 @@ var (
 
 // newRateLimiter builds a limiter that spaces requests at 1/rps.
 func newRateLimiter(rps int) *rateLimiter {
-	return &rateLimiter{interval: time.Second / time.Duration(rps)}
+	return &rateLimiter{rps: rps, interval: time.Second / time.Duration(rps)}
+}
+
+// RequestsPerSecond is the outbound request rate the shared limiter paces at.
+// The crawler divides a page budget by it to say how long that budget takes.
+func RequestsPerSecond() int {
+	return limiter().rps
 }
 
 // initRateLimiter reads SCRAPE_RPS (once, via rateLimiterOnce) and builds the
@@ -228,19 +423,79 @@ func limiter() *rateLimiter {
 // It returns the refusal epoch the request went out under, which the caller
 // must pass to pause on a 429.
 func doGet(url string) (*http.Response, uint64, error) {
-	epoch := limiter().acquire()
+	return doGetCtx(context.Background(), url)
+}
 
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+// doGetCtx is doGet bounded by ctx: the wait for the limiter's slot, a fleet
+// pause included, and the request itself end when ctx does.
+func doGetCtx(ctx context.Context, url string) (*http.Response, uint64, error) {
+	return doGetClient(ctx, httpClient, url)
+}
+
+// doGetClient is doGetCtx on a given client: the pacing, the pause and the
+// User-Agent are the same whichever client carries the request.
+func doGetClient(ctx context.Context, client *http.Client, url string) (*http.Response, uint64, error) {
+	epoch, err := limiter().acquireCtx(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Each redirect hop is paced by the client's redirect policy and records the
+	// epoch it went out under here, which is the one a 429 on it belongs to.
+	holder := new(atomic.Uint64)
+	holder.Store(epoch)
+	hopCtx := context.WithValue(ctx, hopEpochKey{}, holder)
+	if client.Timeout > 0 {
+		hopCtx = context.WithValue(hopCtx, hopDeadlineKey{}, time.Now().Add(client.Timeout))
+	}
+	req, err := http.NewRequestWithContext(hopCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, epoch, err
 	}
 	req.Header.Set("User-Agent", UserAgent)
-	resp, err := httpClient.Do(req)
-	return resp, epoch, err
+	resp, err := client.Do(req)
+	return resp, holder.Load(), err
+}
+
+// maxBrowseBodyBytes bounds every browse-side body that is read whole: a JSON
+// page, a tag directory or sitemap, a facet page, the count page. The largest
+// real one is a little over a megabyte, so this leaves ample room and still
+// stops a server that never ends a body from filling memory. A variable so a
+// test can lower it.
+var maxBrowseBodyBytes int64 = 32 << 20
+
+var errBodyTooLarge = errors.New("response body larger than the limit")
+
+// limitedBody reads from r and fails with errBodyTooLarge once more than limit
+// bytes have been read, rather than ending quietly as io.LimitReader does: a
+// body cut off at the limit would parse as a short, valid page.
+type limitedBody struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitedBody) Read(p []byte) (int, error) {
+	if l.remaining < 0 {
+		return 0, errBodyTooLarge
+	}
+	if int64(len(p)) > l.remaining+1 {
+		p = p[:l.remaining+1]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	if l.remaining < 0 {
+		return n, errBodyTooLarge
+	}
+	return n, err
+}
+
+// limitBody wraps a response body with the browse body limit.
+func limitBody(r io.Reader) io.Reader {
+	return &limitedBody{r: r, remaining: maxBrowseBodyBytes}
 }
 
 // maxFetchAttempts bounds the retry loop in both FetchAssetPage and
-// GetAssetCount. Paired with calculateBackoff's exponential delay (capped at
+// GetCatalogCount. Paired with calculateBackoff's exponential delay (capped at
 // maxBackoff), this lets a fetch keep retrying for roughly ten minutes
 // before giving up - long enough to ride out a transient outage or a run of
 // 429s without letting one stuck page hang the crawl forever.
@@ -280,6 +535,10 @@ func ParseAssetPage(respData itchResponse, pageNum int64) ([]models.Asset, error
 		// and one whose author accepts a tip - are the same empty price.
 		tagTitle, _ := s.Find(".price_tag").First().Attr("title")
 		payWhatYouWant := strings.Contains(tagTitle, "or more")
+		// Games carry itch.io's own genre label on the cell; asset cells
+		// carry none, so this reads empty for them and the field is only
+		// ever set on entries from the games catalog.
+		genre := strings.TrimSpace(s.Find(".game_genre").First().Text())
 		assets = append(assets, models.Asset{
 			GameId:         gameId,
 			Title:          title,
@@ -289,13 +548,14 @@ func ParseAssetPage(respData itchResponse, pageNum int64) ([]models.Asset, error
 			ThumbUrl:       thumbUrl,
 			Price:          price,
 			PayWhatYouWant: payWhatYouWant,
+			Genre:          genre,
 			InvPopularity:  pageNum,
 		})
 	})
 	return assets, nil
 }
 
-// FetchOutcome distinguishes the three ways fetching a page can end. A 404 is
+// FetchOutcome distinguishes the ways fetching a page can end. A 404 is
 // not a failure: itch.io serves at most MaxPagesPerView pages per view, and a
 // view holding fewer than that 404s past its end. Folding that into the error
 // path would make a slice's normal termination indistinguishable from a real
@@ -306,22 +566,36 @@ const (
 	FetchOK        FetchOutcome = iota // page fetched and decoded successfully
 	FetchExhausted                     // 404: past the last page of this view, not an error
 	FetchFailed                        // network error, unexpected status, or retries exhausted
+	FetchAborted                       // the caller's context ended first; not a failure of the page
 )
 
 // FetchAssetPage fetches and decodes one page of a slice, retrying on
 // failure or a 429 up to maxFetchAttempts times. See FetchOutcome for how
-// the three ways this can end are told apart.
+// the ways this can end are told apart.
 func FetchAssetPage(slice Slice, pageNum int64) (itchResponse, FetchOutcome) {
+	return FetchAssetPageCtx(context.Background(), slice, pageNum)
+}
+
+// FetchAssetPageCtx is FetchAssetPage bounded by ctx. When ctx ends - a phase's
+// wall-clock deadline - the retry loop stops at once: it does not sleep out a
+// backoff, wait out a fleet pause, or start another attempt. It returns
+// FetchAborted, which is not the page's failure.
+func FetchAssetPageCtx(ctx context.Context, slice Slice, pageNum int64) (itchResponse, FetchOutcome) {
 	maxAttempts := maxFetchAttempts
 	baseDelay := 1 * time.Second
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		url := slice.PageURL(pageNum)
-		resp, epoch, err := doGet(url)
+		resp, epoch, err := doGetCtx(ctx, url)
 		if err != nil {
+			if ctx.Err() != nil {
+				return itchResponse{}, FetchAborted
+			}
 			logging.Warning("Failed to fetch data at attempt %d: %v", attempt, err)
 			if attempt < maxAttempts-1 {
-				time.Sleep(calculateBackoff(attempt, baseDelay))
+				if sleepCtx(ctx, calculateBackoff(attempt, baseDelay)) != nil {
+					return itchResponse{}, FetchAborted
+				}
 			}
 			continue
 		}
@@ -329,6 +603,9 @@ func FetchAssetPage(slice Slice, pageNum int64) (itchResponse, FetchOutcome) {
 		if resp.StatusCode == http.StatusTooManyRequests {
 			handleTooManyRequests(resp, epoch, attempt, maxAttempts, baseDelay,
 				fmt.Sprintf("%s page %d", slice.Label(), pageNum))
+			if ctx.Err() != nil {
+				return itchResponse{}, FetchAborted
+			}
 			continue
 		}
 
@@ -346,10 +623,13 @@ func FetchAssetPage(slice Slice, pageNum int64) (itchResponse, FetchOutcome) {
 		}
 
 		var respData itchResponse
-		err = json.NewDecoder(resp.Body).Decode(&respData)
+		err = json.NewDecoder(limitBody(resp.Body)).Decode(&respData)
 		resp.Body.Close()
 		if err != nil {
-			logging.Error("Failed to decode response: %v", err)
+			if ctx.Err() != nil {
+				return itchResponse{}, FetchAborted
+			}
+			logging.Error("Failed to decode %s page %d: %v", slice.Label(), pageNum, err)
 			return itchResponse{}, FetchFailed
 		}
 		return respData, FetchOK
@@ -360,7 +640,7 @@ func FetchAssetPage(slice Slice, pageNum int64) (itchResponse, FetchOutcome) {
 }
 
 // handleTooManyRequests processes one 429 response, shared by FetchAssetPage
-// and GetAssetCount: it closes the body, works out how long to pause -
+// and GetCatalogCount: it closes the body, works out how long to pause -
 // preferring itch.io's own Retry-After over our own backoff schedule - and
 // applies that pause fleet-wide via the rate limiter rather than sleeping
 // locally, so it holds back every worker rather than just the one that saw
@@ -444,30 +724,50 @@ func parseRetryAfter(value string) (time.Duration, bool) {
 	return 0, false
 }
 
-// assetCountURL is the itch.io page GetAssetCount scrapes for the total
-// asset count. It is a package-level var (rather than inlined) so tests can
-// point it at an httptest.Server.
-var assetCountURL = "https://itch.io/game-assets"
+// countURL is where each catalog's root view lives - the page GetCatalogCount
+// scrapes for that catalog's total. Both roots render the same game_count
+// element the count is read from.
+//
+// A package-level var (rather than inlined) so tests can point it at an
+// httptest.Server.
+var countURL = map[Catalog]string{
+	CatalogAssets: "https://itch.io/game-assets",
+	CatalogGames:  "https://itch.io/games",
+}
 
-// GetAssetCount fetches itch.io's own reported total for the whole asset
-// catalog, off the "(N results)" figure on the root browse page. It is the
-// denominator crawlAndCollect (cmd/dataservice) measures coverage against.
-func GetAssetCount() (int64, error) {
+// GetCatalogCount fetches itch.io's own reported total for one catalog, off
+// the "(N results)" figure on the root browse page. It is the denominator
+// runAssetsPhase (cmd/dataservice) measures coverage against.
+func GetCatalogCount(catalog Catalog) (int64, error) {
+	return GetCatalogCountCtx(context.Background(), catalog)
+}
+
+// GetCatalogCountCtx is GetCatalogCount bounded by ctx, like FetchAssetPageCtx.
+func GetCatalogCountCtx(ctx context.Context, catalog Catalog) (int64, error) {
 	maxAttempts := maxFetchAttempts
 	baseDelay := 1 * time.Second
+	url, known := countURL[catalog]
+	if !known {
+		return 0, fmt.Errorf("fetcher: unknown catalog %q", catalog)
+	}
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		resp, epoch, err := doGet(assetCountURL)
+		resp, epoch, err := doGetCtx(ctx, url)
 		if err != nil {
-			logging.Warning("Failed to fetch asset count at attempt %d: %v", attempt, err)
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			logging.Warning("Failed to fetch catalog count at attempt %d: %v", attempt, err)
 			if attempt < maxAttempts-1 {
-				time.Sleep(calculateBackoff(attempt, baseDelay))
+				if err := sleepCtx(ctx, calculateBackoff(attempt, baseDelay)); err != nil {
+					return 0, err
+				}
 			}
 			continue
 		}
 
 		if resp.StatusCode == http.StatusOK {
-			queryDoc, err := goquery.NewDocumentFromReader(resp.Body)
+			queryDoc, err := goquery.NewDocumentFromReader(limitBody(resp.Body))
 			resp.Body.Close()
 			if err != nil {
 				return 0, fmt.Errorf("failed to parse HTML: %w", err)
@@ -486,7 +786,10 @@ func GetAssetCount() (int64, error) {
 		}
 
 		if resp.StatusCode == http.StatusTooManyRequests {
-			handleTooManyRequests(resp, epoch, attempt, maxAttempts, baseDelay, "asset count")
+			handleTooManyRequests(resp, epoch, attempt, maxAttempts, baseDelay, catalogLabel(catalog))
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
 			continue
 		}
 
@@ -495,4 +798,12 @@ func GetAssetCount() (int64, error) {
 	}
 
 	return 0, fmt.Errorf("failed to fetch asset count after %d attempts", maxAttempts)
+}
+
+// catalogLabel names a catalog for log lines.
+func catalogLabel(catalog Catalog) string {
+	if catalog == CatalogGames {
+		return "games count"
+	}
+	return "asset count"
 }

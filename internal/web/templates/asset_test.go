@@ -15,7 +15,7 @@ func TestAssetIsFingerprinted(t *testing.T) {
 }
 
 func TestLayoutLinksTheFingerprintedAssets(t *testing.T) {
-	html := render(t, Layout("T", Shell{}, About()))
+	html := render(t, Layout("T", Shell{}, About(Freshness{}, Coverage{})))
 	for _, name := range []string{"app.css", "app.js", "htmx.min.js"} {
 		assert.Contains(t, html, Asset(name))
 	}

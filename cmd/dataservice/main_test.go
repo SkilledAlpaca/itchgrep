@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"itchgrep/internal/fetcher"
 	"itchgrep/internal/storage"
 	"itchgrep/pkg/models"
 	"itchgrep/pkg/money"
@@ -17,10 +18,13 @@ import (
 func newTestCrawler(total int64, cfg crawlConfig) *crawler {
 	return &crawler{
 		cfg:          cfg,
+		catalog:      fetcher.CatalogAssets,
 		itemsPerPage: 36,
+		pageBudget:   cfg.maxPages,
 		totalAssets:  total,
 		seen:         make(map[string]struct{}),
 		tagSets:      make(map[string]map[string]struct{}),
+		collected:    make(map[string]int64),
 		recency:      make(map[string]int64),
 		doneSlices:   make(map[string]struct{}),
 	}
@@ -76,27 +80,47 @@ func TestRecordSkipsAssetsWithoutAnId(t *testing.T) {
 	assert.Len(t, c.assets, 1)
 }
 
-func TestCoverageAndDone(t *testing.T) {
+func TestCoverageTargetStopsTheAssetPhase(t *testing.T) {
 	c := newTestCrawler(100, crawlConfig{coverageTarget: 0.5})
 
 	for i := 0; i < 49; i++ {
 		c.record([]models.Asset{asset(string(rune('a' + i)))}, nil, 0)
 	}
 	assert.InDelta(t, 0.49, c.coverage(), 0.001)
-	assert.False(t, c.done())
+	assert.False(t, 0.49 >= c.cfg.coverageTarget)
 
 	c.record([]models.Asset{asset("extra")}, nil, 0)
-	assert.True(t, c.done(), "the crawl stops once the coverage target is met")
+	assert.True(t, c.coverage() >= c.cfg.coverageTarget,
+		"the asset phase stops once the coverage target is met")
 }
 
-func TestDoneRespectsThePageBudget(t *testing.T) {
+func TestAGamesEntryDoesNotCountTowardAssetCoverage(t *testing.T) {
+	// The games catalog is ~20x the asset one, so games entries must not
+	// inflate the asset coverage the publish gate reads.
+	c := newTestCrawler(100, crawlConfig{coverageTarget: 0.5})
+	c.totalGames = 1000
+
+	g := models.Asset{GameId: "g1", Kind: models.KindGames}
+	c.record([]models.Asset{g}, nil, 0)
+
+	assert.InDelta(t, 0.0, c.coverage(), 0.001, "a games entry counts as zero assets")
+}
+
+func TestBudgetSpentRespectsThePageBudget(t *testing.T) {
 	c := newTestCrawler(1000, crawlConfig{coverageTarget: 0.95, maxPages: 10})
 
 	c.pagesFetched.Store(9)
-	assert.False(t, c.done())
+	assert.False(t, c.budgetSpent())
 
 	c.pagesFetched.Store(10)
-	assert.True(t, c.done(), "SCRAPE_MAX_PAGES must bound the whole crawl, not one view")
+	assert.True(t, c.budgetSpent(), "SCRAPE_MAX_PAGES must bound the whole crawl, not one view")
+}
+
+func TestBudgetSpentIsUnboundedByDefault(t *testing.T) {
+	c := newTestCrawler(1000, crawlConfig{coverageTarget: 0.95})
+	c.record([]models.Asset{asset("a")}, nil, 0)
+
+	assert.False(t, c.budgetSpent(), "unbounded unless SCRAPE_MAX_PAGES is set")
 }
 
 func TestCoverageIsZeroWhenTotalIsUnknown(t *testing.T) {
@@ -104,7 +128,6 @@ func TestCoverageIsZeroWhenTotalIsUnknown(t *testing.T) {
 	c.record([]models.Asset{asset("a")}, nil, 0)
 
 	assert.Equal(t, 0.0, c.coverage(), "must not divide by zero")
-	assert.False(t, c.done())
 }
 
 func TestRankForKeepsRootRankingAheadOfSliceRanking(t *testing.T) {
@@ -115,9 +138,12 @@ func TestRankForKeepsRootRankingAheadOfSliceRanking(t *testing.T) {
 	c := newTestCrawler(100, crawlConfig{})
 	c.maxRootRank = 200
 
-	assert.EqualValues(t, 3, c.rankFor(true, 3), "root pages keep their true rank")
-	assert.EqualValues(t, 203, c.rankFor(false, 3), "slice pages rank after the whole root view")
-	assert.Greater(t, c.rankFor(false, 1), c.rankFor(true, 200),
+	assetRoot := fetcher.Slice{Catalog: fetcher.CatalogAssets}
+	slice := fetcher.Slice{Catalog: fetcher.CatalogAssets, Tags: []string{"fonts"}}
+
+	assert.EqualValues(t, 3, c.rankFor(assetRoot, 3), "root pages keep their true rank")
+	assert.EqualValues(t, 203, c.rankFor(slice, 3), "slice pages rank after the whole root view")
+	assert.Greater(t, c.rankFor(slice, 1), c.rankFor(assetRoot, 200),
 		"the worst root-ranked asset still outranks the best slice-only one")
 }
 
@@ -447,7 +473,7 @@ func TestRatesArePublishedOnlyWithTheIndexTheyPriced(t *testing.T) {
 	assets := []models.Asset{{GameId: "1", Title: "A", Price: "$3", InvPopularity: 1}}
 
 	publishIndex = func() error { return errors.New("rename failed") }
-	require.Error(t, publishCrawl(assets, nil))
+	require.Error(t, publishCrawl(assets, nil, nil))
 	got, err := storage.GetRates()
 	require.NoError(t, err)
 	assert.Equal(t, "2020-01-01", got.Date, "a failed publish leaves the old index's rates")
@@ -462,7 +488,7 @@ func TestRatesArePublishedOnlyWithTheIndexTheyPriced(t *testing.T) {
 		assert.Equal(t, "2020-01-01", mid.Date, "rates are not stored before the index is published")
 		return storage.PublishIndex()
 	}
-	require.NoError(t, publishCrawl(assets, nil))
+	require.NoError(t, publishCrawl(assets, nil, nil))
 	got, err = storage.GetRates()
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", got.Date)

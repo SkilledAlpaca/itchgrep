@@ -1,49 +1,30 @@
 package templates
 
-// IndexAge tells a visitor how old the answers are.
+// IndexNote is the one plain sentence about the index, the first line of the
+// disclaimer panel at the foot of every page: how much of itch.io it holds, when it was published,
+// and when the next update is due, all as absolute dates. A cached or
+// revalidated copy can be read long after it was rendered, which is why
+// nothing here is relative ("3 days ago" would be wrong by then); the one
+// time-dependent part, the stale warning, is recomputed by app.js from
+// data-stale-at, and the server renders the same words for scripting off.
+// Nothing renders until the first publish has a date.
 //
-// This site is a snapshot of somebody else's catalog, not a live view of it,
-// and nothing else on the page admits that. Without it an empty result for an
-// asset published last week reads as "itchgrep is broken" rather than "the
-// crawl has not run since".
-templ IndexAge(f Freshness, c Coverage) {
+// Without this an empty result for an asset published last week reads as
+// "itchgrep is broken" rather than "the crawl has not run since".
+templ IndexNote(f Freshness, c Coverage) {
 	if f.Known() {
-		// The words are rendered here for scripting off and for the first paint,
-		// but a cached or revalidated copy is read long after it was rendered, so
-		// app.js recomputes the age, the due date and the stale warning from the
-		// datetime attributes and data-stale-at on every load (see
-		// refreshRelativeTimes). Its wording rules mirror Label, DueLabel and
-		// Stale. testdata/freshness_wording.json pins the Go side in CI; the
-		// JavaScript side is checked against it by hand (it needs a browser).
-		<p class={ "index-age", templ.KV("is-stale", f.Stale()) } data-stale-at={ f.StaleAt() }>
-			index updated
-			<time data-relative="age" datetime={ f.DateTime() } title={ f.Absolute() }>{ f.Label() }</time>
+		<p class={ "index-note", templ.KV("is-stale", f.Stale()) } data-stale-at={ f.StaleAt() }>
+			if c.Sentence() != "" {
+				{ c.Sentence() }.
+			}
+			Updated <time datetime={ f.DateTime() } data-local-date>{ f.Date() }</time>.
+			if f.DueKnown() {
+				Next update about <time datetime={ f.DueDateTime() } data-local-date>{ f.DueDate() }</time>.
+			}
 			if f.Stale() {
-				<span class="index-age-warn">— the crawl may have stopped</span>
+				<span class="index-age-warn">The crawl may have stopped.</span>
 			}
 		</p>
-		if c.Known() {
-			// Its own line directly under the age, styled identically to it.
-			// The two say different kinds of thing - how recent, and how
-			// complete - and running them together read as one long sentence
-			// about neither, but they are the same class of caveat and should
-			// not look like two different kinds of remark.
-			//
-			// The exact counts stay on hover, marked by the same dotted
-			// underline the age uses, so the affordance is learned once.
-			<p class="index-age index-coverage">
-				<span title={ c.Detail() }>{ c.Label() }</span>
-			</p>
-		}
-		if f.DueKnown() {
-			// What the age line leaves open: whether anyone is coming back.
-			// "index updated 6 days ago" reads as neglect on its own, and as
-			// routine next to the schedule that produced it.
-			<p class="index-age index-next">
-				next update
-				<time data-relative="due" datetime={ f.DueDateTime() } title={ f.DueAbsolute() }>{ f.DueLabel() }</time>
-			</p>
-		}
 	}
 }
 
@@ -68,48 +49,69 @@ templ CanonicalLink(url string) {
 	<link rel="canonical" href={ url }/>
 }
 
-templ Masthead(age Freshness, coverage Coverage) {
-	<header class="masthead">
-		// The age and coverage sit under the wordmark rather than at the foot
-		// of the meta column: they describe the index the wordmark stands for,
-		// not the links they used to trail.
-		<div class="masthead-brand">
-			<h1 class="wordmark-heading">
-				<a class="wordmark" href="/" aria-label="itchgrep home">
-					<span>ITCH</span><span class="mark-grep">GREP</span><span class="caret" aria-hidden="true"></span>
+// navAttrs marks the nav item for the current page. Exactly one item carries
+// aria-current="page" on a page that is in the nav, and none on one that is not.
+func navAttrs(shell Shell, p Page) templ.Attributes {
+	if shell.Current == p {
+		return templ.Attributes{"aria-current": "page"}
+	}
+	return nil
+}
+
+// Header is the one FleeceForge band, in the kit's own header pattern: the
+// wordmark on the left, the nav with thin dividers, and
+// the theme toggle on the right. A small line under the wordmark says when the
+// index was published, from the live data time. Phones get the kit's two rows. The toggle
+// stays hidden until theme.js marks the page as scripted, which is right:
+// without scripting it could do nothing. Stats, Accessibility and Source live
+// in the footer, and FleeceForge's own lockup moved there too.
+templ Header(shell Shell) {
+	<header class="site-head">
+		<div class="wrap">
+			<div class="brand-wrap">
+				<a class="brand" href="/">
+					<span class="brand-text">
+						<span class="wordmark"><span>ITCH</span><span class="mark-grep">GREP</span><span class="caret" aria-hidden="true"></span></span>
+					</span>
+					<span class="visually-hidden">, home</span>
 				</a>
-			</h1>
-			@IndexAge(age, coverage)
-		</div>
-		<div class="masthead-meta">
-			<p class="masthead-tagline">search itch.io/game-assets by text instead of just tags.</p>
-			<p>
-				originally created by
-				<a href={ templ.SafeURL(AuthorURL) } target="_blank" rel="noopener">{ AuthorName }
-					@NewTabHint()
-				</a>.
-			</p>
-			// Five links, not the two this comment used to argue for. That
-			// count was about the original author's repository being a third
-			// equal-weight destination competing with the two that concern
-			// this site - it is still one click further in, on the About page
-			// beside the credit that explains what it is. New, Saved and
-			// Stats are different: pages of this site, not outbound links, so
-			// they belong beside Search rather than behind it.
-			// A plain navigation, not an htmx swap. Swapping /about into the
-			// page in place left the visitor reading about-content under
-			// whatever URL they were already on - refresh and share both
-			// resurrected the wrong page. Search state survives the round
-			// trip anyway: every applied filter lives in the query string.
-			<nav class="masthead-links">
-				<a href="/new">New</a>
-				<a href="/saved">Saved</a>
-				<a href="/about">About</a>
-				<a href="/stats">Stats</a>
-				<a href={ templ.SafeURL(SourceURL) } target="_blank" rel="noopener">Source
-					@NewTabHint()
-				</a>
-			</nav>
+				// Outside the link, so the link's name stays "itchgrep, home". The
+				// wrapper holds the height of both lines whether or not there is a
+				// date, so the logo sits in the same place on every page.
+				if shell.Age.Known() {
+					// A button so that the exact time is there for a keyboard and a
+					// tap as well as a mouse. The date is the visitor's own (app.js),
+					// the exact time is UTC, so the two can be a day apart.
+					<p class="indexed">
+						<button type="button" class="indexed-date">Last index <time datetime={ shell.Age.DateTime() } data-local-date>{ shell.Age.Date() }</time><span class="visually-hidden">, exact time { shell.Age.ExactUTC() }</span><span class="indexed-tip" aria-hidden="true">{ shell.Age.ExactUTC() }</span></button>
+					</p>
+				}
+			</div>
+			<div class="ff-tools">
+				// Plain navigations, not htmx swaps. Swapping /about into the page
+				// in place left the visitor reading about-content under whatever
+				// URL they were already on. Search state survives the round trip
+				// anyway: every applied filter lives in the query string.
+				<nav class="nav" aria-label="Main">
+					<ul>
+						<li><a href="/" { navAttrs(shell, PageSearch)... }>Search</a></li>
+						<li><a href="/new" { navAttrs(shell, PageNew)... }>New</a></li>
+						<li><a href="/saved" { navAttrs(shell, PageSaved)... }>Saved <span class="nav-count" data-saved-count hidden></span></a></li>
+						<li><a href="/about" { navAttrs(shell, PageAbout)... }>About</a></li>
+					</ul>
+				</nav>
+				<button type="button" class="width-toggle js-only" data-width-toggle aria-pressed="false">
+					<span class="visually-hidden">Full width</span>
+					<span class="width-tip" aria-hidden="true">Full width</span>
+					<svg class="i-wide" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+					<svg class="i-narrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 12h6M15 12h6M6 8l4 4-4 4M18 8l-4 4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+				</button>
+				<button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false">
+					<span class="visually-hidden">Dark theme</span>
+					<svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"></circle><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"></path></g></svg>
+					<svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path></svg>
+				</button>
+			</div>
 		</div>
 	</header>
 }
@@ -117,7 +119,17 @@ templ Masthead(age Freshness, coverage Coverage) {
 // SearchBar keeps the applied filters as hidden fields, so submitting a new
 // search narrows the results already on screen rather than silently discarding
 // the tags the visitor picked. Which fields it leaves out, and why, is
-// documented on hiddenFilters.
+// documented on hiddenFields.
+//
+// The box is also how a tag is found: "#pix" narrows the tag list under it as
+// you type, and "#low poly" or "-#horror" in a submitted search is read by the
+// server (see web.parseHashTags), so it works without scripting. The hint is
+// read out with the box so that is discoverable without sight.
+//
+// The spinner lives inside the Search button and the label fades out under it,
+// so the button never changes size while a request is in flight. The clear
+// button is script-only: it starts hidden and app.js shows it while the box
+// has text.
 templ SearchBar(f Filters) {
 	<form
 		class="searchbar"
@@ -128,33 +140,99 @@ templ SearchBar(f Filters) {
 		hx-target="#results-region"
 		hx-swap="innerHTML"
 	>
-		<input
-			id="query-input"
-			type="text"
-			name="q"
-			value={ f.Query }
-			placeholder="pixel art tileset, isometric, bones..."
-			aria-label="Search assets"
-			autocomplete="off"
-			autocapitalize="off"
-			spellcheck="false"
-		/>
+		<div class="search-field">
+			<input
+				id="query-input"
+				type="text"
+				name="q"
+				value={ f.BoxText() }
+				placeholder="Search, or type # for tags"
+				data-hint="Search, or type # for tags"
+				data-hint-short="Search, or # for tags"
+				aria-label="Search games and assets, or type # to find a tag"
+				aria-describedby="search-hint"
+				autocomplete="off"
+				autocapitalize="off"
+				spellcheck="false"
+			/>
+			<button type="button" class="search-clear" data-search-clear hidden aria-label="Clear search">
+				<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path></svg>
+			</button>
+			// Without scripting the round "?" is a link to the Search section of
+			// About; with it, a button that opens the popup below. Both sit at the
+			// right end of the box, clear of the clear button.
+			<a class="search-help no-app" href={ templ.SafeURL(AboutSearchHref) } aria-label="How to search" title="How to search"><span aria-hidden="true">?</span></a>
+			<button type="button" class="search-help js-only" data-help-open aria-haspopup="dialog" aria-label="How to search" title="How to search (Shift + /)"><span aria-hidden="true">?</span></button>
+		</div>
 		@SearchFilters(f, false)
-		<button type="submit">Search</button>
-		<div class="spinner" aria-hidden="true"></div>
+		<button type="submit" class="btn search-go"><span class="btn-label">Search</span><span class="spinner" aria-hidden="true"></span></button>
 	</form>
+	<p id="search-hint" class="visually-hidden">Type # and a tag name to show only that tag, or -# to hide it. Words after a tag name are searched as text.</p>
+	@SearchHelp()
+}
+
+// TagHead is the visible heading of a /tag/{slug} page. It lives outside the
+// results region, so ResultsFragment sends an empty one back out of band: the
+// first filter change leaves the tag page, and the heading goes with it.
+templ TagHead(r Results) {
+	<div id="tag-head" class="tag-head">
+		if r.TagPage != "" {
+			<p class="tag-kicker">Tag</p>
+			<h1 class="tag-title">{ TagName(r.TagPage) }</h1>
+			<p class="tag-lede">{ resultSummary(Filters{}, r) } tagged { TagName(r.TagPage) }, most popular first</p>
+		}
+	</div>
+}
+
+// IndexProblem is the search page when the index cannot answer: the search box
+// and, where the results would be, what is wrong. The handler serves it with
+// the 503 or 500 that says so, inside the same shell as any other page, so a
+// visitor arriving while the index loads still has a header, a nav, and a
+// box to retry from. The heading is the skip link's target, as on a real page.
+templ IndexProblem(f Filters, notReady bool) {
+	@problemPage(f) {
+		if notReady {
+			<h2 id="results" tabindex="-1">Index Not Ready Yet</h2>
+			<p>The search index is still being built. Try again in a few minutes.</p>
+		} else {
+			<h2 id="results" tabindex="-1">That search could not be run.</h2>
+			<p>Something went wrong on our side. Try again, or try different terms.</p>
+		}
+	}
+}
+
+// IndexBusy is IndexProblem for a search refused because the server was at its
+// limit of searches at once. Nothing is wrong with the request, so it says to
+// try again and not to change the terms.
+templ IndexBusy(f Filters) {
+	@problemPage(f) {
+		<h2 id="results" tabindex="-1">The site is busy right now.</h2>
+		<p>Too many searches are running at once. Try again in a few seconds.</p>
+	}
+}
+
+templ problemPage(f Filters) {
+	<div class="search-page" hx-indicator=".searchbar .spinner" hx-sync="this:replace" hx-target="#results-region" hx-swap="innerHTML">
+		@SearchBar(f)
+		<p id="result-status" class="visually-hidden" role="status" aria-live="polite"></p>
+		<div id="results-region" class="results-region">
+			<div class="notice">
+				{ children... }
+			</div>
+		</div>
+	</div>
 }
 
 // Index renders the whole page, results included, so that any filtered URL is
 // a shareable link that lands on populated results rather than on an empty box
 // that then fetches them.
 //
-// The shell (masthead, skip link, <main>) comes from LayoutHead; this renders
+// The shell (header, skip link, <main>) comes from LayoutHead; this renders
 // only what is inside <main>.
 templ Index(f Filters, r Results) {
 	// hx-indicator is inherited by every htmx request made below, so a facet,
-	// chip, sort or card link shows the search bar's spinner just as a submitted
-	// search does. Without it only the form itself ever looked busy.
+	// chip, select or card link shows the search button's spinner just as a
+	// submitted search does.
 	//
 	// hx-sync is inherited likewise: every request made below shares one
 	// queue, and a new one replaces whatever is still in flight. Without it two
@@ -163,9 +241,10 @@ templ Index(f Filters, r Results) {
 	//
 	// hx-target and hx-swap are inherited too: every filter link swaps the
 	// results region, so the one place that says so is here instead of on each
-	// of the hundreds of links. Anything that targets something else (the search
-	// form, load-more, the tag list's own fetch) says so itself.
-	<div class="search-page" hx-indicator=".searchbar .spinner" hx-sync="this:replace" hx-target="#results-region" hx-swap="innerHTML">
+	// of the hundreds of links. Anything that targets something else (the
+	// search form, load-more, the tag list's own fetch) says so itself.
+	<div class={ "search-page", templ.KV("is-home", f.Bare() && r.TagPage == "") } hx-indicator=".searchbar .spinner" hx-sync="this:replace" hx-target="#results-region" hx-swap="innerHTML">
+		@TagHead(r)
 		@SearchBar(f)
 		// Outside #results-region, which every filter link swaps: a live region
 		// that is replaced is announced inconsistently, because assistive
@@ -174,6 +253,7 @@ templ Index(f Filters, r Results) {
 		// its text out of band. Empty on first load, so nothing is announced
 		// for a page the visitor just navigated to.
 		<p id="result-status" class="visually-hidden" role="status" aria-live="polite"></p>
+		<p id="tags-status" class="visually-hidden" role="status" aria-live="polite" data-tags-live></p>
 		<div id="results-region" class="results-region">
 			@ResultsRegion(f, r)
 		</div>

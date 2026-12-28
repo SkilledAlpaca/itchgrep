@@ -65,15 +65,6 @@ func TestDeltaFormatting(t *testing.T) {
 	}
 }
 
-func TestSummaryLine(t *testing.T) {
-	records := []models.CrawlRecord{
-		{When: time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC), Indexed: 95699},
-		{When: time.Date(2026, 8, 29, 0, 0, 0, 0, time.UTC), Indexed: 96903},
-	}
-	rows := NewHistory(records).Rows()
-	assert.Equal(t, "Aug 29, 2026 — 96,903 assets (+1,204)", rows[0].Summary())
-}
-
 func TestCoverageLabel(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -119,9 +110,4 @@ func TestFreePaidLabel(t *testing.T) {
 func TestSlicesLabel(t *testing.T) {
 	row := HistoryRow{rec: models.CrawlRecord{SlicesDone: 314, SlicesPlanned: 320}}
 	assert.Equal(t, "314/320", row.SlicesLabel())
-}
-
-func TestResumedOnlyReportsWhenSet(t *testing.T) {
-	assert.True(t, HistoryRow{rec: models.CrawlRecord{Resumed: true}}.Resumed())
-	assert.False(t, HistoryRow{rec: models.CrawlRecord{Resumed: false}}.Resumed())
 }

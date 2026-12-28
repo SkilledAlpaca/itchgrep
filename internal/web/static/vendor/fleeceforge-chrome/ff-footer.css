@@ -1,0 +1,28 @@
+/* FleeceForge chrome: footer band. Stays dark in both themes. Needs ff-tokens.css. */
+.foot{--f-bg:var(--hfoot);--f-ink:var(--hink);--f-soft:var(--fink);--f-head:var(--hlink);--f-rule:var(--hrule);--f-focus:var(--hfocus);--f-tile:var(--hink);
+  background:var(--f-bg);color:var(--f-soft);border-top:1px solid var(--f-rule);font-size:.95rem;line-height:1.5;text-align:left}
+.foot-in,.foot-base{width:var(--ff-wrap);margin-inline:auto}
+.foot-in{display:grid;gap:2rem;padding-block:clamp(2.25rem,5vw,3.25rem) clamp(1.75rem,4vw,2.5rem)}
+.foot p,.foot h2,.foot ul{margin:0}
+/* The footer lockup repeats the apex header brand (logo tile, wordmark, tagline) in the same styling. The footer is dark in both themes, so the header's peach and cream tokens hold contrast here too. */
+.foot-brand{display:flex;align-items:center;gap:.85rem;width:fit-content;max-width:100%;min-width:0;border-radius:.9rem;color:var(--hink);text-decoration:none}
+.foot-brand .logo{display:block;flex:none;width:4.25rem;height:4.25rem;padding:.25rem;background:var(--hink);border-radius:.9rem;box-shadow:0 0 0 2px var(--hpeach)}
+.foot-brand .logo img{display:block;width:100%;height:100%}
+.foot-brand .brand-text{display:flex;flex-direction:column;align-items:flex-start;min-width:0;overflow-wrap:anywhere}
+.foot-brand .brand-name{font-size:1.6rem;font-weight:800;letter-spacing:.01em;line-height:1.15;color:var(--hink)}
+.foot-brand .brand-name .forge{color:var(--hpeach)}
+.foot-brand .brand-tag{margin-top:.2rem;padding-left:.6rem;border-left:3px solid var(--hpeach);font-family:Georgia,"Times New Roman",serif;font-style:italic;font-size:1rem;line-height:1.3;color:var(--htag)}
+.foot a.foot-brand:focus-visible{outline:3px solid var(--f-focus);outline-offset:3px;border-radius:.9rem}
+@media (hover:hover){.foot-brand:hover .logo{filter:brightness(1.06)}}
+.foot-nav{display:grid;gap:1.75rem}
+.foot-head{margin-bottom:.45rem;font-family:var(--sans);font-size:.875rem;font-weight:800;line-height:1.4;letter-spacing:.02em;color:var(--f-head)}
+.foot ul{list-style:none;padding:0}
+.foot li{display:flex;flex-wrap:wrap;align-items:center;gap:0 .55rem}
+.foot-nav a{display:inline-flex;align-items:center;min-height:2.25rem;color:var(--f-ink);text-decoration:none;text-underline-offset:.22em}
+.foot-tagged{font-size:.75rem;font-weight:800;line-height:1.4;padding:.05rem .5rem;border:1.5px solid var(--f-soft);border-radius:999px;color:var(--f-soft)}
+.foot a:focus-visible{outline:2px solid var(--f-focus);outline-offset:2px;border-radius:3px}
+@media (hover:hover){.foot-nav a:hover{color:var(--f-head);text-decoration:underline}}
+.foot-base{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.35rem 2rem;padding-block:1.15rem 1.5rem;border-top:1px solid var(--f-rule);font-size:.85rem}
+@media (min-width:34em){.foot-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:1.5rem}}
+@media (min-width:56em){.foot-in{grid-template-columns:minmax(0,1fr) minmax(0,1.9fr);gap:3rem}}
+@media (forced-colors:active){.foot-brand .logo{box-shadow:none;outline:1px solid CanvasText}}

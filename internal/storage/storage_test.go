@@ -5,6 +5,7 @@ import (
 	"itchgrep/pkg/money"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,12 +139,40 @@ func TestCheckpointFromAnOlderSchemaIsRejected(t *testing.T) {
 	// for the 40% of the catalog collected before the change.
 	useTempDir(t)
 
-	stale := Checkpoint{Version: CheckpointVersion - 1, Assets: testAssets(), TotalAssets: 108697}
+	stale := Checkpoint{Version: MinCheckpointVersion - 1, Assets: testAssets(), TotalAssets: 108697}
 	require.NoError(t, writeJSON(CheckpointFileName, stale))
 
 	_, _, err := GetCheckpoint()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "schema version")
+}
+
+func TestCheckpointFromTheAssetsOnlyEraStillLoads(t *testing.T) {
+	// Versions 3 and 4 predate the phased crawl. Their assets carry no Kind,
+	// which reads as an asset, and the only fields added since are meaningful
+	// for games alone, so an asset restored from one is exactly what a fresh
+	// crawl would have collected. The Phase field they lack reads as assets.
+	for _, v := range []int{3, 4} {
+		useTempDir(t)
+		old := Checkpoint{Version: v, Assets: testAssets(), DoneSlices: []string{"root"}, TotalAssets: 108697}
+		require.NoError(t, writeJSON(CheckpointFileName, old))
+
+		got, _, err := GetCheckpoint()
+		require.NoError(t, err, "version %d", v)
+		assert.Len(t, got.Assets, 2)
+		assert.Equal(t, PhaseAssets, got.PhaseOrAssets(), "a checkpoint with no phase is an assets checkpoint")
+	}
+}
+
+func TestCheckpointRoundTripsItsPhaseAndCatalogTotal(t *testing.T) {
+	useTempDir(t)
+
+	require.NoError(t, PutCheckpoint(Checkpoint{Phase: PhaseGames, CatalogTotal: 1_900_000, Assets: testAssets()}))
+
+	got, _, err := GetCheckpoint()
+	require.NoError(t, err)
+	assert.Equal(t, PhaseGames, got.PhaseOrAssets())
+	assert.EqualValues(t, 1_900_000, got.CatalogTotal)
 }
 
 func TestDeleteCheckpointIsIdempotent(t *testing.T) {
@@ -265,7 +294,11 @@ func TestEnsureWritableSucceedsOnAWritableDirectory(t *testing.T) {
 	// The probe file must not be left behind for a caller to trip over later.
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	assert.Empty(t, entries, "EnsureWritable must remove its own probe file")
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{publishLockFileName}, names, "EnsureWritable must remove its own probe file; the publish lock it checks stays")
 }
 
 func TestEnsureWritableCreatesTheDataDirectory(t *testing.T) {
@@ -511,4 +544,96 @@ func TestPutHistoryCapsAtTheNewestEntries(t *testing.T) {
 	require.Len(t, got, maxHistoryEntries)
 	assert.EqualValues(t, 10, got[0].Indexed, "oldest surviving entry is the 11th written")
 	assert.EqualValues(t, maxHistoryEntries+9, got[len(got)-1].Indexed, "the newest entry is always kept")
+}
+
+func TestUpdateLatestHistoryRewritesOnlyTheNewestRecord(t *testing.T) {
+	useTempDir(t)
+	require.NoError(t, PutHistory(models.CrawlRecord{Indexed: 1}))
+	require.NoError(t, PutHistory(models.CrawlRecord{Indexed: 2}))
+
+	require.NoError(t, UpdateLatestHistory(func(r *models.CrawlRecord) { r.GamesIndexed = 180000 }))
+
+	got, err := GetHistory()
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.EqualValues(t, 0, got[0].GamesIndexed)
+	assert.EqualValues(t, 180000, got[1].GamesIndexed)
+	assert.EqualValues(t, 2, got[1].Indexed, "the rest of the record is untouched")
+}
+
+func TestUpdateLatestHistoryWithNoHistoryIsANoOp(t *testing.T) {
+	// A games-only resume can run on a volume whose history file is gone; it
+	// has no record to amend and must not invent one.
+	useTempDir(t)
+
+	called := false
+	require.NoError(t, UpdateLatestHistory(func(*models.CrawlRecord) { called = true }))
+	assert.False(t, called)
+	got, err := GetHistory()
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestStatsFromBeforeGamesLoadWithNoGames(t *testing.T) {
+	// A stats.json written before games were indexed has neither new key.
+	dir := useTempDir(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, StatsFileName), []byte(`{"Indexed":96903,"Catalogue":108585}`), 0o644))
+
+	got, err := GetStats()
+	require.NoError(t, err)
+	assert.EqualValues(t, 96903, got.Indexed)
+	assert.EqualValues(t, 108585, got.Catalog)
+	assert.Zero(t, got.GamesIndexed)
+	assert.Zero(t, got.GamesCatalog)
+}
+
+func TestTagUpdatedStampRoundTripsAndStaysOutOfOldFiles(t *testing.T) {
+	useTempDir(t)
+	stamp := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, PutTags([]models.Tag{{Slug: "a", Count: 1, Updated: stamp}, {Slug: "b", Count: 2}}))
+
+	got, _, err := GetTags()
+	require.NoError(t, err)
+	assert.True(t, got[0].Updated.Equal(stamp))
+	assert.True(t, got[1].Updated.IsZero())
+	raw, err := os.ReadFile(filepath.Join(Dir(), TagsFileName))
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(raw), "Updated"), "a zero stamp is omitted, so a pre-games reader sees the old shape")
+}
+
+func genreGames() []models.Asset {
+	return []models.Asset{
+		{GameId: "g1", Title: "Game 1", Kind: models.KindGames, Genre: "Puzzle", Tags: []string{"2d"}},
+		{GameId: "g2", Title: "Game 2", Kind: models.KindGames, Genre: "Role Playing"},
+		{GameId: "a1", Title: "Pack", Kind: models.KindAssets, Tags: []string{"fonts"}},
+	}
+}
+
+func TestPublishedAssetsCarryTheirGenreAsATag(t *testing.T) {
+	useTempDir(t)
+	games := genreGames()
+
+	require.NoError(t, PutAssets(games))
+
+	assert.Nil(t, games[1].Tags, "the caller's list is left as it was")
+	got, err := GetAssets()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"2d", "puzzle"}, got[0].Tags)
+	assert.Equal(t, []string{"rpg"}, got[1].Tags)
+	assert.Equal(t, []string{"fonts"}, got[2].Tags)
+}
+
+func TestAssetsPublishedBeforeGenresWereTagsGetThemOnRead(t *testing.T) {
+	dir := useTempDir(t)
+	old := `[{"GameId":"g1","Title":"Game 1","Kind":"games","Genre":"Shooter","Tags":["3d"]}]`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, DataFileName), []byte(old), 0o600))
+
+	got, err := GetAssets()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"3d", "shooter"}, got[0].Tags)
+
+	require.NoError(t, PutAssets(got))
+	again, err := GetAssets()
+	require.NoError(t, err)
+	assert.Equal(t, got, again, "reading and writing again changes nothing")
 }

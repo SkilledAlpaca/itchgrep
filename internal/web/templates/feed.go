@@ -96,7 +96,7 @@ func NewFeed(f Filters, assets []models.Asset, rates money.Rates, newestCrawl ti
 			// stable, dereferenceable identifier this site already has for
 			// the asset, and it is also where "read more" should send you.
 			ID:      a.Link,
-			Title:   a.Title,
+			Title:   displayTitle(a.Title),
 			Author:  atomAuthor{Name: a.Author},
 			Updated: formatAtomTime(a.FirstSeen),
 			Link:    atomLink{Rel: "alternate", Href: a.Link},
@@ -128,14 +128,14 @@ func formatAtomTime(t time.Time) string {
 func feedTitle(f Filters, likeTitle string) string {
 	var parts []string
 	if f.Query != "" {
-		parts = append(parts, `"`+f.Query+`"`)
+		parts = append(parts, "“"+f.Query+"”")
 	}
 	if len(f.Tags) > 0 {
 		parts = append(parts, strings.Join(f.Tags, " + "))
 	}
 	if f.Like != "" {
 		if likeTitle != "" {
-			parts = append(parts, "similar to "+likeTitle)
+			parts = append(parts, "similar to "+displayTitle(likeTitle))
 		} else {
 			// An id that matched nothing - a stale or hand-edited link -
 			// still needs a title; naming the id keeps it distinguishable
@@ -146,6 +146,9 @@ func feedTitle(f Filters, likeTitle string) string {
 	if f.Author != "" {
 		parts = append(parts, "by "+f.Author)
 	}
+	if f.HasRange() {
+		parts = append(parts, f.RangeLabel())
+	}
 	if f.Price != "" {
 		parts = append(parts, priceFilterLabel(f.Price))
 	}
@@ -153,9 +156,9 @@ func feedTitle(f Filters, likeTitle string) string {
 		parts = append(parts, "without "+strings.Join(f.NotTags, " + "))
 	}
 	if len(parts) == 0 {
-		return "ITCHGREP — new assets"
+		return "itchgrep — New Assets"
 	}
-	return "ITCHGREP — " + strings.Join(parts, ", ")
+	return "itchgrep — " + strings.Join(parts, ", ")
 }
 
 // feedSummary is an entry's body: the description, with the price appended so
@@ -163,9 +166,34 @@ func feedTitle(f Filters, likeTitle string) string {
 // since it is the more interesting sentence and readers tend to truncate long
 // summaries from the end.
 func feedSummary(f Filters, a models.Asset, rates money.Rates) string {
-	price := priceLabel(f, a, rates)
+	price := feedPriceLabel(f, a, rates)
 	if a.Description == "" {
 		return price
 	}
 	return a.Description + " — " + price
+}
+
+// feedPriceLabel is the price as a feed entry quotes it: itch.io's own string,
+// unchanged, because a feed reader is an echo of the listing and not a page
+// with a layout to keep consistent. Free and pay-what-you-want read as they do
+// on a card, and a converted figure carries the approximation sign.
+func feedPriceLabel(f Filters, asset models.Asset, rates money.Rates) string {
+	if asset.Free() {
+		if asset.PayWhatYouWant {
+			return "Name your price"
+		}
+		return "Free"
+	}
+	shown := asset.Price
+	if f.Currency != "" {
+		if parsed, ok := money.Parse(asset.Price); ok {
+			if converted, ok := rates.Convert(parsed, f.Currency); ok {
+				shown = "≈ " + converted.Display
+			}
+		}
+	}
+	if asset.PayWhatYouWant {
+		return shown + "+"
+	}
+	return shown
 }

@@ -33,8 +33,10 @@ import (
 	"itchgrep/pkg/models"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"itchgrep/internal/logging"
@@ -56,6 +58,10 @@ const (
 	// FirstSeenFileName is the persistent id -> first-seen map; see
 	// FirstSeenMap.
 	FirstSeenFileName = "firstseen.json"
+	// IndexStaleFileName is a marker, not data: its presence says the published
+	// index and assets.json may disagree and the index has to be rebuilt from
+	// assets.json. See MarkIndexStale.
+	IndexStaleFileName = "index-stale"
 
 	// IndexDirName is the published bleve index. stagingIndexDirName is where a
 	// new one is built; it lives alongside so that publishing is a rename
@@ -83,7 +89,7 @@ func pathTo(name string) string { return filepath.Join(Dir(), name) }
 // EnsureWritable verifies this process can actually write to Dir(), by
 // creating and removing a small probe file. Meant to be called before any
 // expensive work starts - a crawl that discovers an unwritable /data only at
-// buildIndex, after fetching for six hours, has wasted the entire run on a
+// BuildIndex, after fetching for six hours, has wasted the entire run on a
 // fault that a one-file probe would have caught in milliseconds. See
 // cmd/dataservice's fetchAndStoreAssets, which calls this first.
 //
@@ -107,6 +113,134 @@ func EnsureWritable() error {
 	}
 	if err := os.Remove(name); err != nil {
 		return fmt.Errorf("data directory %s not writable by this process (uid %d): removing probe file %s: %w", dir, os.Getuid(), name, err)
+	}
+	// Every writer takes the publish lock, which needs this file read-write. One
+	// a root rebuild-index made earlier is owned by root and refuses this
+	// process, and the crawl would find that out only at its publish, hours in.
+	// Opened without truncating or locking, so a lock someone holds is not
+	// disturbed.
+	lockPath := pathTo(publishLockFileName)
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return fmt.Errorf("data directory %s: the publish lock file %s cannot be opened for writing by this process (uid %d), so no crawl or rebuild could publish; a rebuild-index run as root probably created it, so fix its owner (chown %d %s): %w", dir, lockPath, os.Getuid(), os.Getuid(), lockPath, err)
+	}
+	lock.Close()
+	return nil
+}
+
+// MarkIndexStale records that the published index may not match assets.json, so
+// that the next start rebuilds it from assets.json. A publish that wrote the
+// new index and then failed to write assets.json leaves exactly that, and if
+// the repair on the spot fails too, this is what carries the need across the
+// restart.
+func MarkIndexStale(reason string) error {
+	return writeAtomic(IndexStaleFileName, []byte(reason+"\n"))
+}
+
+// indexStaleAttemptLine is appended to the marker once for each start that tried
+// to repair it, so a repair that keeps failing can be given up on.
+const indexStaleAttemptLine = "repair attempted"
+
+// NoteIndexStaleAttempt records that a start is about to try repairing the
+// marked index, and returns how many starts have now tried, this one included.
+// The marker's own reason stays as it was.
+func NoteIndexStaleAttempt() (int, error) {
+	data, err := os.ReadFile(pathTo(IndexStaleFileName))
+	if err != nil && !os.IsNotExist(err) {
+		return 0, err
+	}
+	attempts := strings.Count(string(data), indexStaleAttemptLine+"\n") + 1
+	data = append(data, []byte(indexStaleAttemptLine+"\n")...)
+	if len(data) == len(indexStaleAttemptLine)+1 {
+		data = append([]byte("marker lost\n"), data...)
+	}
+	return attempts, writeAtomic(IndexStaleFileName, data)
+}
+
+// indexFilePrefix starts the marker line that names the index file a webserver
+// could not open. The dataservice compares it with the file now published, so a
+// marker about an index a later publish has already replaced is dropped rather
+// than acted on.
+const indexFilePrefix = "index-file: "
+
+// IndexFileID names one index file for the marker: the device and inode of its
+// bolt file. A publish renames a new directory into place, so a new index is a
+// new inode; the file a webserver holds open keeps its own, so its number cannot
+// be reused while that process lives.
+func IndexFileID(fi os.FileInfo) string {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+	}
+	return ""
+}
+
+// MarkIndexUnopenable is what the webserver writes when opening the index
+// panicked: the file is locked by the process that cannot use it, so the
+// dataservice's own open times out and reads that as a healthy index in use. fi
+// is the bolt file the open panicked on; the marker records it (IndexFileID) so
+// a publish that replaces the index outdates the marker (IndexStaleObsolete).
+//
+// An existing marker is left as it is, and reported as done: a publish's own
+// marker has no file named and is acted on whatever is published, so replacing
+// it would lose that.
+func MarkIndexUnopenable(reason string, fi os.FileInfo) error {
+	if err := os.MkdirAll(Dir(), 0o755); err != nil {
+		return err
+	}
+	body := reason + "\n"
+	if fi != nil {
+		if id := IndexFileID(fi); id != "" {
+			body += indexFilePrefix + id + "\n"
+		}
+	}
+	f, err := os.OpenFile(pathTo(IndexStaleFileName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		if os.IsExist(err) {
+			return nil
+		}
+		return err
+	}
+	_, werr := f.WriteString(body)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	return werr
+}
+
+// IndexStaleObsolete reports whether the marker names an index file other than
+// the one published now: a webserver could not open that file, and a publish has
+// replaced it since. A marker that names no file is never obsolete.
+func IndexStaleObsolete() bool {
+	data, err := os.ReadFile(pathTo(IndexStaleFileName))
+	if err != nil {
+		return false
+	}
+	var want string
+	for _, line := range strings.Split(string(data), "\n") {
+		if id, ok := strings.CutPrefix(line, indexFilePrefix); ok {
+			want = id
+		}
+	}
+	if want == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(IndexPath(), "store", "root.bolt"))
+	if err != nil {
+		return false
+	}
+	return IndexFileID(fi) != want
+}
+
+// IndexMarkedStale reports whether MarkIndexStale left a marker behind.
+func IndexMarkedStale() bool {
+	_, err := os.Stat(pathTo(IndexStaleFileName))
+	return err == nil
+}
+
+// ClearIndexStale removes the marker once the index has been rebuilt.
+func ClearIndexStale() error {
+	if err := os.Remove(pathTo(IndexStaleFileName)); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }
@@ -301,17 +435,36 @@ func renameCorruptAside(name string) {
 // PutAssets writes the asset list. The dataservice writes this last, after the
 // index is published, so its timestamp is what the webserver watches to decide
 // a new dataset is ready.
-func PutAssets(assets []models.Asset) error { return writeJSON(DataFileName, assets) }
+//
+// Each game's genre is written as one of its tags (models.Asset.WithGenreTag).
+// The page readings (GameTagsFileName) are merged into the games' tags the same
+// way (ApplyGameTags). The list is copied first, so the caller's own is left as
+// it was.
+func PutAssets(assets []models.Asset) error {
+	tagged := slices.Clone(assets)
+	models.AddGenreTags(tagged)
+	ApplyGameTags(tagged)
+	return writeJSON(DataFileName, tagged)
+}
 
 // GetAssets returns the published asset list. A missing file means nothing
 // has ever published on this volume - see the callers in cmd/dataservice and
 // internal/cache, which both treat that as "start from nothing" rather than
 // as a fault.
+//
+// Each game's genre is among its tags even when the file was written before
+// that was done (models.Asset.WithGenreTag), so a rebuilt index and a freshly
+// loaded cache both see the tag without a new crawl.
 func GetAssets() ([]models.Asset, error) {
 	var assets []models.Asset
 	if _, err := readJSON(DataFileName, &assets); err != nil {
 		return nil, err
 	}
+	models.AddGenreTags(assets)
+	// One copy of each tag string rather than one per game: with page readings
+	// a game carries about eight tags, and the list is held in memory by the
+	// webserver for its whole life.
+	models.Intern(assets)
 	return assets, nil
 }
 
@@ -326,6 +479,41 @@ func GetAssetsUpdateTime() (time.Time, error) {
 		return time.Time{}, fmt.Errorf("os.Stat: %w", err)
 	}
 	return fi.ModTime(), nil
+}
+
+// GetAssetsCrawled is when the published assets were crawled, as opposed to when
+// assets.json was last written: the games publish, the game details rebuild and
+// rebuild-index all write it again without crawling anything. The crawl time is
+// the latest of CrawledAt in stats.json, the newest history record's time and
+// firstseen.json's modification time, so data published before CrawledAt existed
+// reads as its last crawl, and a write that failed after a crawl is covered by
+// another record of the same crawl. When none is stored it is assets.json's
+// modification time, which is the whole answer on a volume with nothing else
+// recorded (a first publish). An error means nothing is published.
+func GetAssetsCrawled() (time.Time, error) {
+	written, err := GetAssetsUpdateTime()
+	if err != nil {
+		return time.Time{}, err
+	}
+	var crawled time.Time
+	if s, err := GetStats(); err == nil {
+		crawled = s.CrawledAt
+	}
+	if history, err := GetHistory(); err == nil && len(history) > 0 {
+		if when := history[len(history)-1].When; when.After(crawled) {
+			crawled = when
+		}
+	}
+	// firstseen.json is written by a crawl's publish and by nothing else, right
+	// after assets.json, so it still dates a crawl whose stats and history writes
+	// were lost to a kill.
+	if fi, err := os.Stat(pathTo(FirstSeenFileName)); err == nil && fi.ModTime().After(crawled) {
+		crawled = fi.ModTime()
+	}
+	if crawled.IsZero() {
+		return written, nil
+	}
+	return crawled, nil
 }
 
 // PutTags caches the discovered tag universe. Discovery costs several hundred
@@ -441,6 +629,22 @@ func GetFirstSeen() (FirstSeenMap, error) {
 	return m, nil
 }
 
+// UpdateLatestHistory applies fn to the newest history record and rewrites the
+// file. The games phase runs after the assets publish has already recorded its
+// crawl, and amends that record rather than appending a second one for the
+// same crawl. A no-op when there is no history.
+func UpdateLatestHistory(fn func(*models.CrawlRecord)) error {
+	history, err := GetHistory()
+	if err != nil {
+		return err
+	}
+	if len(history) == 0 {
+		return nil
+	}
+	fn(&history[len(history)-1])
+	return writeJSON(HistoryFileName, history)
+}
+
 // maxHistoryEntries caps history.json at roughly two years of weekly crawls.
 // Unbounded, the file would grow forever for a service meant to run for years
 // - and nothing on /stats needs more than a couple of years of context.
@@ -484,11 +688,31 @@ func GetHistory() ([]models.CrawlRecord, error) {
 	return history, nil
 }
 
+// The phases of a crawl a checkpoint can belong to. The assets phase gates and
+// publishes first; the games phase runs afterwards against the dataset that
+// publish made live.
+const (
+	PhaseAssets = "assets"
+	PhaseGames  = "games"
+)
+
 // Checkpoint is a partially-complete crawl, written periodically so that a run
 // killed part way through is resumable instead of worthless. A full crawl is
 // ~6 hours and lives entirely in memory until it publishes.
 type Checkpoint struct {
-	Version     int // CheckpointVersion at the time of writing
+	Version int // CheckpointVersion at the time of writing
+
+	// Phase says which phase wrote the checkpoint. Empty (every checkpoint
+	// from before the phased crawl) means assets. A games checkpoint holds
+	// only games: the assets of that run are already published.
+	Phase string `json:",omitempty"`
+
+	// CatalogTotal is the games catalog size when a games checkpoint was
+	// taken, so a resumed games phase can still report it. Not compared on
+	// resume: the games catalog grows by thousands of entries a day, so an
+	// exact match would never hold.
+	CatalogTotal int64 `json:",omitempty"`
+
 	Assets      []models.Asset
 	DoneSlices  []string // Slice.Label() values already finished
 	MaxRootRank int64    // so slice-only assets keep ranking behind root-ranked ones
@@ -499,6 +723,12 @@ type Checkpoint struct {
 	// crawl finishes. Kept in the checkpoint rather than recomputed, since the
 	// slice that produced it will be marked done and never revisited.
 	Recency map[string]int64
+
+	// PagesFetched is the pages the phase had spent against its budget when the
+	// checkpoint was taken, restored on resume so a restart does not get a
+	// fresh budget. Absent from checkpoints written before it existed, which
+	// resume estimates from the entries they hold.
+	PagesFetched int64 `json:",omitempty"`
 }
 
 // CheckpointVersion is the schema of the assets a checkpoint carries. Bump it
@@ -513,7 +743,30 @@ type Checkpoint struct {
 //
 // 2: added Asset.Price.
 // 3: added Asset.PayWhatYouWant and Asset.InvRecency.
-const CheckpointVersion = 3
+// 4: added Asset.Kind and Asset.Genre; the crawl now covers two catalogs, so
+// a checkpoint from before that change cannot say which catalog each restored
+// entry belongs to.
+// 5: added Phase and CatalogTotal, for the phased crawl (assets publish, then
+// a bounded games phase). Nothing about an asset changed, so versions 3 and 4
+// still load: see MinCheckpointVersion.
+const CheckpointVersion = 5
+
+// MinCheckpointVersion is the oldest schema GetCheckpoint still accepts.
+// Versions 3 and 4 differ from 5 only in fields that matter for games - Kind
+// and Genre, and the Phase marker - and an asset restored from either is what
+// a fresh crawl would have collected: no Kind reads as an asset, and an
+// asset has no genre. Version 2 and below lack Price, which would read as
+// "free" (see the history above), so those stay rejected.
+const MinCheckpointVersion = 3
+
+// PhaseOrAssets is Phase with the empty value of older checkpoints read as
+// assets.
+func (c Checkpoint) PhaseOrAssets() string {
+	if c.Phase == "" {
+		return PhaseAssets
+	}
+	return c.Phase
+}
 
 // PutCheckpoint writes cp as the in-progress crawl's resumable state,
 // stamping it with the current CheckpointVersion.
@@ -532,9 +785,9 @@ func GetCheckpoint() (Checkpoint, time.Time, error) {
 	if err != nil {
 		return Checkpoint{}, time.Time{}, err
 	}
-	if cp.Version != CheckpointVersion {
+	if cp.Version < MinCheckpointVersion || cp.Version > CheckpointVersion {
 		return Checkpoint{}, time.Time{}, fmt.Errorf(
-			"checkpoint is schema version %d, this build writes %d", cp.Version, CheckpointVersion)
+			"checkpoint is schema version %d, this build reads %d to %d", cp.Version, MinCheckpointVersion, CheckpointVersion)
 	}
 	return cp, updated, nil
 }

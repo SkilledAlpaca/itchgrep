@@ -2,12 +2,12 @@ package cache
 
 import (
 	"cmp"
-	"itchgrep/internal/logging"
+	"context"
 	"itchgrep/pkg/models"
 	"itchgrep/pkg/money"
-	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -40,29 +40,55 @@ type engine struct {
 	// zero dollars and must still be paid.
 	free []bool
 
+	// kind is Asset.KindOrAsset() per asset: "assets" or "games", never empty.
+	// The ?kind= filter is a term equality, so a byte per asset beats the map
+	// the tags need.
+	kind []string
+	// games and assets are how many assets are in each catalog, counted at
+	// load: the tab counts of every view the filters leave whole.
+	games, assets int64
+
 	// Tags are interned: tagSlugs[id] is the slug, tagIDs the reverse. The
-	// vocabulary is a few hundred, so an id is a uint16, and each asset's ids
-	// are one run of tagList delimited by tagOff (tagOff[i]:tagOff[i+1]),
-	// sorted and without duplicates.
+	// vocabulary is about four thousand, and each asset's ids are one run of
+	// tagList delimited by tagOff (tagOff[i]:tagOff[i+1]), sorted and without
+	// duplicates.
 	tagSlugs []string
-	tagIDs   map[string]uint16
+	tagIDs   map[string]uint32
 	tagOff   []int32
-	tagList  []uint16
+	tagList  []uint32
 
 	// authorOf is the asset's author as an id into authorIDs (keyed by
 	// models.AuthorKey), 0 for none. Authors number in the tens of thousands.
 	authorOf  []uint32
 	authorIDs map[string]uint32
 
+	// tagWeight[id] is ln(1 + N/n) for a tag n of the N listings carry, so a rare
+	// tag says more about what a listing is than "pixel-art" does, and norm[i] is
+	// the length of listing i's weight vector. Both are what the similarity
+	// ranking needs (see similar.go), computed once here.
+	tagWeight []float64
+	norm      []float64
+
 	// orders holds the positions of every asset sorted by one key, for the four
 	// orderings that are not the data's own. Popularity is the data's own
 	// order (the list is sorted by it at refresh), so it needs no list.
 	//
-	// Each ends in the same tiebreak bleve applies: InvPopularity, then the
-	// order the assets were indexed in. Position in the data is both, because
-	// the data is stable-sorted by InvPopularity from the order of assets.json,
-	// which is the order the dataservice indexed them in.
+	// Each ends in InvPopularity, then the asset's position in the data. The
+	// data is stable-sorted by InvPopularity, so equally popular assets are in
+	// the order assets.json lists them, and that is the order of any tie here.
+	// It is not the order the search index breaks the same tie in: the index
+	// numbers a batch of documents in the order it happens to analyze them, which
+	// differs between builds. Equally ranked results answered from here are
+	// therefore the same after a rebuild of the same assets.json; the ones the
+	// index answers (a text search, see docMap) follow the index, and can change
+	// places when it is rebuilt.
 	orders [numOrders][]int32
+
+	// groups[k][p] numbers the distinct values of ordering k's own key in
+	// ascending order, so that two assets with equal keys share a group. The
+	// text search ranks ties by the index's document order, and needs to tell a
+	// tie from a difference.
+	groups [numOrders][]int32
 }
 
 type orderKind int
@@ -85,7 +111,8 @@ func buildEngine(data []models.Asset, rates money.Rates) *engine {
 		firstSeen: make([]int64, n),
 		usd:       make([]float64, n),
 		free:      make([]bool, n),
-		tagIDs:    make(map[string]uint16, 1024),
+		kind:      make([]string, n),
+		tagIDs:    make(map[string]uint32, 1024),
 		tagOff:    make([]int32, n+1),
 		authorOf:  make([]uint32, n),
 		authorIDs: make(map[string]uint32, n/4),
@@ -94,12 +121,18 @@ func buildEngine(data []models.Asset, rates money.Rates) *engine {
 	// Only needed while sorting; dropped afterwards.
 	titles := make([]string, n)
 	recency := make([]int64, n)
-	var ids []uint16
+	var ids []uint32
 	for i := range data {
 		a := &data[i]
 		titles[i] = strings.ToLower(strings.TrimSpace(a.Title))
 		e.usd[i], _ = a.PriceUSD(rates)
 		e.free[i] = a.Free()
+		e.kind[i] = a.KindOrAsset()
+		if e.kind[i] == models.KindGames {
+			e.games++
+		} else {
+			e.assets++
+		}
 		recency[i] = a.RecencyRank()
 		e.firstSeen[i] = a.FirstSeenUnix()
 
@@ -107,14 +140,7 @@ func buildEngine(data []models.Asset, rates money.Rates) *engine {
 		for _, t := range a.Tags {
 			id, ok := e.tagIDs[t]
 			if !ok {
-				if len(e.tagSlugs) > math.MaxUint16 {
-					// More tags than an id holds. The real vocabulary is a few
-					// hundred; refusing to build leaves every request on the
-					// search index, which is slower but right.
-					logging.Warning("More than %d distinct tags; the in-memory engine is disabled", math.MaxUint16)
-					return nil
-				}
-				id = uint16(len(e.tagSlugs))
+				id = uint32(len(e.tagSlugs))
 				e.tagIDs[t] = id
 				e.tagSlugs = append(e.tagSlugs, t)
 			}
@@ -134,9 +160,10 @@ func buildEngine(data []models.Asset, rates money.Rates) *engine {
 			e.authorOf[i] = id
 		}
 	}
+	e.weighTags(n)
 	prices := e.usd
 
-	sorted := func(less func(a, b int32) int) []int32 {
+	sorted := func(kind orderKind, less func(a, b int32) int) {
 		out := make([]int32, n)
 		for i := range out {
 			out[i] = int32(i)
@@ -148,13 +175,21 @@ func buildEngine(data []models.Asset, rates money.Rates) *engine {
 			// Equal on the key: popularity order, which is position.
 			return cmp.Compare(a, b)
 		})
-		return out
+		groups := make([]int32, n)
+		var group int32
+		for r, p := range out {
+			if r > 0 && less(out[r-1], p) != 0 {
+				group++
+			}
+			groups[p] = group
+		}
+		e.orders[kind], e.groups[kind] = out, groups
 	}
-	e.orders[orderTitle] = sorted(func(a, b int32) int { return strings.Compare(titles[a], titles[b]) })
-	e.orders[orderPrice] = sorted(func(a, b int32) int { return cmp.Compare(prices[a], prices[b]) })
-	e.orders[orderRecent] = sorted(func(a, b int32) int { return cmp.Compare(recency[a], recency[b]) })
+	sorted(orderTitle, func(a, b int32) int { return strings.Compare(titles[a], titles[b]) })
+	sorted(orderPrice, func(a, b int32) int { return cmp.Compare(prices[a], prices[b]) })
+	sorted(orderRecent, func(a, b int32) int { return cmp.Compare(recency[a], recency[b]) })
 	// Descending: a later FirstSeenUnix is a newer arrival.
-	e.orders[orderNew] = sorted(func(a, b int32) int { return cmp.Compare(e.firstSeen[b], e.firstSeen[a]) })
+	sorted(orderNew, func(a, b int32) int { return cmp.Compare(e.firstSeen[b], e.firstSeen[a]) })
 	return e
 }
 
@@ -183,27 +218,29 @@ type engineFilter struct {
 	// none is set when a filter can match nothing at all (a required tag no
 	// asset carries), so the pass can be skipped.
 	none bool
-	// req are the required tags (AND), excl the excluded ones (any), and any the
-	// ?like= source's tags (at least one of them).
-	req, excl, any []uint16
-	hasAny         bool
-	// skip is the position of the ?like= source, which is not its own
-	// neighbor; -1 for none.
-	skip      int
+	// req are the required tags (AND) and excl the excluded ones (any).
+	req, excl []uint32
+	// sim is the ?like= source's list of similar listings, nil for no such
+	// filter. A request that has one looks at those listings alone: the source
+	// is never in it, and nothing else is similar.
+	sim       *simList
 	author    uint32
 	hasAuthor bool
 	price     string
+	rng       bool
+	lo, hi    float64
+	kind      string
 	minFirst  int64
 }
 
 // pure reports whether nothing but MinFirstSeen narrows the catalog, which
 // makes the matches a prefix of an ordering and the pass unnecessary.
 func (f *engineFilter) pure() bool {
-	return len(f.req) == 0 && len(f.excl) == 0 && !f.hasAny && !f.hasAuthor && f.price == "" && f.skip < 0
+	return len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng && f.kind == ""
 }
 
-func (e *engine) filterFor(opts SearchOptions, likeTags []string, likeIdx int) *engineFilter {
-	f := &engineFilter{skip: -1, price: opts.Price, minFirst: opts.MinFirstSeen}
+func (e *engine) filterFor(opts SearchOptions, sim *simList) *engineFilter {
+	f := &engineFilter{sim: sim, price: opts.Price, kind: opts.resolvedKind(), minFirst: opts.MinFirstSeen, rng: opts.hasRange, lo: opts.usdLo, hi: opts.usdHi}
 	for _, t := range opts.Tags {
 		id, ok := e.tagIDs[t]
 		if !ok {
@@ -225,18 +262,10 @@ func (e *engine) filterFor(opts SearchOptions, likeTags []string, likeIdx int) *
 			f.none = true
 		}
 	}
-	if opts.Like != "" {
-		f.skip = likeIdx
-		f.hasAny = true
-		for _, t := range likeTags {
-			if id, ok := e.tagIDs[t]; ok {
-				f.any = append(f.any, id)
-			}
-		}
-		if len(f.any) == 0 {
-			// A source with no tags has nothing to be similar by.
-			f.none = true
-		}
+	if sim != nil && len(sim.pos) == 0 {
+		// A source with no tags has nothing to be similar by, and one with no
+		// close neighbor has nothing to show.
+		f.none = true
 	}
 	switch opts.Price {
 	case "", models.PricingFree, models.PricingPaid, models.PricingUnder5, models.PricingUnder20:
@@ -247,18 +276,31 @@ func (e *engine) filterFor(opts SearchOptions, likeTags []string, likeIdx int) *
 	return f
 }
 
+// kindOnly reports whether nothing but the catalog narrows the request, so each
+// catalog's match count is the one counted at load.
+func (f *engineFilter) kindOnly() bool {
+	return !f.none && f.minFirst == 0 && len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng
+}
+
 // matches reports whether asset i passes every filter. The conditions are
 // ordered cheapest and most selective first; they are all conjuncts, so the
 // order changes nothing but the time.
 func (e *engine) matches(f *engineFilter, i int) bool {
-	if i == f.skip {
-		return false
-	}
 	if f.minFirst > 0 && e.firstSeen[i] < f.minFirst {
 		return false
 	}
 	if f.hasAuthor && e.authorOf[i] != f.author {
 		return false
+	}
+	if f.kind != "" && e.kind[i] != f.kind {
+		return false
+	}
+	if f.rng {
+		// Inclusive at both ends, as the index's range is. Unreadable prices sit
+		// at models.UnknownPrice, above any ceiling a range can have.
+		if u := e.usd[i]; !(u >= f.lo && u <= f.hi) {
+			return false
+		}
 	}
 	switch f.price {
 	case "":
@@ -287,18 +329,6 @@ func (e *engine) matches(f *engineFilter, i int) bool {
 			return false
 		}
 	}
-	if f.hasAny {
-		found := false
-		for _, t := range f.any {
-			if slices.Contains(tags, t) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
 	for _, t := range f.excl {
 		if slices.Contains(tags, t) {
 			return false
@@ -316,44 +346,56 @@ func (e *engine) matches(f *engineFilter, i int) bool {
 // the match total and, when a sidebar is wanted, every match's tags; then a walk
 // down the requested ordering that stops once the page is full. The ordering
 // is a precomputed list, so no sort happens per request.
-func (c *Cache) searchEngine(opts SearchOptions) (res Results, handled bool, err error) {
-	c.cacheLock.RLock()
-	defer c.cacheLock.RUnlock()
-
-	if c.eng == nil || !engineServes(opts) {
+func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Results, handled bool, err error) {
+	if v.eng == nil || !engineServes(opts) {
 		return Results{}, false, nil
 	}
-	if c.data == nil {
+	if v.data == nil {
 		return Results{}, true, ErrNotReady
 	}
-	e := c.eng
+	e := v.eng
 
-	// The source asset's tags come from the data, as in the index path.
+	// The source is found in the data, as in the index path.
 	var likeTitle string
-	var likeTags []string
 	likeIdx := -1
+	likeNoTags := false
 	if opts.Like != "" {
-		idx, ok := c.dataMap[opts.Like]
+		idx, ok := v.dataMap[opts.Like]
 		if !ok {
 			return Results{}, true, nil
 		}
 		likeIdx = idx
-		likeTitle = c.data[idx].Title
-		likeTags = c.data[idx].Tags
+		likeTitle = v.data[idx].Title
+		likeNoTags = len(v.data[idx].Tags) == 0
 	}
 
 	// start < 0 and end < start cover page numbers large enough to overflow the
 	// multiplication; see browse.
-	start := (opts.Page - 1) * c.pageSize
+	start := (opts.Page - 1) * v.pageSize
 	if start < 0 {
-		return Results{LikeTitle: likeTitle}, true, nil
+		return Results{LikeTitle: likeTitle, LikeNoTags: likeNoTags}, true, nil
 	}
-	size := c.pageSize
+	size := v.pageSize
 	if opts.Limit > 0 {
 		size = opts.Limit
 	}
 
-	f := e.filterFor(opts, likeTags, likeIdx)
+	// The same filters are asked for again and again: the tabs, the tag pages,
+	// the pages of one list. The answer to one is a few hundred positions and a
+	// sidebar, so it is kept (see maxEngineHit) and the pass over the data is
+	// made once.
+	key := engineKey(opts, start, size)
+	if ent := v.hits.peek(key); ent != nil {
+		return Results{Total: ent.total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, Tags: ent.tags, Assets: v.assetsAt(ent.pos), Catalogs: ent.catalogs()}, true, nil
+	}
+
+	var sim *simList
+	if likeIdx >= 0 {
+		if sim, err = v.similar(ctx, likeIdx); err != nil {
+			return Results{}, true, err
+		}
+	}
+	f := e.filterFor(opts, sim)
 	order := e.order(opts.resolvedSort())
 	byLift := opts.filtered()
 	wantTags := !opts.NoFacets
@@ -362,15 +404,75 @@ func (c *Cache) searchEngine(opts SearchOptions) (res Results, handled bool, err
 	var positions []int32
 	var counts []int32
 
+	// The tab counts come from the one pass below. Counting the other catalog's
+	// matches means the pass tests its assets against the same filters, so the
+	// catalog is checked after them (kind) rather than before; with nothing but
+	// the catalog to filter on, the counts were made at load and the pass is not
+	// asked for them.
+	var cat *Catalogs
+	var assetsN, gamesN int64
+	countKinds := false
+	if opts.WantCatalogs {
+		switch {
+		case f.none:
+			cat = &Catalogs{}
+		case f.kindOnly():
+			cat = &Catalogs{Assets: e.assets, Games: e.games}
+		default:
+			countKinds = true
+		}
+	}
+	pass := f
+	if countKinds {
+		open := *f
+		open.kind = ""
+		pass = &open
+	}
+
 	switch {
 	case f.none:
 		// Nothing can match; the sidebar is empty too.
+	case f.sim != nil:
+		// A similarity list is a thousand listings at most, so the pass is over
+		// those and the ordering is made here rather than walked from a list of
+		// every listing.
+		var matched []int32
+		if wantTags {
+			counts = make([]int32, len(e.tagSlugs))
+		}
+		for _, p := range f.sim.byPos {
+			i := int(p)
+			if !e.matches(pass, i) {
+				continue
+			}
+			if countKinds {
+				if e.kind[i] == models.KindGames {
+					gamesN++
+				} else {
+					assetsN++
+				}
+				if f.kind != "" && e.kind[i] != f.kind {
+					continue
+				}
+			}
+			matched = append(matched, p)
+			if wantTags {
+				for _, t := range e.tagList[e.tagOff[i]:e.tagOff[i+1]] {
+					counts[t]++
+				}
+			}
+		}
+		total = int64(len(matched))
+		e.sortLike(matched, f.sim, opts.resolvedSort())
+		if start < total {
+			positions = matched[start:min(start+size, total)]
+		}
 	case f.pure() && opts.MinFirstSeen == 0 && !(wantTags && byLift):
 		// Everything matches. (byLift with nothing to filter on is a request
 		// that excludes a tag no asset carries: its sidebar is still ranked, and
 		// that needs the pass below.)
 		total = int64(e.n)
-	case f.pure() && opts.resolvedSort() == models.SortNew && !wantTags:
+	case f.pure() && opts.resolvedSort() == models.SortNew && !wantTags && !opts.WantCatalogs:
 		// A prefix of the newest-first ordering, and no sidebar to fill in.
 		total = int64(sort.Search(e.n, func(k int) bool { return e.firstSeen[order[k]] < opts.MinFirstSeen }))
 	default:
@@ -379,8 +481,18 @@ func (c *Cache) searchEngine(opts SearchOptions) (res Results, handled bool, err
 			counts = make([]int32, len(e.tagSlugs))
 		}
 		for i := 0; i < e.n; i++ {
-			if !e.matches(f, i) {
+			if !e.matches(pass, i) {
 				continue
+			}
+			if countKinds {
+				if e.kind[i] == models.KindGames {
+					gamesN++
+				} else {
+					assetsN++
+				}
+				if f.kind != "" && e.kind[i] != f.kind {
+					continue
+				}
 			}
 			bits[i>>6] |= 1 << (uint(i) & 63)
 			total++
@@ -410,40 +522,84 @@ func (c *Cache) searchEngine(opts SearchOptions) (res Results, handled bool, err
 		}
 	}
 
-	res = Results{Total: total, LikeTitle: likeTitle}
-	if positions == nil && start < total && size > 0 {
+	page := positions
+	if page == nil && start < total && size > 0 {
 		// The unfiltered shapes: the page is a slice of the ordering.
 		end := start + size
 		if end < start || end > total {
 			end = total
 		}
-		res.Assets = make([]models.Asset, 0, end-start)
+		page = make([]int32, 0, end-start)
 		for k := start; k < end; k++ {
 			i := k
 			if order != nil {
 				i = int64(order[k])
 			}
-			res.Assets = append(res.Assets, c.data[i])
-		}
-	} else {
-		res.Assets = make([]models.Asset, 0, len(positions))
-		for _, p := range positions {
-			res.Assets = append(res.Assets, c.data[p])
+			page = append(page, int32(i))
 		}
 	}
+	if countKinds {
+		cat = &Catalogs{Assets: assetsN, Games: gamesN}
+	}
+	res = Results{Total: total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, Assets: v.assetsAt(page), Catalogs: cat}
 
 	switch {
 	case !wantTags:
 	case !byLift:
-		res.Tags = c.tagCounts
+		res.Tags = v.tagCounts
 	default:
-		terms := make([]models.Tag, 0, len(counts))
-		for id, n := range counts {
-			if n > 0 {
-				terms = append(terms, models.Tag{Slug: e.tagSlugs[id], Count: int64(n)})
-			}
-		}
-		res.Tags = c.rankLift(terms, opts.Tags, total)
+		res.Tags = v.rankLift(e.countTags(counts), opts, total)
+	}
+	if len(page) <= maxEngineHit {
+		ent := &hitEntry{pos: page, total: total, tags: res.Tags}
+		ent.cat.Store(cat)
+		v.hits.put(key, ent)
 	}
 	return res, true, nil
+}
+
+// maxEngineHit is the most assets on a page whose answer the engine keeps. A
+// page is 36 or a few dozen (/new, /feed), so this only refuses a page size
+// nobody asked the site for, which would otherwise make entries as big as the
+// answer is long.
+const maxEngineHit = 200
+
+// engineKey names an engine answer by everything that shapes it: the filters
+// (the same as a text search's), which hits of them, and whether the sidebar
+// was asked for. A text search's key starts with its query, never with this
+// prefix, so the two share a cache without meeting.
+func engineKey(opts SearchOptions, start, size int64) string {
+	return "e\x00" + hitKey(opts) + strconv.FormatInt(start, 10) + "\x00" + strconv.FormatInt(size, 10) + "\x00" + strconv.FormatBool(opts.NoFacets) + strconv.FormatBool(opts.WantCatalogs)
+}
+
+// assetsAt is the assets at the given positions of the data.
+func (v *view) assetsAt(pos []int32) []models.Asset {
+	out := make([]models.Asset, 0, len(pos))
+	for _, p := range pos {
+		out = append(out, v.data[p])
+	}
+	return out
+}
+
+// countTags turns per-tag-id counts into tags, leaving out the tags nothing
+// matched, in id order.
+func (e *engine) countTags(counts []int32) []models.Tag {
+	terms := make([]models.Tag, 0, len(counts))
+	for id, n := range counts {
+		if n > 0 {
+			terms = append(terms, models.Tag{Slug: e.tagSlugs[id], Count: int64(n)})
+		}
+	}
+	return terms
+}
+
+// countMap is countTags keyed by slug.
+func (e *engine) countMap(counts []int32) map[string]int64 {
+	out := make(map[string]int64)
+	for id, n := range counts {
+		if n > 0 {
+			out[e.tagSlugs[id]] = int64(n)
+		}
+	}
+	return out
 }

@@ -1,10 +1,10 @@
 package web
 
 import (
-	"itchgrep/internal/logging"
 	"itchgrep/internal/web/templates"
 	"net/http"
 
+	"github.com/a-h/templ"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -20,6 +20,7 @@ import (
 // an unfiltered page, whose tag links point here so a crawler has a clean path
 // to follow instead of the query-string space.
 func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
+	setHTML(w)
 	raw := chi.URLParam(r, "slug")
 	// normalizeTag both validates (charset, length) and lowercases in one
 	// pass, so an unknown-shaped slug and an unknown-cased one are told apart
@@ -30,42 +31,75 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		// Covers both a typo/probe (normalizeTag empties it or HasTag misses)
 		// and a syntactically valid slug this dataset has simply never heard
 		// of - neither is a page worth a 301 to.
-		Handle404(w, r)
+		h.HandleNotFound(w, r)
 		return
 	}
 	if raw != slug {
 		// A real tag, just not in the one form worth indexing or bookmarking -
 		// canonicalize rather than serve two URLs for the same page.
-		http.Redirect(w, r, "/tag/"+slug, http.StatusMovedPermanently)
+		target := "/tag/" + slug
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		h.cacheable(w, h.lastModified())
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
 		return
 	}
 
 	filters := templates.Filters{Tags: []string{slug}, AllTags: r.URL.Query().Get(templates.MoreTagsParam) == "1"}
-	page, ok := pageParam(r)
+	page, ok := pageParam(r, h.cache.PageSize())
 	if !ok {
 		h.badPage(w, r, "/tag/"+slug)
 		return
 	}
 
-	if h.notModified(w, r) {
+	stamp, done := h.begin(w, r)
+	if done {
 		return
 	}
 
 	canonical := templates.BaseURL + "/tag/" + slug
-	results, err := h.find(filters, page, true)
+	release, err := h.heavy.acquire(r.Context(), filters.AllTags)
+	defer release()
+	var results templates.Results
+	if err == nil {
+		results, err = h.find(r.Context(), filters, page, true)
+	}
+	var tagPage templ.Component
+	var heavy []byte
+	if err == nil {
+		// Past the last page, "back to the first page" is this tag page, not the
+		// equivalent /?tags= query-string form.
+		results.FirstPageURL = "/tag/" + slug
+		results.TagPage = slug
+		tagPage = templates.LayoutHead(templates.PageTitle(filters, ""), templates.CanonicalLink(canonical), h.tagShell(filters, slug),
+			templates.Index(filters, results))
+		if filters.AllTags {
+			heavy, err = h.renderUnderSlot(r.Context(), tagPage)
+		}
+	}
 	if err != nil {
-		logging.Error("Error rendering /tag/%s: %s", slug, err)
+		logFailure("Error rendering /tag/"+slug, err)
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(statusFor(err))
-		templates.LayoutHead(templates.PageTitle(filters, ""), templates.CanonicalLink(canonical), h.searchShell(),
-			templates.Index(filters, templates.Results{Page: page})).Render(r.Context(), w)
+		w.WriteHeader(failStatus(w, err))
+		templates.LayoutHead(templates.PageTitle(filters, ""), templates.CanonicalLink(canonical), h.problemShell(h.tagShell(filters, slug)),
+			h.indexProblem(filters, err)).Render(r.Context(), w)
 		return
 	}
 
-	h.cacheableFor(w, page, results)
-	// Past the last page, "back to the first page" is this tag page, not the
-	// equivalent /?tags= query-string form.
-	results.FirstPageURL = "/tag/" + slug
-	templates.LayoutHead(templates.PageTitle(filters, ""), templates.CanonicalLink(canonical), h.searchShell(),
-		templates.Index(filters, results)).Render(r.Context(), w)
+	h.cacheableFor(w, stamp, page, results)
+	if heavy != nil {
+		writeHeavy(w, heavy)
+		return
+	}
+	tagPage.Render(r.Context(), w)
+}
+
+// tagShell is the search frame for /tag/{slug}. The page names its tag in a
+// visible h1 of its own (templates.TagHead), so the shell adds no hidden one.
+func (h *handler) tagShell(f templates.Filters, slug string) templates.Shell {
+	s := h.searchShell(f)
+	s.Heading = ""
+	s.Tag = slug
+	return s
 }

@@ -73,10 +73,10 @@ func (a Asset) RecencyRank() int64 {
 against a pointer receiver on `Cache`, which holds a mutex and must never be copied (`internal/cache/cache.go`):
 
 ```go
-func (c *Cache) Rates() money.Rates {
+func (c *Cache) current() *dataset {
 	c.cacheLock.RLock()
 	defer c.cacheLock.RUnlock()
-	return c.rates
+	return c.cur
 }
 ```
 
@@ -189,14 +189,14 @@ type Cache struct {
 	// ...
 }
 
-func (c *Cache) Rates() money.Rates {
+func (c *Cache) current() *dataset {
 	c.cacheLock.RLock()
 	defer c.cacheLock.RUnlock()
-	return c.rates
+	return c.cur
 }
 ```
 
-Many goroutines can hold an `RLock` (read lock) at once; a `Lock` (write lock) — used when `doRefresh` swaps the loaded dataset in — waits for every reader to finish first and excludes new ones until it's done. This is why `doRefresh` does all the slow work (reading files, opening the index) *before* taking the write lock, and holds it only for the instant of assignment (`internal/cache/cache.go`).
+Many goroutines can hold an `RLock` (read lock) at once; a `Lock` (write lock) — used when `doRefresh` swaps the loaded dataset in — waits for every reader to finish first and excludes new ones until it's done. The readers here hold the lock for one pointer read: the loaded data is an immutable `dataset` that `doRefresh` builds whole, in the background, before taking the write lock, and the write lock covers only the assignment of the new pointer (`internal/cache/cache.go`). A request copies the pointer and then holds no lock at all, so a refresh cannot stall it, and the old dataset stays valid for as long as any request still holds it.
 
 **`sync/atomic`** provides variables that many goroutines can read and update at once without a lock at all, for simple counters and single-value flags. `dataservice` uses `atomic.Bool` to guarantee only one crawl ever runs at a time (`cmd/dataservice/main.go`):
 
@@ -235,10 +235,10 @@ Calling `TrustProxyHeaders()` from anywhere in the program runs the inner functi
 
 ```go
 // internal/cache/cache.go
-func (c *Cache) HasRecency() bool {
+func (c *Cache) current() *dataset {
 	c.cacheLock.RLock()
 	defer c.cacheLock.RUnlock()
-	return c.hasRecency
+	return c.cur
 }
 ```
 

@@ -8,6 +8,8 @@
 package web
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"itchgrep/internal/cache"
@@ -23,6 +25,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/a-h/templ"
 )
 
 // fragmentMaxAge is how long a browser may reuse a rendered page without asking.
@@ -82,14 +86,41 @@ const maxAuthorLen = 120
 // rather than to restrain any real id.
 const maxGameIdLen = 32
 
-// maxPage bounds ?page=. No real result set is long enough to need it, and
-// without a cap (page-1)*pageSize overflows int64 for a large enough input,
-// wrapping negative and reaching the cache's slicing arithmetic as a negative
-// start/from - a panic, not a 400, for what is otherwise an ordinary
-// out-of-range request. cache.browse and cache.search each guard their own
-// arithmetic too, belt-and-braces, but this is the cheap rejection that keeps
-// a hostile page number from reaching the cache at all.
-const maxPage = 10000
+// maxCatalogEntries is the most results any list can hold: the largest catalog
+// the crawl can publish, with headroom. The games phase is bounded to 180,000
+// entries (GAMES_MAX_PAGES), and the asset catalog is about 130,000 at full
+// size, so 320,000 covers both together with room to grow. A page number past
+// what this needs is a page past the end, so ?page= is rejected beyond it.
+const maxCatalogEntries = 320000
+
+// maxPageFor bounds ?page= for pages of pageSize results: the last page of the
+// largest possible catalog. Without a cap (page-1)*pageSize overflows int64 for
+// a large enough input, wrapping negative and reaching the cache's slicing
+// arithmetic as a negative start/from - a panic, not a 400, for what is
+// otherwise an ordinary out-of-range request. cache.browse and cache.search
+// each guard their own arithmetic too, belt-and-braces, but this is the cheap
+// rejection that keeps a hostile page number from reaching the cache at all.
+// Lists answered by the search index stop far short of it (see
+// cache.MaxIndexResults); lists answered in memory page to the end, at the cost
+// of a slice per request, so this bounds nothing expensive.
+func maxPageFor(pageSize int64) int64 {
+	if pageSize < 1 {
+		pageSize = 1
+	}
+	return (maxCatalogEntries + pageSize - 1) / pageSize
+}
+
+// bodyCacheEntries and bodyCacheBytes bound the handler's rendered-body cache.
+// A full tag list is 2.2-2.4 MB (some 4,200 tags) and a feed a few tens of KB,
+// so 32 MB holds 13-15 distinct lists, or many more feeds; the entry cap keeps
+// small bodies from filling the map. 32 MB is under 2% of the container's 2 GB,
+// and the site has a handful of distinct lists (one per tab and filter that
+// the sidebar links to), so more room would only let a crawler of odd filter
+// combinations hold more memory; the bound stays.
+const (
+	bodyCacheEntries = 128
+	bodyCacheBytes   = 32 << 20
+)
 
 type handler struct {
 	cache *cache.Cache
@@ -113,6 +144,17 @@ type handler struct {
 
 	// build identifies the running release; see BuildID.
 	build string
+
+	// bodies keeps the rendered bodies that are the same for every request in a
+	// dataset generation: the tag list, the feed, and the sitemap.
+	bodies *bodyCache
+
+	// heavy bounds the full tag lists in flight, written or waiting to be (see
+	// heavyResponses).
+	heavy *heavyPlaces
+
+	// vocabState caches the tag names the "#" search resolves against.
+	vocabState
 }
 
 // NewHandler builds the handler every page route in cmd/webserver/main.go is
@@ -123,28 +165,48 @@ func NewHandler(cache *cache.Cache, crawlInterval time.Duration, m *metrics.Coun
 		crawlInterval: crawlInterval,
 		metrics:       m,
 		started:       time.Now(),
+		bodies:        newBodyCache(bodyCacheEntries, bodyCacheBytes),
+		heavy:         newHeavyPlaces(heavyResponses, heavyWait),
 		build:         BuildID(),
 	}
 }
 
 // cacheable marks a response as reusable by shared caches, and stamps it with
-// the dataset it was rendered from so revalidation works.
-func (h *handler) cacheable(w http.ResponseWriter) {
+// the validator it was begun under (see begin) so revalidation works.
+func (h *handler) cacheable(w http.ResponseWriter, stamp time.Time) {
+	if notLoaded(w, stamp) {
+		return
+	}
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d, s-maxage=%d", fragmentMaxAge, edgeMaxAge))
-	h.stampDataTime(w)
+	stampDataTime(w, stamp)
 }
 
 // cacheableBriefly is cacheable without the long edge lifetime, for a page that
 // is correct now and likely to be wrong after a publish: the page past the last
 // one, which a shorter result list turns from a real page into an error.
-func (h *handler) cacheableBriefly(w http.ResponseWriter) {
+func (h *handler) cacheableBriefly(w http.ResponseWriter, stamp time.Time) {
+	if notLoaded(w, stamp) {
+		return
+	}
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", fragmentMaxAge))
-	h.stampDataTime(w)
+	stampDataTime(w, stamp)
 }
 
-func (h *handler) stampDataTime(w http.ResponseWriter) {
-	if t := h.lastModified(); !t.IsZero() {
-		w.Header().Set("Last-Modified", t.UTC().Format(http.TimeFormat))
+// notLoaded marks a response uncacheable while no dataset has loaded, and reports
+// whether it did. Such a response has no validator to revalidate against, and a
+// shared cache holding it for a day would keep showing the not-ready site after
+// data arrives.
+func notLoaded(w http.ResponseWriter, stamp time.Time) bool {
+	if !stamp.IsZero() {
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	return true
+}
+
+func stampDataTime(w http.ResponseWriter, stamp time.Time) {
+	if !stamp.IsZero() {
+		w.Header().Set("Last-Modified", stamp.UTC().Format(http.TimeFormat))
 	}
 }
 
@@ -158,10 +220,41 @@ func (h *handler) lastModified() time.Time {
 	if data.IsZero() {
 		return data
 	}
+	// Never later than the clock: a file stamped in the future would otherwise
+	// send a Last-Modified in the future, which caches treat as invalid. The
+	// validator still moves forward with the clock, so no copy is held stale.
+	if now := time.Now(); data.After(now) {
+		data = now
+	}
 	if h.started.After(data) {
 		data = h.started
 	}
 	return data.Truncate(time.Second)
+}
+
+// begin starts a cacheable response: it lets the cache notice a newer publish,
+// reads the validator the response will carry, and answers a conditional request
+// that the validator satisfies (reported as done). It must come before the
+// handler reads anything from the cache.
+//
+// A refresh swaps the next dataset in whenever it finishes, which can be in the
+// middle of a request, so the order matters. A response built from some dataset N
+// and stamped with a validator read earlier is stamped N or older, which only
+// costs a client one more fetch when it revalidates. Stamped with one read
+// later, it could carry the next dataset's time over the previous dataset's page,
+// and every cache holding it would answer 304 for that page until the following
+// publish. Every cacheable handler therefore reads the validator here, first, and
+// uses that value for the 304 and for the 200 alike.
+func (h *handler) begin(w http.ResponseWriter, r *http.Request) (stamp time.Time, done bool) {
+	stamp = h.validator()
+	return stamp, h.notModified(w, r, stamp)
+}
+
+// validator is the first half of begin, for the two handlers that read the tag
+// names and the rates (parseSearch) before they can answer a conditional request.
+func (h *handler) validator() time.Time {
+	h.cache.EnsureFresh()
+	return h.lastModified()
 }
 
 // notModified answers a conditional request with 304 and reports whether it
@@ -170,13 +263,13 @@ func (h *handler) lastModified() time.Time {
 // revalidation may leave a little stale), and Last-Modified is the data time, so
 // a client whose copy is at least that new has the current page.
 //
-// The cache is brought up to date first. Otherwise a process that only ever
-// answered 304s would never notice a crawl had published, and clients would be
-// told their old copy was current indefinitely.
+// The cache has been brought up to date first (see begin). Otherwise a process
+// that only ever answered 304s would never notice a crawl had published, and
+// clients would be told their old copy was current indefinitely.
 //
 // An If-None-Match makes If-Modified-Since moot (RFC 9110), and this server
 // sends no ETag, so a request carrying one is never answered here.
-func (h *handler) notModified(w http.ResponseWriter, r *http.Request) bool {
+func (h *handler) notModified(w http.ResponseWriter, r *http.Request, stamp time.Time) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
@@ -184,9 +277,7 @@ func (h *handler) notModified(w http.ResponseWriter, r *http.Request) bool {
 	if since == "" || r.Header.Get("If-None-Match") != "" {
 		return false
 	}
-	h.cache.EnsureFresh()
-	data := h.lastModified()
-	if data.IsZero() {
+	if stamp.IsZero() {
 		return false
 	}
 	asked, err := http.ParseTime(since)
@@ -194,17 +285,17 @@ func (h *handler) notModified(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	// Last-Modified has one-second resolution; lastModified is already at it.
-	if data.After(asked) {
+	if stamp.After(asked) {
 		return false
 	}
 	// A 304 must not promise more than the 200 it stands for would. It cannot
 	// tell whether a later page is past the end of the results (that takes the
 	// search this path exists to skip), and a past-the-end page gets the short
 	// policy, so every later page revalidates under it.
-	if page, ok := pageParam(r); ok && page > 1 {
-		h.cacheableBriefly(w)
+	if page, ok := pageParam(r, h.cache.PageSize()); ok && page > 1 {
+		h.cacheableBriefly(w, stamp)
 	} else {
-		h.cacheable(w)
+		h.cacheable(w, stamp)
 	}
 	w.WriteHeader(http.StatusNotModified)
 	return true
@@ -214,7 +305,12 @@ func (h *handler) notModified(w http.ResponseWriter, r *http.Request) bool {
 // line in the masthead. Read per request rather than at startup, so the line
 // updates itself when a crawl publishes underneath a long-running process.
 func (h *handler) freshness() templates.Freshness {
-	return templates.NewFreshness(h.cache.DataUpdatedTime(), time.Now(), h.crawlInterval)
+	now := time.Now()
+	crawled := h.cache.CrawledTime()
+	if crawled.After(now) {
+		crawled = now
+	}
+	return templates.NewFreshness(crawled, now, h.crawlInterval)
 }
 
 func (h *handler) coverage() templates.Coverage {
@@ -239,26 +335,27 @@ func (h *handler) history() templates.History {
 // parameters a bad page is rejected rather than ignored: it is structural
 // rather than a preference, and quietly serving page 1 for ?page=abc would look
 // like the results had simply run out.
-func pageParam(r *http.Request) (int64, bool) {
+func pageParam(r *http.Request, pageSize int64) (int64, bool) {
 	p := r.URL.Query().Get("page")
 	if p == "" {
 		return 1, true
 	}
 	parsed, err := strconv.ParseInt(p, 10, 64)
-	if err != nil || parsed < 1 || parsed > maxPage {
+	if err != nil || parsed < 1 || parsed > maxPageFor(pageSize) {
 		return 0, false
 	}
 	return parsed, true
 }
 
-// Handle404 renders the site's styled 404 page with an HTTP 404 status
-// code. It is exported so cmd/webserver can wire it up as chi's NotFound
-// handler.
-func Handle404(w http.ResponseWriter, r *http.Request) {
+// HandleNotFound renders the site's styled 404 page with an HTTP 404 status
+// code. It is wired up as chi's NotFound handler. Never cached, so the index date
+// in its header is always read at the moment of the request.
+func (h *handler) HandleNotFound(w http.ResponseWriter, r *http.Request) {
+	setHTML(w)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNotFound)
-	component := templates.Layout("Not found — ITCHGREP", templates.Shell{Build: BuildID()}, templates.Error404())
-	component.Render(r.Context(), w)
+	shell := templates.Shell{Age: h.freshness(), Build: h.build, NotFound: true}
+	templates.Layout("Not Found — itchgrep", shell, templates.Error404()).Render(r.Context(), w)
 }
 
 // HandleIndex serves the full page, results included. Rendering the results
@@ -266,12 +363,14 @@ func Handle404(w http.ResponseWriter, r *http.Request) {
 // filtered URL shareable: the recipient gets the page they were sent, not an
 // empty one that then populates.
 func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
-	filters := parseFilters(r, h.cache.Rates())
+	setHTML(w)
+	stamp := h.validator()
+	filters, notes := h.parseSearch(r)
 
 	// Honored here too, not just on the fragment endpoint, so that the
 	// load-more link works with scripting off and so a deep-linked page of
 	// results survives being shared.
-	page, ok := pageParam(r)
+	page, ok := pageParam(r, h.cache.PageSize())
 	if !ok {
 		h.badPage(w, r, filters.ShareURL())
 		return
@@ -292,55 +391,120 @@ func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 	// It converges in one hop because the target is the output of PageURL, which
 	// parses back to the same filters (TestCanonicalURLIsAFixedPoint), and the
 	// comparison is against that exact string.
-	if canonical := filters.PageURL(page); canonical != requestedForm(r) {
+	//
+	// A search whose "#" words named no tag, or named too many, is the one
+	// exception: the canonical address has no room for the sentence that says
+	// so, and a redirect would swallow it. It renders in place with the
+	// message, and there is no loop because nothing redirects.
+	if canonical := filters.PageURL(page); len(notes.Lines) == 0 && canonical != requestedForm(r) {
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", fragmentMaxAge))
 		http.Redirect(w, r, canonical, http.StatusFound)
 		return
 	}
 
-	if h.notModified(w, r) {
+	if h.notModified(w, r, stamp) {
 		return
 	}
 
-	results, err := h.find(filters, page, true)
+	release, err := h.heavy.acquire(r.Context(), filters.AllTags)
+	defer release()
+	var results templates.Results
+	if err == nil {
+		results, err = h.find(r.Context(), filters, page, true)
+	}
+	var page1 templ.Component
+	var heavy []byte
+	if err == nil {
+		results.Notes = notes.Lines
+		// LayoutHead, not Layout: this is the one page a feed for the current
+		// filters makes sense on, so it carries the auto-discovery link every
+		// other page has no reason to.
+		page1 = templates.LayoutHead(templates.PageTitle(filters, results.LikeTitle), templates.FeedLink(filters, results.LikeTitle), h.searchShell(filters), templates.Index(filters, results))
+		if filters.AllTags {
+			heavy, err = h.renderUnderSlot(r.Context(), page1)
+		}
+	}
 	if err != nil {
 		// The page itself still renders - masthead, search box, filters - with
 		// the problem shown where the results would be. A visitor arriving
 		// while the index loads gets something they can retry from.
-		logging.Error("Error rendering index: %s", err)
+		logFailure("Error rendering index", err)
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(statusFor(err))
+		w.WriteHeader(failStatus(w, err))
 		// No results reached, so nothing is known about the ?like= source's
 		// title yet - the feed link falls back to describing the filter by
 		// id alone, the same way it would for an unknown one.
-		templates.LayoutHead(templates.PageTitle(filters, ""), templates.FeedLink(filters, ""), h.searchShell(), templates.Index(filters, templates.Results{Page: page})).Render(r.Context(), w)
+		templates.LayoutHead(templates.PageTitle(filters, ""), templates.FeedLink(filters, ""), h.problemShell(h.searchShell(filters)), h.indexProblem(filters, err)).Render(r.Context(), w)
 		return
 	}
 
-	h.cacheableFor(w, page, results)
-	// LayoutHead, not Layout: this is the one page a feed for the current
-	// filters makes sense on, so it carries the auto-discovery link every
-	// other page has no reason to.
-	templates.LayoutHead(templates.PageTitle(filters, results.LikeTitle), templates.FeedLink(filters, results.LikeTitle), h.searchShell(), templates.Index(filters, results)).Render(r.Context(), w)
+	h.cacheableFor(w, stamp, page, results)
+	if heavy != nil {
+		writeHeavy(w, heavy)
+		return
+	}
+	page1.Render(r.Context(), w)
+}
+
+// renderUnderSlot renders a page that lists the whole tag vocabulary (the
+// no-script "Show all tags" view) into memory under a search slot, which is
+// given back before the caller writes anything, so a slow client cannot hold
+// one. Rendering some 4,200 rows costs far more than counting them, and without
+// the slot a flood of different filters renders them all at once. The caller
+// holds no slot (find gave back its own), so this cannot wait on itself.
+func (h *handler) renderUnderSlot(ctx context.Context, c templ.Component) ([]byte, error) {
+	release, err := h.cache.AcquireSearchSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	var buf bytes.Buffer
+	if err := c.Render(ctx, &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // badPage renders the styled 400 for a malformed ?page= on a full-page route.
 // The status stays 400, so it still shows up as a client error, but the body is
 // the site's own page with a way back instead of a bare "Invalid page".
 func (h *handler) badPage(w http.ResponseWriter, r *http.Request, firstPage string) {
+	setHTML(w)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusBadRequest)
-	templates.Layout("Invalid page — ITCHGREP", h.shell(), templates.BadPage(firstPage)).Render(r.Context(), w)
+	templates.Layout("Invalid Page — itchgrep", h.shell(""), templates.BadPage(firstPage)).Render(r.Context(), w)
 }
 
-// shell is the page frame for every route that is not a result list.
-func (h *handler) shell() templates.Shell {
-	return templates.Shell{Age: h.freshness(), Coverage: h.coverage(), Build: h.build}
+// shell is the page frame for every route that is not a result list. current
+// is the nav item the page belongs to, or "" for a page that is not in the nav.
+func (h *handler) shell(current templates.Page) templates.Shell {
+	return templates.Shell{Age: h.freshness(), Coverage: h.coverage(), Current: current, Build: h.build}
 }
 
 // searchShell is the page frame for the routes built around a result list.
-func (h *handler) searchShell() templates.Shell {
-	return templates.Shell{Age: h.freshness(), Coverage: h.coverage(), Search: true, Build: h.build}
+// Every one names itself in a visually hidden h1: the front page "Search
+// itch.io", the rest "Search results". There is no visible headline above the
+// search box, so this is the page's only h1 (a tag page names itself in a
+// visible one instead).
+func (h *handler) searchShell(f templates.Filters) templates.Shell {
+	s := h.shell(templates.PageSearch)
+	s.Search = true
+	s.Home = f.Bare()
+	if s.Home {
+		s.Heading = "Search itch.io"
+	} else {
+		s.Heading = "Search Results"
+	}
+	return s
+}
+
+// problemShell gives a search page that could not show results an h1 of its
+// own, in case the shell left it without one.
+func (h *handler) problemShell(s templates.Shell) templates.Shell {
+	if s.Heading == "" {
+		s.Heading = "Search Results"
+	}
+	return s
 }
 
 // requestedForm is the request's own address in the shape Filters.PageURL
@@ -360,10 +524,14 @@ func requestedForm(r *http.Request) string {
 // work. The response carries HX-Push-Url so the address bar shows the shareable
 // /?... form rather than this endpoint.
 func (h *handler) HandleResults(w http.ResponseWriter, r *http.Request) {
+	setHTML(w)
 	h.stampBuild(w)
-	filters := parseFilters(r, h.cache.Rates())
+	// The same parse as the full page, so a "#" search does the same thing
+	// whichever path carries it. The address pushed below is the cleaned one.
+	stamp := h.validator()
+	filters, notes := h.parseSearch(r)
 
-	page, ok := pageParam(r)
+	page, ok := pageParam(r, h.cache.PageSize())
 	if !ok {
 		// A fragment, not a page: htmx swaps this into the results region
 		// (app.js lets a 400 through), where a full document would nest one.
@@ -373,9 +541,8 @@ func (h *handler) HandleResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pushed before the lookup, and regardless of how it goes: the address bar
-	// should reflect what was asked for, so that a search which failed because
-	// the index was still loading can be retried by reloading the page.
+	// Set before the lookup, and taken back if the lookup fails: the address bar
+	// follows what is shown, and a refused request shows nothing new.
 	//
 	// Set unconditionally rather than only for htmx requests. It is inert for
 	// anything else, and making the response vary by request header would force
@@ -387,40 +554,55 @@ func (h *handler) HandleResults(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("HX-Push-Url", filters.ShareURL())
 	}
 
-	if h.notModified(w, r) {
+	if h.notModified(w, r, stamp) {
 		return
 	}
 
-	results, err := h.find(filters, page, page == 1)
-	if err != nil {
-		logging.Error("Error fetching results: %s", err)
-		renderProblem(w, r, err)
+	release, err := h.heavy.acquire(r.Context(), filters.AllTags && page == 1)
+	defer release()
+	var results templates.Results
+	if err == nil {
+		results, err = h.find(r.Context(), filters, page, page == 1)
+	}
+	var fragment templ.Component
+	var heavy []byte
+	if err == nil {
+		results.Notes = notes.Lines
+		// Page 1 replaces the whole region, because changing a filter changes the
+		// sidebar counts and the controls as well as the cards. Later pages are
+		// appended to the existing list, so they are cards alone.
 		if page == 1 {
-			// The address was pushed above, so the search box's hidden fields
-			// must follow it even though the results did not load: a retry
-			// from the form would otherwise carry the previous filters.
-			templates.SearchFilters(filters, true).Render(r.Context(), w)
+			fragment = templates.ResultsFragment(filters, results)
+			if filters.AllTags {
+				heavy, err = h.renderUnderSlot(r.Context(), fragment)
+			}
+		} else {
+			fragment = templates.AssetPage(filters, results)
 		}
+	}
+	if err != nil {
+		logFailure("Error fetching results", err)
+		w.Header().Del("HX-Push-Url")
+		renderProblem(w, r, err)
 		return
 	}
 
-	h.cacheableFor(w, page, results)
-	// Page 1 replaces the whole region, because changing a filter changes the
-	// sidebar counts and the controls as well as the cards. Later pages are
-	// appended to the existing list, so they are cards alone.
-	if page == 1 {
-		templates.ResultsFragment(filters, results).Render(r.Context(), w)
+	h.cacheableFor(w, stamp, page, results)
+	if heavy != nil {
+		writeHeavy(w, heavy)
 		return
 	}
-	templates.AssetPage(filters, results).Render(r.Context(), w)
+	fragment.Render(r.Context(), w)
 }
 
 // generation is the token the sidebar fragment URL carries (v=): the data time
 // and the first characters of app.js's content fingerprint. Either changing
 // gives the fragment a new URL, so an edge copy rendered for the old data or the
-// old script is never handed to a page that expects the new.
-func (h *handler) generation() string {
-	return fmt.Sprintf("%d-%s", h.cache.DataUpdatedTime().Unix(), assetHashPrefix("app.js"))
+// old script is never handed to a page that expects the new. The data time is
+// the one of the dataset the page was built from (cache.Results.Dataset), never
+// older than it, so the fragment a page asks for is not older than the page.
+func generation(dataset time.Time) string {
+	return fmt.Sprintf("%d-%s", dataset.Unix(), assetHashPrefix("app.js"))
 }
 
 // assetHashPrefix is the first 8 characters of a static file's fingerprint, read
@@ -440,78 +622,176 @@ func assetHashPrefix(name string) string {
 
 // cacheableFor is cacheable for a page of results, with the short lifetime for
 // a page past the last (see cacheableBriefly).
-func (h *handler) cacheableFor(w http.ResponseWriter, page int64, results templates.Results) {
+func (h *handler) cacheableFor(w http.ResponseWriter, stamp time.Time, page int64, results templates.Results) {
 	if page > 1 && len(results.Assets) == 0 {
-		h.cacheableBriefly(w)
+		h.cacheableBriefly(w, stamp)
 		return
 	}
-	h.cacheable(w)
+	h.cacheable(w, stamp)
 }
 
-// HandleResultsTags serves /results/tags: the whole ranked sidebar list, for
-// the filters in the query string. The page leaves the rows past the head out
-// to stay small, and app.js fetches the list (replacing what it holds, so a
-// head from another data generation cannot leave duplicates) when the visitor
-// looks for a tag. A fragment of rows and nothing else, so an error is an empty
-// body with the honest status: the sidebar then simply has no more to offer.
-// The v parameter in the URL only keys the caches by data generation; the
-// answer is always the current one.
+// HandleResultsTags serves /results/tags: every tag the matches of the filters
+// in the query string carry, as list rows, for app.js to search while the
+// visitor types and to show under "Show all tags". The page itself holds only
+// the ten most used; this is the whole vocabulary, not the first 200 of it. A
+// fragment of rows and nothing else, so an error is an empty body with the
+// honest status. The v parameter in the URL only keys the caches by data
+// generation; the answer is always the current one.
 func (h *handler) HandleResultsTags(w http.ResponseWriter, r *http.Request) {
+	setHTML(w)
 	h.stampBuild(w)
+	stamp, done := h.begin(w, r)
+	if done {
+		return
+	}
 	filters := parseFilters(r, h.cache.Rates())
-
-	if h.notModified(w, r) {
-		return
-	}
-	results, err := h.find(filters, 1, true)
+	// A place first, then (inside the build) a slot, in that order always. Held
+	// until the body has been written, a hit on the body cache included, because
+	// a copy being written is as large as one being built.
+	release, err := h.heavy.acquire(r.Context(), true)
 	if err != nil {
-		logging.Error("Error fetching the tag tail: %s", err)
+		logFailure("Error fetching the tag list", err)
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(statusFor(err))
+		w.WriteHeader(failStatus(w, err))
+		return
+	}
+	defer release()
+	// The same list for every request with these filters until the next publish,
+	// and a large one (the whole vocabulary), so it is rendered once per
+	// generation and shared. The generation is read before the list is built, so
+	// the body is never older than the generation it is filed under, or than the
+	// stamp the response carries.
+	body, err := h.bodies.get(r.Context(), h.bodyGeneration(), "tags\x00"+filters.ShareURL(), func(ctx context.Context) ([]byte, error) {
+		tags, err := h.cache.TagCountsContext(ctx, searchOptions(filters, 1))
+		if err != nil {
+			return nil, err
+		}
+		// Rendering 4,200 rows is far more work than counting them, and holds
+		// megabytes. It takes a search slot, after the count has given back any
+		// it took, so a flood of different filters is refused rather than served
+		// all at once.
+		release, err := h.cache.AcquireSearchSlot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		var buf bytes.Buffer
+		if err := templates.TagRows(filters, tags).Render(ctx, &buf); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	})
+	if err != nil {
+		logFailure("Error fetching the tag list", err)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(failStatus(w, err))
 		return
 	}
 
-	h.cacheable(w)
-	templates.TagList(filters, results.Tags).Render(r.Context(), w)
+	h.cacheable(w, stamp)
+	writeHeavy(w, body)
 }
 
-// find runs the query and shapes the answer for the templates.
-func (h *handler) find(filters templates.Filters, page int64, facets bool) (templates.Results, error) {
-	found, err := h.cache.Find(cache.SearchOptions{
+// bodyGeneration names the dataset the rendered-body cache is valid for. Full
+// nanosecond resolution, so two publishes in one second never share it.
+func (h *handler) bodyGeneration() string {
+	return strconv.FormatInt(h.cache.DataUpdatedTime().UnixNano(), 10)
+}
+
+// parseSearch is parseFilters plus the "#" search: tag words in the text become
+// the tag filters, and what could not be honored comes back as sentences. The
+// text is only looked at when it holds a "#", so an ordinary search costs
+// nothing extra.
+func (h *handler) parseSearch(r *http.Request) (templates.Filters, searchNotes) {
+	filters := parseFilters(r, h.cache.Rates())
+	if !strings.Contains(filters.Query, "#") {
+		return filters, searchNotes{}
+	}
+	filters, notes, _ := applyHashTags(filters, h.vocabularyFor())
+	return filters, notes
+}
+
+// searchOptions is the query layer's reading of a set of filters.
+func searchOptions(filters templates.Filters, page int64) cache.SearchOptions {
+	return cache.SearchOptions{
 		Query:       filters.Query,
 		Tags:        filters.Tags,
 		ExcludeTags: filters.NotTags,
 		Author:      filters.Author,
 		Price:       filters.Price,
+		MinPrice:    filters.Min,
+		MaxPrice:    filters.Max,
+		Currency:    filters.Currency,
+		Kind:        filters.Kind,
 		Sort:        filters.Sort,
 		Like:        filters.Like,
 		Page:        page,
-		// A load-more page appends cards alone, so the facet (and the lift
-		// ranking over it) would be computed and thrown away. A full page
-		// render, even of page 2, still needs the sidebar.
-		NoFacets: !facets,
-	})
+	}
+}
+
+// find runs the query and shapes the answer for the templates. Everything the
+// answer says about the dataset (prices' rates, the controls it can honor, the
+// generation) comes from the dataset the results came from. The "show all tags"
+// list is counted by a second call and may come from a newer one: it names tags,
+// never assets.
+func (h *handler) find(ctx context.Context, filters templates.Filters, page int64, facets bool) (templates.Results, error) {
+	opts := searchOptions(filters, page)
+	// A load-more page appends cards alone, so the facet (and the lift ranking
+	// over it) would be computed and thrown away. A full page render, even of
+	// page 2, still needs the sidebar.
+	opts.NoFacets = !facets
+	// The tabs are drawn with the sidebar, and a load-more page draws neither.
+	opts.WantCatalogs = facets
+	found, err := h.cache.FindContext(ctx, opts)
 	if err != nil {
 		return templates.Results{}, err
 	}
+	var allTags []models.Tag
+	if facets && filters.AllTags {
+		// The no-script "Show all tags" page lists the whole vocabulary itself.
+		if allTags, err = h.cache.TagCountsContext(ctx, searchOptions(filters, 1)); err != nil {
+			return templates.Results{}, err
+		}
+	}
+	// The index serves at most cache.MaxIndexResults hits, so a list it answered
+	// stops there even when more matched.
+	var shownCap int64
+	reach := found.Total
+	if found.IndexAnswered && found.Total > cache.MaxIndexResults {
+		shownCap, reach = cache.MaxIndexResults, cache.MaxIndexResults
+	}
 	return templates.Results{
+		ShownCap:      shownCap,
+		AllTags:       allTags,
 		Assets:        found.Assets,
 		Total:         found.Total,
 		Tags:          found.Tags,
 		Page:          page,
-		Rates:         h.cache.Rates(),
-		Generation:    h.generation(),
-		HasRecency:    h.cache.HasRecency(),
-		HasPriceBands: h.cache.HasPriceBands(),
+		Rates:         found.Dataset.Rates,
+		Generation:    generation(found.Dataset.Updated),
+		HasRecency:    found.Dataset.HasRecencyFor(filters.Kind),
+		HasPriceBands: found.Dataset.HasPriceBands,
+		HasKind:       found.Dataset.HasKind,
+		HasGames:      found.Dataset.HasGames,
+		Catalogs:      catalogCounts(found.Catalogs),
 		// Computed from the totals rather than from whether this page came back
 		// full, so the last page of results does not trigger one more request
 		// that can only return nothing.
-		HasMore: page*h.cache.PageSize() < found.Total,
+		HasMore: page*h.cache.PageSize() < reach,
 		// LikeTitle threads the ?like= source asset's title from the search
 		// layer through to the chip row - see cache.Results.LikeTitle.
 		LikeTitle:       found.LikeTitle,
+		LikeNoTags:      found.LikeNoTags,
 		AnyWordFallback: found.AnyWordFallback,
 	}, nil
+}
+
+// catalogCounts is the tab counts as the templates take them.
+func catalogCounts(c *cache.Catalogs) *templates.CatalogCounts {
+	if c == nil {
+		return nil
+	}
+	return &templates.CatalogCounts{Assets: c.Assets, Games: c.Games}
 }
 
 // HandleNew serves /new: the newest arrivals the crawl has stamped a
@@ -523,29 +803,35 @@ func (h *handler) find(filters templates.Filters, page int64, facets bool) (temp
 // configured page size entirely: this page has no further page to request, so
 // its cap is a property of the page, not of pagination.
 func (h *handler) HandleNew(w http.ResponseWriter, r *http.Request) {
-	if h.notModified(w, r) {
+	setHTML(w)
+	stamp, done := h.begin(w, r)
+	if done {
 		return
 	}
-	found, err := h.cache.Find(cache.SearchOptions{
+	found, err := h.cache.FindContext(r.Context(), cache.SearchOptions{
 		MinFirstSeen: 1,
-		Sort:         models.SortNew,
-		Limit:        maxNewAssets,
-		Page:         1,
+		// Assets only: games enter and leave a popularity-bounded sample, so
+		// their FirstSeen means nothing. The crawl leaves it zero, and this
+		// keeps a dataset an earlier build stamped from listing them anyway.
+		Kind:  models.KindAssets,
+		Sort:  models.SortNew,
+		Limit: maxNewAssets,
+		Page:  1,
 		// This page has no sidebar - nothing ever reads Results.Tags here -
 		// so the facet bleve would otherwise compute over the whole match
 		// set is work with no reader.
 		NoFacets: true,
 	})
 	if err != nil {
-		logging.Error("Error rendering /new: %s", err)
+		logFailure("Error rendering /new", err)
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(statusFor(err))
-		templates.Layout("New — ITCHGREP", h.shell(), templates.ArrivalsPage(nil, h.cache.Rates(), h.freshness())).Render(r.Context(), w)
+		w.WriteHeader(failStatus(w, err))
+		templates.Layout("New — itchgrep", h.shell(templates.PageNew), templates.ArrivalsPage(nil, h.cache.Rates())).Render(r.Context(), w)
 		return
 	}
 
-	h.cacheable(w)
-	templates.Layout("New — ITCHGREP", h.shell(), templates.ArrivalsPage(found.Assets, h.cache.Rates(), h.freshness())).Render(r.Context(), w)
+	h.cacheable(w, stamp)
+	templates.Layout("New — itchgrep", h.shell(templates.PageNew), templates.ArrivalsPage(found.Assets, found.Dataset.Rates)).Render(r.Context(), w)
 }
 
 // HandleFeed serves /feed: an Atom document for the current filters.
@@ -555,39 +841,50 @@ func (h *handler) HandleNew(w http.ResponseWriter, r *http.Request) {
 // (MinFirstSeen: 1), newest first, capped rather than paged, because a feed
 // reader has no notion of "load more" to offer.
 func (h *handler) HandleFeed(w http.ResponseWriter, r *http.Request) {
+	h.cache.EnsureFresh()
 	filters := parseFilters(r, h.cache.Rates())
 
-	found, err := h.cache.Find(cache.SearchOptions{
-		Query:        filters.Query,
-		Tags:         filters.Tags,
-		ExcludeTags:  filters.NotTags,
-		Author:       filters.Author,
-		Price:        filters.Price,
-		Like:         filters.Like,
-		MinFirstSeen: 1,
-		Sort:         models.SortNew,
-		Limit:        maxFeedEntries,
-		Page:         1,
-		// An Atom feed has no sidebar either - see the same field on
-		// HandleNew above.
-		NoFacets: true,
+	// The same document for every request with these filters until the next
+	// publish, and feed readers poll, so it is built once per generation.
+	body, err := h.bodies.get(r.Context(), h.bodyGeneration(), "feed\x00"+filters.FeedURL(), func(ctx context.Context) ([]byte, error) {
+		found, err := h.cache.FindContext(ctx, cache.SearchOptions{
+			Query:        filters.Query,
+			Tags:         filters.Tags,
+			ExcludeTags:  filters.NotTags,
+			Author:       filters.Author,
+			Price:        filters.Price,
+			MinPrice:     filters.Min,
+			MaxPrice:     filters.Max,
+			Currency:     filters.Currency,
+			Like:         filters.Like,
+			MinFirstSeen: 1,
+			// Assets only, for the same reason as /new. Overrides ?kind=: a feed
+			// of arrivals has no games to offer.
+			Kind:  models.KindAssets,
+			Sort:  models.SortNew,
+			Limit: maxFeedEntries,
+			Page:  1,
+			// An Atom feed has no sidebar either - see the same field on
+			// HandleNew above.
+			NoFacets: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return templates.NewFeed(filters, found.Assets, found.Dataset.Rates, found.Dataset.Updated, found.LikeTitle).Render()
 	})
 	if err != nil {
-		logging.Error("Error rendering /feed: %s", err)
+		logFailure("Error rendering /feed", err)
 		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "Feed temporarily unavailable", statusFor(err))
-		return
-	}
-
-	body, err := templates.NewFeed(filters, found.Assets, h.cache.Rates(), h.cache.DataUpdatedTime(), found.LikeTitle).Render()
-	if err != nil {
 		// xml.Marshal on this struct only fails on a value it cannot encode,
-		// which nothing here supplies - but the response has already
-		// promised atom+xml, so a failure here must not fall through to
-		// writing one anyway.
-		logging.Error("Error encoding /feed: %s", err)
-		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "Feed temporarily unavailable", http.StatusInternalServerError)
+		// which nothing here supplies - but the response has already promised
+		// atom+xml, so a failure here must not fall through to writing one
+		// anyway; it is a plain 500 rather than the retryable 503.
+		status := http.StatusInternalServerError
+		if errors.Is(err, cache.ErrNotReady) || isBusy(err) {
+			status = failStatus(w, err)
+		}
+		http.Error(w, "Feed temporarily unavailable", status)
 		return
 	}
 
@@ -660,6 +957,16 @@ not:
 		f.Price = models.PricingUnder20
 	}
 
+	// The catalog split. Like the other enumerated parameters, an unknown value
+	// is dropped rather than rejected: it can only come from a stale or
+	// hand-edited URL, and "" (both catalogs) is the harmless reading.
+	switch q.Get("kind") {
+	case models.KindAssets:
+		f.Kind = models.KindAssets
+	case models.KindGames:
+		f.Kind = models.KindGames
+	}
+
 	switch q.Get("sort") {
 	case models.SortRelevance:
 		f.Sort = models.SortRelevance
@@ -681,6 +988,13 @@ not:
 	}
 
 	f.Currency = normalizeCurrency(q.Get("cur"), rates)
+
+	// A price range replaces the preset: when a hand-typed address carries both,
+	// the range wins and the preset is dropped, so the canonical address has
+	// one or the other. Ends that are not plain amounts are ignored. The amounts
+	// are in the selected currency, so the currency is read first (below) and
+	// the range is checked against nothing else here.
+	f = f.WithRange(q.Get("min"), q.Get("max"))
 
 	// The no-script "More tags" link. Display only; see Filters.AllTags.
 	f.AllTags = q.Get(templates.MoreTagsParam) == "1"
@@ -780,22 +1094,28 @@ func clampQuery(q string) string {
 // the request's - and hiding that behind 400 would keep it out of 5xx
 // monitoring, which is exactly the failure this exists to stop.
 func statusFor(err error) int {
-	if errors.Is(err, cache.ErrNotReady) {
+	if errors.Is(err, cache.ErrNotReady) || isBusy(err) {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusInternalServerError
 }
 
 // renderProblem answers a failed fetch with a rendered notice rather than a
-// bare error string. The status code stays honest - htmx is configured in the
-// layout to swap 503 responses, which it otherwise discards, so the page can
-// say what is wrong instead of silently rendering nothing.
+// bare error string. The status code stays honest. app.js does not swap a 503
+// into the page: it shows its own message with Try again and leaves the results
+// as they were, naming the kind of refusal from X-Itchgrep-Reason. The notice is
+// for a client that reads the body (a first load without a swap, or no script).
 func renderProblem(w http.ResponseWriter, r *http.Request, err error) {
+	setHTML(w)
 	// A transient failure must not be cached, least of all by a shared cache.
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(statusFor(err))
+	w.WriteHeader(failStatus(w, err))
 	if errors.Is(err, cache.ErrNotReady) {
 		templates.NotReady().Render(r.Context(), w)
+		return
+	}
+	if isBusy(err) {
+		templates.Busy().Render(r.Context(), w)
 		return
 	}
 	templates.SearchFailed().Render(r.Context(), w)
@@ -808,11 +1128,24 @@ func renderProblem(w http.ResponseWriter, r *http.Request, err error) {
 // visitor on the previous URL reading about-content; the links are plain
 // navigations now, so nothing sends an HX-Request here any more.
 func (h *handler) HandleAbout(w http.ResponseWriter, r *http.Request) {
-	if h.notModified(w, r) {
+	setHTML(w)
+	stamp, done := h.begin(w, r)
+	if done {
 		return
 	}
-	h.cacheable(w)
-	templates.Layout("About — ITCHGREP", h.shell(), templates.About()).Render(r.Context(), w)
+	h.cacheable(w, stamp)
+	templates.Layout("About — itchgrep", h.shell(templates.PageAbout), templates.About(h.freshness(), h.coverage())).Render(r.Context(), w)
+}
+
+// HandlePrivacy serves /privacy, the privacy policy.
+func (h *handler) HandlePrivacy(w http.ResponseWriter, r *http.Request) {
+	setHTML(w)
+	stamp, done := h.begin(w, r)
+	if done {
+		return
+	}
+	h.cacheable(w, stamp)
+	templates.Layout("Privacy Policy — itchgrep", h.shell(templates.PagePrivacy), templates.Privacy()).Render(r.Context(), w)
 }
 
 // HandleSaved serves /saved: the masthead around an empty grid that app.js
@@ -821,18 +1154,86 @@ func (h *handler) HandleAbout(w http.ResponseWriter, r *http.Request) {
 // other part of the server - so the response is the same document for every
 // request, cacheable exactly like the other static shells.
 func (h *handler) HandleSaved(w http.ResponseWriter, r *http.Request) {
-	if h.notModified(w, r) {
+	setHTML(w)
+	stamp, done := h.begin(w, r)
+	if done {
 		return
 	}
-	h.cacheable(w)
-	templates.Layout("Saved — ITCHGREP", h.shell(), templates.SavedPage()).Render(r.Context(), w)
+	h.cacheable(w, stamp)
+	templates.Layout("Saved — itchgrep", h.shell(templates.PageSaved), templates.SavedPage()).Render(r.Context(), w)
 }
 
 // HandleStats serves the public traffic page. It renders inside the
 // rate-limited route group like every other page, and it is cached far more
 // briefly than a result fragment - see statsMaxAge.
 func (h *handler) HandleStats(w http.ResponseWriter, r *http.Request) {
+	setHTML(w)
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", statsMaxAge))
 	traffic := templates.NewTraffic(h.metrics.Snapshot(), time.Now())
-	templates.Layout("Stats — ITCHGREP", h.shell(), templates.StatsPage(traffic, h.history())).Render(r.Context(), w)
+	templates.Layout("Stats — itchgrep", h.shell(templates.PageStats), templates.StatsPage(traffic, h.history(), h.coverage(), h.freshness())).Render(r.Context(), w)
+}
+
+// retryAfterSeconds is how long a client is told to wait before asking again
+// when the index has not loaded yet.
+const retryAfterSeconds = "30"
+
+// busyRetryAfterSeconds is the same for a search refused because every search
+// slot stayed taken (cache.ErrBusy): a burst clears in seconds, not minutes.
+const busyRetryAfterSeconds = "2"
+
+// isBusy reports whether err is the server declining work for want of capacity,
+// or the client having gone away: a 503 the visitor can retry, and not a fault
+// to count.
+func isBusy(err error) bool {
+	return errors.Is(err, cache.ErrBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// logFailure logs a failed lookup at the level it deserves. A client that went
+// away is not worth a line, and a refusal for capacity is the limit working,
+// so neither is logged as an error that pages someone.
+func logFailure(what string, err error) {
+	switch {
+	case errors.Is(err, context.Canceled):
+	case isBusy(err):
+		logging.Warning("%s: search capacity busy, asked the client to retry: %s", what, err)
+	default:
+		logging.Error("%s: %s", what, err)
+	}
+}
+
+// setHTML names the type of an HTML response. Left to net/http's sniffing, a
+// fragment that opens with an element the sniffer does not know (a list item,
+// an article) goes out as text/plain.
+func setHTML(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+}
+
+// failStatus is statusFor for a handler that is about to write the status: a
+// 503 also carries Retry-After, so a client or a crawler backs off for the
+// time a first load needs instead of retrying at once. X-Itchgrep-Reason says
+// which kind of refusal it is (busy, or loading for an index not yet built), so
+// app.js can word its message without reading the body. Call it before
+// WriteHeader, because headers set after are not sent.
+func failStatus(w http.ResponseWriter, err error) int {
+	status := statusFor(err)
+	if status == http.StatusServiceUnavailable {
+		if isBusy(err) {
+			w.Header().Set("Retry-After", busyRetryAfterSeconds)
+			w.Header().Set("X-Itchgrep-Reason", "busy")
+		} else {
+			w.Header().Set("Retry-After", retryAfterSeconds)
+			w.Header().Set("X-Itchgrep-Reason", "loading")
+		}
+	}
+	return status
+}
+
+// indexProblem is the notice a search page shows where its results would be.
+func (h *handler) indexProblem(f templates.Filters, err error) templ.Component {
+	switch {
+	case isBusy(err):
+		return templates.IndexBusy(f)
+	default:
+		return templates.IndexProblem(f, errors.Is(err, cache.ErrNotReady))
+	}
 }

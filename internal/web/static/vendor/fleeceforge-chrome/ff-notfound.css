@@ -1,0 +1,61 @@
+/* FleeceForge chrome: the shared 404 pattern (chrome/notfound.html). Tumbleweed lane, heading, one hint line, a button row. The pattern renders <main id="main" class="ff-notfound"> followed by the lane. Needs ff-tokens.css (and ff-base.css for .btn); the ball colors come from ff-tokens-product.css with fallbacks. */
+body:has(>main.ff-notfound){display:flex;flex-direction:column;min-height:100vh;min-height:100svh}
+.ff-notfound{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:2rem 1rem 1rem;text-align:center;color:var(--ink)}
+.ff-notfound h1{margin:0 0 1rem;font-size:2rem;line-height:1.15;text-wrap:balance}
+.ff-notfound p{margin:0 0 1.5rem;color:var(--ink-soft)}
+.ff-notfound-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:.75rem}
+/* Fleece tumbleweed (FleeceForge canonical). A fluffy ball rolls once across the page bottom, then repeats every 14 s. Pure CSS. */
+.fl-lane{--fl:72px;--fl-w:calc(var(--fl) * 1.47);--fl-d:calc(100vw + var(--fl-w));--fl-go:.6s;--fl-fill:var(--fleece-fill,#fffaf3);--fl-line:var(--fleece-line,#8a5a2e);--fl-curl:var(--fleece-curl,#9a6636);--fl-puff:rgba(138,90,46,.6);position:relative;width:100%;height:calc(var(--fl) * 1.6);overflow:hidden;pointer-events:none}
+@media (max-width:30em){.fl-lane{--fl:64px}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .fl-lane{--fl-puff:rgba(244,233,218,.55)}}
+:root[data-theme=dark] .fl-lane{--fl-puff:rgba(244,233,218,.55)}
+.fl-roll{position:absolute;bottom:0;right:1.25rem;width:var(--fl-w);height:var(--fl)}
+.fl-hop,.fl-squash{width:100%;height:100%}
+.fl-squash{transform-origin:50% 94%}
+.fl-ball{display:block;width:100%;height:100%;overflow:visible}
+.fl-ball .fl-edge{fill:var(--fl-line);stroke:var(--fl-line);stroke-width:3.2}
+.fl-ball .fl-wool{fill:var(--fl-fill)}
+.fl-ball .fl-curl{fill:none;stroke:var(--fl-curl);stroke-width:1.8;stroke-linecap:round}
+.fl-ball .fl-sl{fill:none;stroke:var(--fl-line);stroke-width:3.6;stroke-linecap:round}
+.fl-ball .fl-sf{fill:none;stroke:var(--fl-fill);stroke-width:1.6;stroke-linecap:round}
+.fl-ball .fl-spin{transform-box:view-box;transform-origin:32px 32px}
+.fl-puff{display:none;position:absolute;bottom:0;width:48px;height:22px;margin-left:-24px;border-radius:50%;background:radial-gradient(closest-side,var(--fl-puff),transparent);opacity:0;transform-origin:50% 100%}
+/* Landing points, as a fraction of the travel (.24 = 12% of the 14 s cycle) and the time they happen after the start. */
+.fl-p1{--fl-f:.24;--fl-t:1.68s}
+.fl-p2{--fl-f:.48;--fl-t:3.36s}
+.fl-p3{--fl-f:.72;--fl-t:5.04s}
+/* Without reduced-motion preference: roll. Otherwise the ball rests at the bottom right (the base rules above). */
+@media (prefers-reduced-motion:no-preference){
+  /* Rotation must equal distance / radius (radius is about .414 of --fl). Browsers without typed division get a width-bucketed turn count. */
+  .fl-lane{--fl-rot:2.6turn}
+  @media (min-width:600px){.fl-lane{--fl-rot:4turn}}
+  @media (min-width:900px){.fl-lane{--fl-rot:6turn}}
+  @media (min-width:1200px){.fl-lane{--fl-rot:7.5turn}}
+  @media (min-width:1600px){.fl-lane{--fl-rot:10.5turn}}
+  @supports (transform:rotate(calc(10px / 1px * 1deg))){.fl-lane{--fl-rot:calc(var(--fl-d) / (var(--fl) * .414) * 1rad)}}
+  .fl-roll,.fl-hop,.fl-squash,.fl-puff{animation-duration:14s;animation-iteration-count:infinite;animation-delay:var(--fl-go);animation-fill-mode:backwards;animation-timing-function:linear}
+  .fl-roll{right:auto;left:0;animation-name:fl-x}
+  .fl-hop{animation-name:fl-hop}
+  .fl-squash{animation-name:fl-squash}
+  .fl-ball .fl-spin{animation:fl-spin 14s linear var(--fl-go) infinite backwards}
+  .fl-puff{display:block;animation-name:fl-puff;animation-delay:calc(var(--fl-go) + var(--fl-t));animation-fill-mode:none;left:calc(var(--fl-w) * -1 + var(--fl-f) * var(--fl-d) + var(--fl) * .97)}
+}
+/* Roll in from the left edge to past the right edge in the first 7 s of the 14 s cycle, then wait off-screen. */
+@keyframes fl-x{0%{transform:translateX(calc(var(--fl-w) * -1))}50%,100%{transform:translateX(100vw)}}
+@keyframes fl-spin{0%{transform:rotate(0)}50%,100%{transform:rotate(var(--fl-rot))}}
+/* Three hops that land at 12%, 24%, 36% of the cycle, each lower than the last. */
+@keyframes fl-hop{0%{transform:translateY(0);animation-timing-function:cubic-bezier(.25,.6,.4,1)}6%{transform:translateY(-30px);animation-timing-function:cubic-bezier(.6,0,.75,.4)}12%{transform:translateY(0);animation-timing-function:cubic-bezier(.25,.6,.4,1)}18%{transform:translateY(-19px);animation-timing-function:cubic-bezier(.6,0,.75,.4)}24%{transform:translateY(0);animation-timing-function:cubic-bezier(.25,.6,.4,1)}30%{transform:translateY(-10px);animation-timing-function:cubic-bezier(.6,0,.75,.4)}36%,100%{transform:translateY(0)}}
+/* Soft squash on each landing. */
+@keyframes fl-squash{0%,10.8%{transform:scale(1)}11.5%{transform:scale(.96,1.05)}12%{transform:scale(1.16,.84)}13.4%,22.8%{transform:scale(1)}23.5%{transform:scale(.97,1.04)}24%{transform:scale(1.12,.88)}25.2%,34.8%{transform:scale(1)}36%{transform:scale(1.07,.94)}37%,100%{transform:scale(1)}}
+/* Dust puff: grows and fades over about half a second. */
+@keyframes fl-puff{0%{opacity:.85;transform:scale(.35)}4%,100%{opacity:0;transform:scale(1.7)}}
+/* Forced colors: draw the ball as outlines in system colors. */
+@media (forced-colors:active){
+  .fl-ball .fl-edge{fill:CanvasText;stroke:CanvasText}
+  .fl-ball .fl-wool{fill:Canvas}
+  .fl-ball .fl-curl{stroke:CanvasText}
+  .fl-ball .fl-sl{stroke:CanvasText}
+  .fl-ball .fl-sf{stroke:Canvas}
+  .fl-puff{display:none!important}
+}
+.fl-lane{align-self:stretch;width:auto}

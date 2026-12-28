@@ -102,6 +102,43 @@ func TestAPauseHoldsBackWorkersThatAlreadyHoldSlots(t *testing.T) {
 		"every worker but the one already through must wait out the cooldown")
 }
 
+func TestWorkersHeldByAPauseLeaveItSpacedNotAllAtOnce(t *testing.T) {
+	// Eight workers hold slots when a 429 lands. Each slot comes due during the
+	// pause, and all eight firing the instant it lifts is the burst that earns
+	// the next 429.
+	const interval = 30 * time.Millisecond
+	l := &rateLimiter{interval: interval}
+	var mu sync.Mutex
+	var fired []time.Time
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l.acquire()
+			mu.Lock()
+			fired = append(fired, time.Now())
+			mu.Unlock()
+		}()
+	}
+	time.Sleep(10 * time.Millisecond)
+	l.pause(l.epoch, 400*time.Millisecond)
+	lifts := l.pausedUntil
+	wg.Wait()
+
+	held, last := 0, time.Time{}
+	for _, at := range fired {
+		if !at.Before(lifts) {
+			held++
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	require.GreaterOrEqual(t, held, 6)
+	assert.GreaterOrEqual(t, last.Sub(lifts), time.Duration(held-1)*interval, "one slot each, so the last of them leaves that many intervals after the pause")
+}
+
 func TestPauseHoldsBackEveryWorker(t *testing.T) {
 	// The whole point of the global limiter: a 429 seen by one worker must
 	// pause the others, not just the one that saw it.

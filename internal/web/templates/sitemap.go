@@ -18,7 +18,7 @@ type sitemapURL struct {
 // because it is a genuine page; /results, /feed and every filtered /?... URL
 // are not, because robots.txt disallows query strings and this must not
 // advertise paths it tells crawlers to skip.
-var sitemapPages = []string{"/", "/about", "/stats", "/new"}
+var sitemapPages = []string{"/", "/about", "/privacy", "/stats", "/new"}
 
 // NewSitemap builds the sitemap document: the fixed pages above, plus one
 // /tag/{slug} entry per slug in tags. tags is expected to already be the

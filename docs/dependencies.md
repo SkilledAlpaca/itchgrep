@@ -27,11 +27,14 @@ Then run `go vet ./...` and, if `templ` version changed, re-read "The templ CLI"
 
 Dependabot (`.github/dependabot.yml`) opens at most two grouped pull requests a week: one for Go modules, covering both the application module and `tools/go.mod`, and one for the GitHub Actions versions. Review and merge them like any other change; CI runs on each. Docker base images are deliberately not covered (see [ADR 0006](architecture/decisions/0006-distroless-nonroot-digest-pinned.md)).
 
-`tools/go.mod` is a separate module that pins developer tools, currently `govulncheck`. Upgrade a tool there, not in the root `go.mod`:
+`tools/go.mod` is a separate module that pins developer and build tools, currently `govulncheck` and `esbuild`. Upgrade a tool there, not in the root `go.mod`:
 
 ```
 cd tools && go get -tool golang.org/x/vuln/cmd/govulncheck@latest && go mod tidy
+cd tools && go get -tool github.com/evanw/esbuild/cmd/esbuild@latest && go mod tidy
 ```
+
+`esbuild` runs only in `Dockerfile.webserver`, which builds it from this module (the versions and checksums in `tools/go.mod` and `tools/go.sum` are the pin) and uses it to strip comments and extra whitespace from `app.css`, `app.js`, and `width.js` in the image build. It is never part of the application's module graph or of the final image. CI scans the module with `govulncheck` (see [ci-cd.md](ci-cd.md)), and Dependabot proposes new versions with the rest of the Go modules. After a bump, build the image and look at the three served files before merging: the flags (`--minify-whitespace`, `--target=esnext`, `--charset=utf8`, `--legal-comments=inline`) must still change nothing but whitespace and comments.
 
 ### bleve's index format tie
 
@@ -47,6 +50,10 @@ The published search index (`index.bleve/` inside the shared `/data` directory) 
 - **Why vendored instead of loaded from a CDN:** removes a cross-origin request and its DNS/TLS/latency cost from every page load, keeps the page working with no outbound network access, and removes any risk of a CDN silently serving a different build than the one this project tested against.
 - **Refresh procedure:** documented in full in [`internal/web/static/VENDOR.md`](../internal/web/static/VENDOR.md) — download the new version's `dist/htmx.min.js`, replace the vendored file, confirm the new file's own `version:"..."` string matches what you meant to fetch, update the version note in `VENDOR.md`, then run the full test suite and manually exercise the search UI (htmx's breaking changes tend to show up as silent swap failures, not build errors).
 - **Exact original fetch URL:** unresolved — see [docs/open-questions.md](open-questions.md).
+
+## Vendored FleeceForge chrome kit
+
+`internal/web/static/vendor/fleeceforge-chrome/` holds the FleeceForge chrome kit (the shared header, theme toggle, and footer styles and scripts), copied byte for byte from the kit's published release and served at content-fingerprinted `/static/` paths like htmx. Its `manifest.json` names the kit version and a SHA-256 for each file, and `internal/web/static/vendor_test.go` fails the build if a copied file drifts from its hash or an unlisted file appears. To update it, copy the new release's files and manifest in together, change the pinned version in that test, and run the suite. `internal/web/static/VENDOR.md` has the details. It isn't a Go module and doesn't appear in `go.mod`.
 
 ## The templ CLI
 

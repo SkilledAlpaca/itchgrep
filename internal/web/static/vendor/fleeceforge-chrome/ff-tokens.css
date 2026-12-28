@@ -1,0 +1,30 @@
+/* FleeceForge chrome: core color tokens. Light is the default; dark applies from the system setting unless the toggle chose light,
+   or whenever the toggle chose dark (html[data-theme]). Keep the two dark blocks identical.
+   --h* and --fink are the header and footer band, which stays dark in both themes. */
+:root{
+  color-scheme:light;
+  --bg:#f7ecdc;--surface:#fffaf3;--line:#e3cfb3;--ink:#1f1612;--ink-soft:#4f3a2c;
+  --accent:#a8410f;--link:#8a3409;--btn:#a8410f;--btn-hover:#8a3409;--on-btn:#fff;--focus:#1f1612;
+  --surface2:#efe2cf;--muted:#6b5444;--control:#8a6f5a;--danger:#b3261e;--ok:#2f6b2f;--warn:#8a5a00;
+  --slab:Rockwell,"Roboto Slab","Zilla Slab","DejaVu Serif",Georgia,serif;--pixel:"Pixel Operator",ui-monospace,"Courier New",monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --hbg:#2a1f19;--hsurface:#3a2c24;--hline:#4a3a2f;--hink:#f7ecdc;--hsoft:#d8c9b6;--hhead:#1f1612;--hrule:#3b2f27;--fink:#d8c9b6;--hlink:#ffb27a;--hfocus:#ffc597;--hfoot:#1f1612;
+  --hpeach:#ffb27a;--htag:#e9dccb;
+  --flame-ember:#e8743b;--flame-amber:#f2a54a;--flame-light:#ffd09a;--flame-peach:#ffc597;
+  --h-weight:700;--h-tracking:-.005em;
+  --ff-wrap:min(72rem,100% - 2 * clamp(1rem,4vw,3rem));--wrap:var(--ff-wrap);--radius:1.25rem;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+  color-scheme:dark;
+  --bg:#1c1714;--surface:#251f1b;--line:#4a3e35;--ink:#efe4d6;--ink-soft:#cdbdab;
+  --accent:#e18159;--link:#f3aa86;--btn:#e18159;--btn-hover:#ee966e;--on-btn:#1f1612;--focus:#f7c0a2;
+  --surface2:#2f2722;--muted:#b8a796;--control:#8a7765;--danger:#f0907e;--ok:#a5c48e;--warn:#e3bb6a;
+  --hbg:#251f1b;--hsurface:#2f2722;--hline:#4a3e35;--hink:#f7ecdc;--hsoft:#d8c9b6;--hhead:#130f0d;--hrule:#4a3e35;--fink:#d8c9b6;--hlink:#f7c0a2;--hfocus:#f7c0a2;--hfoot:#130f0d;
+}}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#1c1714;--surface:#251f1b;--line:#4a3e35;--ink:#efe4d6;--ink-soft:#cdbdab;
+  --accent:#e18159;--link:#f3aa86;--btn:#e18159;--btn-hover:#ee966e;--on-btn:#1f1612;--focus:#f7c0a2;
+  --surface2:#2f2722;--muted:#b8a796;--control:#8a7765;--danger:#f0907e;--ok:#a5c48e;--warn:#e3bb6a;
+  --hbg:#251f1b;--hsurface:#2f2722;--hline:#4a3e35;--hink:#f7ecdc;--hsoft:#d8c9b6;--hhead:#130f0d;--hrule:#4a3e35;--fink:#d8c9b6;--hlink:#f7c0a2;--hfocus:#f7c0a2;--hfoot:#130f0d;
+}

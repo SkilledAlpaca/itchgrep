@@ -28,7 +28,10 @@ import (
 
 // FS holds the files served under /static/, at its root.
 //
-//go:embed app.css app.js htmx.min.js
+// vendor/fleeceforge-chrome is the pinned FleeceForge chrome kit, byte for
+// byte; see vendor_test.go for the check against its manifest.
+//
+//go:embed app.css app.js width.js htmx.min.js apple-touch-icon.png vendor/fleeceforge-chrome/*
 var FS embed.FS
 
 // hashLen is the number of hex characters kept from the SHA-256. 12 characters

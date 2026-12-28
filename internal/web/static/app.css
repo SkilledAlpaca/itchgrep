@@ -1,80 +1,48 @@
 /* itchgrep
  *
- * Replaces normalize.css + concrete.css, which were two CDN requests for a
- * generic classless theme this page then had to fight with inline styles.
+ * Built on the FleeceForge chrome kit vendored under
+ * vendor/fleeceforge-chrome/ (tokens, base type, the theme toggle, the skip
+ * link, the 404 pattern). Colors, fonts, the page width and the heading rules
+ * come from the kit's tokens; this file adds only what is specific to a search
+ * site. Both themes are driven by the kit alone: light by default, dark from
+ * the system setting unless html[data-theme=light], and dark whenever
+ * html[data-theme=dark]. There is no palette of itchgrep's own.
  *
- * Dark by default, light when the system asks for it. The accent is terminal
- * green: the tool is a grep over a catalog, and it should look like one.
+ * Sizes are in rem against the browser's 16px root. An earlier version set
+ * html { font-size: 62.5% } so that 1rem read as 10px; the kit assumes a 16px
+ * root, so every size here was converted by 0.625 and kept its pixel value.
+ *
+ * Token map from the old palette: --bg-raised and --bg-input are --surface,
+ * --border and --border-strong are --line, --border-control is --control,
+ * --text is --ink, --text-dim is --ink-soft, --text-faint is --muted,
+ * --accent-contrast is --on-btn, --accent-dim is --btn-hover. Link text uses
+ * --link and fills use --accent or --btn, as the kit does.
+ *
+ * Measured contrast (WCAG 2.x relative luminance, computed by script):
+ *   light  ink on bg 15.22, ink-soft on bg 9.11 and on surface2 8.33, muted on
+ *          bg 6.04 and on surface2 5.53, link on bg 6.98, accent on bg 5.25,
+ *          on-btn on btn 6.13, warn on bg 5.08, ok on bg 5.51, danger on bg
+ *          5.60, control border on bg 4.00 and on surface2 3.65, focus ring
+ *          on bg 15.22.
+ *   dark   ink on bg 14.16, ink-soft on bg 9.70 and on surface2 7.99, muted on
+ *          bg 7.62 and on surface2 6.28, link on bg 9.23, accent on bg 6.33,
+ *          on-btn on btn 6.33, warn on bg 9.80, ok on bg 9.21, danger on bg
+ *          7.61, control border on bg 4.15 and on surface2 3.42, focus ring
+ *          on bg 11.01.
+ *   band   cream on the dark band 15.22 light and 16.32 dark, soft cream
+ *          10.96 and 11.75, peach 10.07 and 10.80, footer link 10.07 and
+ *          11.81.
  */
 
 :root {
-  --bg: #14161a;
-  --bg-raised: #1c1f26;
-  --bg-input: #0f1116;
-  --border: #2b303b;
-  --border-strong: #3a4150;
-  /* Edge of an interactive control (inputs, select, segmented control, save
-   * button). WCAG 1.4.11 wants 3:1 against the surface, which --border and
-   * --border-strong, tuned as quiet dividers, do not reach. Measured against
-   * --bg / --bg-input: 3.84 / 4.01. */
-  --border-control: #6b7484;
-  --text: #e6e9ef;
-  /* Text tokens are chosen against --bg-raised, the dimmest surface they sit
-   * on. --text-dim reaches 7:1 (AAA) everywhere; --text-faint is the quiet
-   * register and stops at AA, 5.05 on --bg-raised and 5.55 on --bg. */
-  --text-dim: #a9b1be;
-  --text-faint: #868f9e;
-  --accent: #7ee787;
-  /* Hover fill for accent buttons; --accent-contrast on it is 7.46. */
-  --accent-dim: #3fb950;
-  --accent-contrast: #08130a;
-  --warn: #e3b341;
-  /* Height of the sticky .searchbar, so the sticky sidebar and the focus
-   * scroll offset can clear it. */
-  --searchbar-h: 7.4rem;
-  /* Search-activity grid. Level 0 is an outline only; levels 1-4 are fills.
-   * Each reaches 3:1 against --bg (WCAG 1.4.11), and adjacent levels differ
-   * by at least 1.37:1. Measured: border 3.84, then 3.36, 5.37, 8.59, 11.79. */
-  --activity-0-border: #6b7484;
-  --activity-1: #1b7a3a;
-  --activity-2: #2ea043;
-  --activity-3: #56c96b;
-  --activity-4: #7ee787;
-  --radius: 10px;
-  --gap: 1.4rem;
+  --gap: 0.875rem;
 
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f7f8fa;
-    --bg-raised: #ffffff;
-    --bg-input: #ffffff;
-    --border: #dfe3e9;
-    --border-strong: #c4cad4;
-    --border-control: #848d9c; /* 3.15 on --bg, 3.35 on white */
-    --text: #12151a;
-    --text-dim: #4a5160; /* 7.49 on --bg, 7.96 on white */
-    --text-faint: #687180; /* AA only: 4.64 on --bg, 4.93 on white */
-    /* 7.56 on --bg, 8.03 on white: link and accent text reach AAA. */
-    --accent: #105d26;
-    /* Hover fill: darker than --accent so hover is visible; white on it is 10.4. */
-    --accent-dim: #0b4a1e;
-    --accent-contrast: #ffffff;
-    /* Darker than the dark-theme amber: #e3b341 on white fails contrast.
-     * 7.44 on --bg, 7.91 on white. */
-    --warn: #6f4a00;
-    /* Inverted ramp: more searches is darker on a light page. Measured
-     * against --bg: border 3.64, then 3.09, 4.60, 6.64, 9.81. */
-    --activity-0-border: #7a8290;
-    --activity-1: #40a058;
-    --activity-2: #27813f;
-    --activity-3: #166630;
-    --activity-4: #0a4a21;
-
-    color-scheme: light;
-  }
+  /* FleeceForge radius scale: cards 1rem, controls 0.6 to 0.8rem, pills. The
+   * kit's own --radius (1.25rem) is for its large panels and is not used. */
+  --r-card: 1rem;
+  --r-ctl: 0.7rem;
+  --r-sm: 0.5rem;
+  --r-pill: 999px;
 }
 
 *,
@@ -84,54 +52,37 @@
 }
 
 html {
-  /* 62.5% of 16px = 10px, so 1rem = 10px and the rem sizes below read as px. */
-  font-size: 62.5%;
   -webkit-text-size-adjust: 100%;
-  /* Keyboard focus scrolls elements into view; without this they can land
-   * under the sticky search bar (WCAG 2.4.11 / 2.4.12). */
-  scroll-padding-top: calc(var(--searchbar-h) + 1rem);
+  /* Keyboard focus scrolls elements into view; the bottom margin keeps a
+   * focused control from landing under the floating Back to top button
+   * (WCAG 2.4.11). */
+  scroll-padding: 0.625rem 0 5rem;
 }
 
+/* A column, so the footer sits at the bottom of a short page and the 404 can
+ * fill the height between the band and the footer (the kit's 404 pattern
+ * relies on the same arrangement). */
 body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100svh;
   margin: 0;
   background: var(--bg);
-  color: var(--text);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    "Helvetica Neue", Arial, sans-serif;
-  font-size: 1.6rem;
-  line-height: 1.55;
+  color: var(--ink);
+  font-family: var(--sans);
   /* Infinite scroll appends to the page, so the scrollbar appearing partway
    * down would otherwise shift the whole grid sideways. */
   scrollbar-gutter: stable;
 }
 
+/* One container for every page (--ff-wrap, 72rem with a 1 to 3rem gutter), so
+ * the wordmark, the page title and the grid share a left edge. */
 main {
-  max-width: 132rem;
-  margin: 0 auto;
-  padding: 0 2rem 6rem;
-}
-
-/* The first focusable element on every page. Off-screen until focused, then
- * a solid accent button with a text-colored ring: the ring is 13:1 or better
- * against the page, well over the 3:1 a focus indicator needs. */
-.skip-link {
-  position: fixed;
-  top: 1rem;
-  left: 1rem;
-  z-index: 100;
-  padding: 0.9rem 1.6rem;
-  font-weight: 700;
-  color: var(--accent-contrast);
-  background: var(--accent);
-  border-radius: var(--radius);
-  text-decoration: none;
-  transform: translateY(-20rem);
-}
-
-.skip-link:focus {
-  transform: none;
-  outline: 3px solid var(--text);
-  outline-offset: 2px;
+  flex: 1 0 auto;
+  width: var(--ff-wrap);
+  margin-inline: auto;
+  padding-bottom: 3.75rem;
 }
 
 /* <main> is a script and fragment-link focus target only (tabindex -1), never
@@ -141,42 +92,74 @@ main:focus {
 }
 
 a {
-  color: var(--accent);
+  color: var(--link);
   text-decoration: none;
 }
 
-a:hover {
+a:focus-visible {
   text-decoration: underline;
 }
 
+a.btn:focus-visible {
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  a:hover {
+    text-decoration: underline;
+  }
+}
+
+/* Touch: no flash of the browser's own tap color, no double-tap-zoom delay,
+ * and a pressed state on the controls that have no hover on a phone. */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+a,
+button,
+summary,
+select,
+label,
+input {
+  touch-action: manipulation;
+}
+
+.cat-tab:not(.is-active):active {
+  background: var(--surface2);
+}
+
+.btn.load-more:active {
+  background: color-mix(in srgb, var(--btn) 22%, var(--surface));
+}
+
+.asset-similar:active,
+.asset-author:active,
+.history-more summary:active,
+.chart-numbers summary:active {
+  color: var(--ink);
+}
+
+input,
+select {
+  font-size: max(1rem, 16px);
+}
+
 /* Links inside a sentence are told apart from the text around them by more
- * than color (WCAG 1.4.1). Chips, nav buttons and cards are not running text
+ * than color (WCAG 1.4.1). Chips, nav items and cards are not running text
  * and keep their own affordances. */
-.prose a,
-.masthead-meta p a {
+.prose a {
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
 }
 
-/* Available to assistive technology, absent from the layout. Used where a
-   rounded figure is shown but the exact one still has to be reachable. */
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  white-space: nowrap;
+:focus-visible:where(:not(.btn)) {
+  border-radius: 0.35rem;
 }
 
 /* The browser's own [hidden] rule loses to any author display value, so a
@@ -188,165 +171,380 @@ a:hover {
 
 /* ---------------------------------------------------------------- header  */
 
-/* A sibling of <main>, not inside it, so it carries main's own width and
-   gutters to line up with the content below. */
-.masthead {
+/* One dark band in the kit's header pattern (ff-header.css): the wordmark and
+ * an italic tagline with the peach bar on the left, the nav with thin dividers,
+ * and the theme toggle on the right. The kit remaps --ink, --bg and friends
+ * inside .site-head, so the wordmark and the nav read correctly in both
+ * themes. Phones get the kit's two rows: brand and toggle, then the nav. */
+.site-head {
+  padding-top: env(safe-area-inset-top, 0);
+}
+
+.site-head .brand {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  border-radius: 0.5rem;
+}
+
+.site-head .brand-text {
+  gap: 0;
+}
+
+/* The link and the date line under it. The box keeps the height of both lines
+ * whether or not there is a date (no data yet, the 404 and 429 pages), so the
+ * logo never moves between pages and the band is the same height on all of
+ * them. */
+.brand-wrap {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 1rem 2rem;
-  max-width: 132rem;
-  margin: 0 auto;
-  padding: 2.8rem 2rem 1.8rem;
-}
-
-/* The wordmark and, beneath it, what the index behind it is: how recent, and
-   how complete. */
-.masthead-brand {
+  flex-direction: column;
+  align-items: flex-start;
   min-width: 0;
+  max-width: 100%;
+  min-height: 2.9rem;
 }
 
-/* The wordmark is the page's h1; the heading element carries the semantics and
- * the anchor inside it carries the styling. */
-.wordmark-heading {
+/* The kit gives the link a flex basis on phones, meant for the row; here the
+ * link is in a column and sizes to its content. */
+.site-head .brand-wrap .brand {
+  flex: none;
+}
+
+.indexed {
   margin: 0;
-  line-height: 1;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--hsoft);
+}
+
+.indexed-date {
+  position: relative; /* anchors the tip */
+  display: block;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0.25rem;
+  cursor: help;
+}
+
+/* A target of 24px without a taller header. */
+.indexed-date::before {
+  content: "";
+  position: absolute;
+  inset: 0 -0.375rem -0.5625rem;
 }
 
 .wordmark {
   display: inline-flex;
   align-items: baseline;
-  gap: 0.1rem;
-  margin: 0;
-  font-size: 3.2rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
+  gap: 0.0625rem;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
-  color: var(--text);
-}
-
-.wordmark:hover {
-  text-decoration: none;
+  font-size: min(1.75rem, 9.5vw);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: var(--hink);
 }
 
 .wordmark .mark-grep {
-  color: var(--accent);
+  color: var(--hpeach);
 }
 
 .wordmark .caret {
-  width: 1.1rem;
-  height: 2.2rem;
-  margin-left: 0.6rem;
-  background: var(--accent);
-  /* Three blinks, then solid: nothing blinks for more than 5 seconds
-   * (WCAG 2.2.2). */
-  animation: blink 1.2s steps(1) 3;
+  width: 0.36em;
+  height: 0.7em;
+  margin-left: 0.3em;
+  background: var(--hpeach);
 }
 
-@keyframes blink {
-  50% {
-    opacity: 0;
+/* The current page is a 3px peach bar under its label, as well as
+ * aria-current="page". */
+.site-head .nav a {
+  position: relative;
+}
+
+.site-head .nav a[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  left: 0.85rem;
+  right: 0.85rem;
+  bottom: 0.3rem;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--hpeach);
+}
+
+/* The saved count, filled in by app.js from localStorage. */
+.nav-count {
+  display: inline-block;
+  min-width: 1.4em;
+  margin-left: 0.35em;
+  padding: 0 0.4em;
+  font-size: 0.8125rem;
+  font-weight: 800;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--hhead);
+  background: var(--hpeach);
+  border-radius: 999px;
+}
+
+@media (max-width: 30em) {
+  .wordmark {
+    font-size: min(1.5rem, 9.5vw);
+  }
+
+  .brand-wrap {
+    flex: 1 1 12rem;
+    min-height: 2.625rem;
+  }
+
+  .site-head .nav a[aria-current="page"]::after {
+    left: 0.5rem;
+    right: 0.5rem;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .wordmark .caret {
-    animation: none;
-  }
+/* ------------------------------------------------------------ disclaimer  */
 
-  /* Rotation is the motion; the ring itself stays as the busy cue, dotted so
-   * it still reads as "working" when it is not turning. */
-  .spinner {
-    animation: none;
-    border-style: dotted;
-  }
+/* What itchgrep is and is not, at the foot of every page, with the index line
+ * (what it holds, when it was updated) above it. A soft filled panel the width
+ * of the content with the same thin border on all four sides, the card radius,
+ * and the info icon at the top left: one message, no accent on one side, no
+ * loud color. In full width view it keeps the shared 12px inset. */
+.note {
+  width: var(--ff-wrap);
+  margin: 0 auto;
+  padding: 0 0 2rem;
 }
 
-.masthead-meta {
-  /* A flex item defaults to min-width: auto and refuses to shrink below its
-   * longest line, which forced a horizontal scroll at 320px (WCAG 1.4.10). */
+.note-in {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+
+.note svg {
+  flex: none;
+  margin-top: 0.1875rem;
+  color: var(--muted);
+}
+
+.note-text {
   min-width: 0;
-  text-align: right;
-  font-size: 1.4rem;
-  color: var(--text-dim);
 }
 
-.masthead-meta p {
+.note p {
   margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--muted);
 }
 
-/* On a phone the stacked header pushed the first result below the fold. Drop
-   the tagline (the page itself says what it is) and the top padding; the
-   credit stays. */
-@media (max-width: 600px) {
-  .masthead {
-    padding-top: 1.2rem;
-  }
-
-  .masthead-tagline {
-    display: none;
-  }
+.note .index-note {
+  margin: 0 0 0.5rem;
+  color: var(--ink-soft);
 }
 
-/* These were faint uppercase text sitting under two lines of faint prose, which
-   made the only two navigable things in the header the least visible things in
-   it. Bordered targets instead: still quiet enough not to compete with the
-   search box, but unmistakably clickable. */
-.masthead-links {
+main.ff-notfound + .note {
+  padding-top: 1.5rem;
+}
+
+/* ---------------------------------------------------------------- footer  */
+
+/* The kit's footer band (ff-footer.css), laid out as the header is: the
+ * FleeceForge lockup on the left, the links and the credit on the right, space
+ * between. The lockup has no hover effect: the kit brightens its logo, and this
+ * file turns that off for the footer. */
+.foot-main {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.8rem;
-  justify-content: flex-end;
-  margin-top: 1rem;
-  font-size: 1.3rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem 2rem;
+  width: var(--ff-wrap);
+  margin-inline: auto;
+  padding-block: clamp(1.5rem, 4vw, 2.25rem);
 }
 
-.masthead-links a {
-  padding: 0.5rem 1.2rem;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.masthead-links a:hover,
-.masthead-links a:focus-visible {
-  border-color: var(--accent);
-  color: var(--accent);
+.foot a.foot-brand:focus-visible {
   text-decoration: none;
 }
 
-/* The age of the index. Faint by default - it is a caveat, not a headline -
-   and only allowed to compete for attention once it is reporting a problem. */
-.index-age {
-  margin: 0.8rem 0 0;
-  font-size: 1.2rem;
-  color: var(--text-faint);
+.foot a.foot-brand:focus-visible .logo {
+  filter: none;
 }
 
-.index-age time,
-.index-coverage span {
-  border-bottom: 1px dotted currentColor;
-  cursor: help;
+@media (hover: hover) {
+  .foot a.foot-brand:hover {
+    text-decoration: none;
+  }
+
+  .foot a.foot-brand:hover .logo {
+    filter: none;
+  }
 }
 
-/* Directly under the age and identical to it in every respect but spacing: all
-   three are the same kind of caveat about the same index. */
-.index-coverage,
-.index-next {
-  margin-top: 0.1rem;
+.foot-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.375rem;
+  min-width: 0;
+  text-align: right;
 }
 
-.index-age.is-stale {
-  color: var(--warn);
+.foot-links ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
-.index-age-warn {
-  font-weight: 600;
+.foot-links li {
+  display: block;
+}
+
+.foot-links li + li {
+  border-left: 1px solid var(--f-rule);
+}
+
+.foot-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding-inline: 0.875rem;
+  color: var(--f-ink);
+  text-decoration: none;
+  text-underline-offset: 0.22em;
+}
+
+.foot-links li:last-child a {
+  padding-right: 0;
+}
+
+.foot-links a[aria-current="page"] {
+  text-decoration: underline;
+}
+
+.foot-links a:focus-visible,
+.foot-credit a:focus-visible {
+  color: var(--f-head);
+  text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .foot-links a:hover,
+  .foot-credit a:hover {
+    color: var(--f-head);
+    text-decoration: underline;
+  }
+}
+
+.foot-credit {
+  font-size: 0.875rem;
+  color: var(--f-soft);
+}
+
+.foot-credit a {
+  color: var(--f-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+@media (max-width: 48em) {
+  .foot-main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .foot-side {
+    align-items: flex-start;
+    text-align: left;
+  }
+
+  .foot-links ul {
+    justify-content: flex-start;
+  }
+
+  .foot-links li:first-child a {
+    padding-left: 0;
+  }
+
+  .foot-links li:last-child a {
+    padding-right: 0.875rem;
+  }
+}
+
+/* On a narrow screen the links can wrap, and a divider that starts a line
+ * would stand alone: spaced words, no dividers, two links over two (a row of
+ * links wraps evenly, DESIGN.md of the FleeceForge site). */
+@media (max-width: 30em) {
+  .foot-links {
+    width: 100%;
+  }
+
+  .foot-links ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(8.75rem, 100%), max-content));
+    width: min(22rem, 100%); /* room for two, never three */
+  }
+
+  .foot-links li + li {
+    border-left: 0;
+  }
+
+  .foot-links a,
+  .foot-links li:first-child a,
+  .foot-links li:last-child a {
+    padding-inline: 0 1.5rem;
+  }
+}
+
+main.ff-notfound {
+  width: auto;
+  margin-inline: 0;
+  padding-bottom: 1rem;
+}
+
+/* Page title: the h1 of every page that is not Home or a tag page. */
+.page-title {
+  margin: clamp(1.25rem, 4vw, 2.25rem) 0 0.75rem;
+  font-size: clamp(2rem, 1.45rem + 2.4vw, 3rem);
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+/* A tag page's heading, outside the results region. */
+.tag-head:empty {
+  display: none;
+}
+
+.tag-kicker {
+  margin: clamp(1.25rem, 4vw, 2.25rem) 0 0;
+  font-size: 0.9375rem;
+  font-weight: 800;
+  color: var(--link);
+}
+
+.tag-title {
+  margin: 0.1rem 0 0;
+  font-size: clamp(2rem, 1.3rem + 3vw, 3.25rem);
+  line-height: 1.08;
+  overflow-wrap: anywhere;
+}
+
+.tag-lede {
+  margin: 0.5rem 0 0;
+  color: var(--ink-soft);
 }
 
 /* ---------------------------------------------------------------- search  */
@@ -357,71 +555,224 @@ a:hover {
 }
 
 .searchbar {
-  position: sticky;
-  top: 0;
-  z-index: 10;
   display: flex;
-  gap: 0.8rem;
-  padding: 1.2rem 0;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 1.5rem 0 0.5rem;
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
+}
+
+.search-field {
+  position: relative;
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .searchbar input[type="text"] {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 1.1rem 1.4rem;
+  width: 100%;
+  min-height: 3.5rem;
+  padding: 0.5rem 3rem 0.5rem 1rem;
   font: inherit;
-  font-size: 1.6rem;
-  color: var(--text);
-  background: var(--bg-input);
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius);
+  font-size: 1.0625rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 2px solid var(--control);
+  border-radius: 0.8rem;
 }
 
 .searchbar input[type="text"]::placeholder {
-  color: var(--text-faint);
+  color: var(--muted);
 }
 
 .searchbar input[type="text"]:focus {
   border-color: var(--accent);
 }
 
-.searchbar button {
-  flex: 0 0 auto;
-  padding: 1.1rem 2rem;
-  font: inherit;
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--accent-contrast);
-  background: var(--accent);
-  border: 1px solid transparent;
-  border-radius: var(--radius);
+/* The "?" sits at the very end of the box and the clear button just left of
+ * it; the text never runs under either. With the clear button showing there is
+ * a second control to clear, so the room for text shrinks only then. */
+.search-field:has(.search-clear:not([hidden])) input[type="text"] {
+  padding-right: 5.5rem;
+}
+
+.search-clear {
+  position: absolute;
+  top: 50%;
+  right: 2.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-top: -1.25rem;
+  padding: 0;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
   cursor: pointer;
 }
 
-.searchbar button:hover {
-  background: var(--accent-dim);
-  color: var(--accent-contrast);
+.search-clear svg {
+  width: 1.1rem;
+  height: 1.1rem;
 }
 
-/* htmx toggles .htmx-request on the form while a search is in flight. */
+.search-clear:focus-visible {
+  color: var(--ink);
+  background: var(--surface2);
+}
+
+@media (hover: hover) {
+  .search-clear:hover {
+    color: var(--ink);
+    background: var(--surface2);
+  }
+}
+
+.search-help {
+  position: absolute;
+  top: 50%;
+  right: 0.125rem;
+  display: inline-grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-top: -1.375rem;
+  padding: 0;
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.search-help::before {
+  content: "";
+  position: absolute;
+  inset: 0.5rem;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.search-help:focus-visible {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.search-help:focus-visible::before {
+  background: var(--surface2);
+}
+
+@media (hover: hover) {
+  .search-help:hover {
+    color: var(--ink);
+    text-decoration: none;
+  }
+
+  .search-help:hover::before {
+    background: var(--surface2);
+  }
+}
+
+/* The kit's .btn, as tall as the box beside it. The button keeps one size
+ * whatever it shows: the label and the spinner share the same box, and the
+ * label fades while a request is in flight. */
+.search-go {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 6.5rem;
+  min-height: 3.5rem;
+}
+
+.btn-label {
+  transition: opacity 0.12s ease;
+}
+
+.search-go:has(.spinner.htmx-request) .btn-label {
+  opacity: 0;
+}
+
+/* htmx toggles .htmx-request on the spinner while a search is in flight. */
 .spinner {
   display: none;
-  align-self: center;
-  width: 1.8rem;
-  height: 1.8rem;
-  margin-left: 0.4rem;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: -0.625rem 0 0 -0.625rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
   border-radius: 50%;
   animation: spin 0.6s linear infinite;
 }
 
-.htmx-request .spinner,
-.spinner.htmx-request {
+.spinner.htmx-request,
+.htmx-request .spinner {
   display: block;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+    border-style: dotted;
+    border-right-color: currentColor;
+  }
+
+  .btn-label,
+  .results-region {
+    transition: none;
+  }
+}
+
+/* Phones: the "?" now takes the right end of the box, so the box gives back
+ * room where it can: a narrower Search button, less padding on the left, and a
+ * placeholder a size down (the box itself stays 16px, or iOS zooms on focus).
+ * app.js swaps in the shorter hint at this width. */
+@media (max-width: 30em) {
+  .searchbar {
+    gap: 0.375rem;
+  }
+
+  .search-go {
+    min-width: 4.5rem;
+    padding-inline: 0.75rem;
+  }
+
+  .searchbar input[type="text"] {
+    padding-left: 0.75rem;
+    padding-right: 2.875rem;
+  }
+
+}
+
+.searchbar input[type="text"]::placeholder {
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 26em) {
+  .searchbar input[type="text"]::placeholder {
+    font-size: 0.9375rem;
+  }
+}
+
+@media (max-width: 22.5em) {
+  .search-go {
+    min-width: 4.25rem;
+    padding-inline: 0.5rem;
+  }
 }
 
 /* app.js marks the region busy while a swap is pending. Dimmed as well as
@@ -433,6 +784,8 @@ a:hover {
 
 .results-region[aria-busy="true"] {
   opacity: 0.55;
+  /* A short wait first, so a swap that answers at once never flashes. */
+  transition-delay: 0.12s;
 }
 
 .results-region[aria-busy="true"],
@@ -440,1129 +793,3213 @@ a:hover {
   cursor: progress;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .results-region {
-    transition: none;
-  }
-}
+/* --------------------------------------------------------------- results  */
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-/* -------------------------------------------------------------- filters  */
-
-/* Sidebar first, results second. On a narrow screen the grid collapses to one
- * column and the sidebar sits above the results, which is the right order:
- * it is how you pick what to look at. */
-.results-region {
-  display: grid;
-  grid-template-columns: 22rem minmax(0, 1fr);
-  gap: var(--gap);
-  align-items: start;
-  padding-top: var(--gap);
-}
-
-@media (max-width: 900px) {
-  .results-region {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.facets {
-  position: sticky;
-  /* Sticky so the tag list stays reachable while scrolling a long result set,
-   * which is exactly when a person decides to narrow it. Capped to the
-   * viewport and scrollable in its own right, or a long list would push its
-   * own bottom off the screen. */
-  top: calc(var(--searchbar-h) + 1.2rem);
-  max-height: calc(100vh - var(--searchbar-h) - 2.4rem);
-  overflow-y: auto;
-  /* Keyboard focus scrolls a link flush to the list's edge, which would clip
-   * its focus ring; keep a margin the ring fits in. */
-  scroll-padding: 0.6rem;
-  padding: 1.2rem;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-@media (max-width: 900px) {
-  /* No scroll box: the list sits behind a disclosure and, once opened, is
-   * part of the page's own scroll. A nested scroller of its own trapped touch
-   * scrolling. */
-  .facets {
-    position: static;
-    max-height: none;
-    overflow-y: visible;
-  }
-}
-
-/* The disclosure control exists for narrow screens only. Hidden here, the
- * <details> element is open on a wide one and its content simply shows. */
-.facets-toggle {
-  display: none;
-}
-
-@media (max-width: 900px) {
-  .facets-heading {
-    margin-bottom: 0.6rem;
-  }
-
-  .facets-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 4.4rem;
-    margin-bottom: 0.9rem;
-    padding: 0.8rem 1.2rem;
-    font-size: 1.4rem;
-    font-weight: 600;
-    color: var(--text);
-    background: var(--bg-input);
-    border: 1px solid var(--border-control);
-    border-radius: 6px;
-    cursor: pointer;
-    list-style: none;
-  }
-
-  .facets-toggle::-webkit-details-marker {
-    display: none;
-  }
-
-  /* A chevron drawn from borders: pseudo-element text would be read aloud. */
-  .facets-toggle::after {
-    content: "";
-    flex: 0 0 auto;
-    width: 0.8rem;
-    height: 0.8rem;
-    margin-left: 1rem;
-    border-right: 2px solid currentColor;
-    border-bottom: 2px solid currentColor;
-    transform: translateY(-0.2rem) rotate(45deg);
-  }
-
-  .facets-details[open] > .facets-toggle::after {
-    transform: translateY(0.2rem) rotate(-135deg);
-  }
-}
-
-.facets-heading {
-  margin: 0 0 0.9rem;
-  font-size: 1.2rem;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-
-.facets-empty {
-  margin: 0.8rem 0 0;
-  font-size: 1.3rem;
-  color: var(--text-faint);
-}
-
-.facet-search-label {
+.results-layout {
   display: block;
-  margin: 0 0 0.4rem;
-  font-size: 1.2rem;
-  font-weight: 600;
-  color: var(--text-dim);
+  padding-top: 0.25rem;
 }
 
-.facet-search {
-  width: 100%;
-  margin-bottom: 0.9rem;
-  padding: 0.5rem 0.8rem;
+/* The line over the cards: how many, for what. Small and quiet; it is also the
+ * place focus goes after a swap, so it keeps a ring. */
+.results-heading {
+  margin: 0.25rem 0 0.875rem;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.results-count {
+  color: var(--ink);
+}
+
+.results-for {
+  font-weight: 400;
+  color: var(--ink-soft);
+}
+
+.result-note {
+  margin: -0.5rem 0 0.75rem;
+  font-size: 0.9375rem;
+  color: var(--ink-soft);
+}
+
+/* ------------------------------------------------------------------ tags  */
+
+/* The tags under the search box: a heading, the ten most used as "# Name 32K"
+ * in columns, and "Show all tags", which opens the same block in place. The
+ * height of the list area is fixed at rest and while finding, so the cards
+ * below do not move as matches come and go. */
+.tags {
+  margin: 0.25rem 0 0;
+  container: tags / inline-size;
+}
+
+.tags-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  min-height: 2.75rem;
+}
+
+.tags-title {
+  margin: 0;
+  margin-right: auto;
+  font-size: 1.0625rem;
+  line-height: 1.3;
+}
+
+.tags-more,
+.tags-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 0.25rem;
   font: inherit;
-  font-size: 1.3rem;
-  color: var(--text);
-  background: var(--bg-input);
-  border: 1px solid var(--border-control);
-  border-radius: 6px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--link);
+  background: none;
+  border: 0;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  text-decoration: none;
 }
 
-.facet-search::placeholder {
-  color: var(--text-faint);
+.tags-more:focus-visible,
+.tags-toggle:focus-visible {
+  text-decoration: underline;
 }
 
-.facet-list {
+@media (hover: hover) {
+  .tags-more:hover,
+  .tags-toggle:hover {
+    text-decoration: underline;
+  }
+}
+
+.tags-order {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+.tags-order button {
+  min-height: 2.75rem;
+  padding: 0 0.625rem;
+  font: inherit;
+  font-size: 0.9375rem;
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.tags-order button[aria-pressed="true"] {
+  font-weight: 700;
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.tags-help {
+  display: none;
+  margin: 0 0 0.5rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.tags.is-open .tags-help {
+  display: block;
+}
+
+/* What is narrowing the search beyond the box and the controls: each tag shown
+ * or hidden, a similarity source, an author, a price range, each with its own
+ * remove control. */
+.tags-active {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1.25rem;
+  margin: 0.125rem 0 0.5rem;
+}
+
+.active-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+  min-width: 0;
+}
+
+.active-label {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.active-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0 0.25rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.active-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.active-x {
+  flex: none;
+  font-size: 1rem;
+  line-height: 1;
+  color: var(--ink-soft);
+}
+
+.active-item:focus-visible {
+  text-decoration: none;
+}
+
+.active-item:focus-visible .active-name {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.active-item:focus-visible .active-x {
+  color: var(--ink);
+}
+
+@media (hover: hover) {
+  .active-item:hover {
+    text-decoration: none;
+  }
+
+  .active-item:hover .active-name {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .active-item:hover .active-x {
+    color: var(--ink);
+  }
+}
+
+.clear-filters {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0 0.25rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.tags-notes,
+.tags-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.9375rem;
+  color: var(--ink-soft);
+}
+
+.tags-note {
+  display: block;
+}
+
+/* The front page draws its ten tags in the browser (see drawTags in app.js).
+ * Until it has, the list is hidden rather than shown and then swapped, so the
+ * visitor never sees the ten most used turn into another ten. The list keeps
+ * its height meanwhile. If app.js never runs, the animation shows it anyway. */
+html.js .tag-grid[data-pool]:not([data-picked]) {
+  visibility: hidden;
+  animation: tags-reveal 0s linear 1.5s forwards;
+}
+
+@keyframes tags-reveal {
+  to {
+    visibility: visible;
+  }
+}
+
+/* Fixed heights: two rows of five at rest, so ten tags, a finder's ten
+ * matches, or one line saying nothing matched all take the same space. */
+.tags-scroll {
+  min-height: 5.2rem;
+}
+
+.tags.is-open .tags-scroll {
+  max-height: min(27rem, 60vh);
+  min-height: min(27rem, 60vh);
+  overflow-y: auto;
+  padding-right: 0.5rem;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  overscroll-behavior: contain;
+}
+
+.tag-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0 1.5rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-/* "More tags": a link to the full list, replaced in place by the rest of the
- * tags when scripting is on. The same faint register as the other secondary
- * controls, with a target tall enough for a thumb. */
-.facets-more-wrap {
-  margin: 0.4rem 0 0;
+.tags.is-open .tag-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.facets-more {
-  display: inline-flex;
+.tag-row {
+  display: flex;
   align-items: center;
-  min-height: 2.8rem;
-  padding: 0 0.6rem;
-  font-size: 1.3rem;
-  color: var(--text-dim);
-  text-decoration: underline;
-}
-
-.facets-more:hover {
-  color: var(--text);
-}
-
-@media (max-width: 900px) {
-  .facets-more {
-    min-height: 4.4rem;
-  }
-}
-
-/* Each row is the tag link plus a separate exclude control, so the row is a
-   flex container and the link inside it takes the remaining width. */
-.facet-list li {
-  display: flex;
-  align-items: stretch;
-  gap: 0.2rem;
-}
-
-.facet {
-  display: flex;
-  flex: 1;
   min-width: 0;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.35rem 0.6rem;
-  font-size: 1.35rem;
-  color: var(--text-dim);
-  border-radius: 6px;
-  text-decoration: none;
+  min-height: 2.6rem;
 }
 
-/* Always visible, in the faint register: a control that only appears on hover
-   is undiscoverable on touch screens, where it was still tappable. It is at
-   least 24px wide with the row's 2px gap, so the adjacent tag link and this
-   one are separate targets (WCAG 2.5.8). */
-.facet-exclude {
+/* The open list holds every tag there is, a few thousand rows. A row outside the
+ * scrolled view is laid out and painted only when it comes near it (find in page
+ * and focus still reach it). Until a row has been shown, 2.6rem is its height, the
+ * min-height above, which a row with a short name has room for; a row with a long
+ * name (is-long, set in app.js) is always laid out, since it may be taller. */
+.tags.is-open .tag-row:not(.is-long) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2.6rem;
+}
+
+.tag-letter {
+  grid-column: 1 / -1;
+  padding: 0.75rem 0 0.125rem;
+  font-size: 0.875rem;
+  font-weight: 800;
+  color: var(--ink-soft);
+  border-bottom: 1px solid var(--line);
+}
+
+.tag-letter:first-child {
+  padding-top: 0.25rem;
+}
+
+.tag-pick {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
-  justify-content: center;
-  min-width: 2.8rem;
-  padding: 0 0.6rem;
-  font-size: 1.4rem;
-  line-height: 1;
-  color: var(--text-faint);
+  gap: 0.5rem;
+  min-width: 0;
+  min-height: inherit;
+  color: var(--ink);
   text-decoration: none;
-  border-radius: 6px;
 }
 
-.facet-exclude:hover {
-  color: var(--accent-contrast);
-  background: var(--warn);
+/* A name wraps instead of being cut: it may take two lines, which is what every
+ * row has room for (two lines at 1.2 is the row's own height), so the closed
+ * list is as tall on one tab as on another. One line under the whole name, "#" included, and none under the count. The
+ * name is a plain block holding two inline spans, so a single decoration runs
+ * under both without a break; the link itself never underlines (the global
+ * a:hover rule would put a second line under the count). Skip-ink is off so the
+ * line does not break around the # or a descender. */
+.tag-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
-.facet:hover {
-  color: var(--accent-contrast);
-  background: var(--accent);
+.tag-hash {
+  color: var(--accent);
 }
 
-/* The press itself, so a tap shows it landed before the response does. Not
- * for the capped facet, which is not a link. */
-a.facet:active {
-  color: var(--accent-contrast);
-  background: var(--accent);
+.tag-count {
+  flex: none;
+  margin-left: auto;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
 
-a.facet:active .facet-count {
-  color: inherit;
-}
-
-.facet-exclude:active {
-  color: var(--accent-contrast);
-  background: var(--warn);
-}
-
-/* Phone-sized targets (WCAG 2.5.8 asks 24px; 44px is what a thumb needs).
- * Each row grows, and the gap between the tag and its exclude control widens,
- * so a near miss lands on the row's own padding rather than the other action. */
-@media (max-width: 900px) {
-  .facet-list li {
-    gap: 0.8rem;
-  }
-
-  .facet {
-    align-items: center;
-    min-height: 4.4rem;
-  }
-
-  .facet-exclude {
-    min-width: 4.4rem;
-    min-height: 4.4rem;
-  }
-}
-
-/* At the tag cap the facet is plain text, since a link would lead to the page
- * it is on. Muted and with no hover state, so it does not look clickable. */
-.facet.is-capped {
-  color: var(--text-faint);
+.tag-pick.is-capped {
+  color: var(--muted);
   cursor: default;
 }
 
-.facet.is-capped:hover {
-  color: var(--text-faint);
-  background: transparent;
+button.tag-pick {
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
 }
 
-.facet.is-capped:hover .facet-count {
-  color: var(--text-faint);
+button.tag-hide {
+  font-family: inherit;
+  font-weight: inherit;
+  background: none;
+  border: 0;
 }
 
-.facet-count {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-faint);
-}
-
-.facet:hover .facet-count {
-  color: inherit;
-}
-
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.toolbar-lead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.4rem 1.2rem;
-}
-
-/* Visible, so the focus ring that lands here after a filter swap is something
- * a sighted keyboard user can see. */
-.results-heading {
-  margin: 0;
-  font-size: 1.6rem;
+.tag-row.is-shown .tag-text,
+.tag-row.is-hidden .tag-text {
   font-weight: 700;
 }
 
-.toolbar-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.8rem;
+.tag-row.is-hidden .tag-name {
+  color: var(--ink-soft);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
 }
 
-.result-count {
-  font-size: 1.4rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-dim);
-}
-
-.result-note {
-  font-size: 1.25rem;
-  color: var(--text-dim);
-}
-
-.segmented {
-  display: flex;
-  border: 1px solid var(--border-control);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.segment {
-  padding: 0.35rem 1rem;
-  font-size: 1.25rem;
-  line-height: 1.6;
-  color: var(--text-dim);
+.tag-pick:focus-visible {
   text-decoration: none;
-  white-space: nowrap;
-  border-right: 1px solid var(--border-strong);
 }
 
-.segment:last-child {
-  border-right: 0;
+.tag-pick:not(.is-capped):focus-visible .tag-name {
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 0.2em;
 }
 
-/* .segmented clips its children to the pill shape, so the default outset focus
-   ring was cut to a sliver. Draw it inside the segment instead. */
-.segment:focus-visible {
-  outline-offset: -2px;
+.tag-row.is-hidden .tag-pick:focus-visible .tag-name {
+  text-decoration: underline line-through;
 }
 
-/* The active price segment is a link filled with --accent; an accent ring
-   drawn inside it would vanish (1:1). */
-.segment.is-active:focus-visible {
-  outline-color: var(--accent-contrast);
+@media (hover: hover) {
+  .tag-pick:hover {
+    text-decoration: none;
+  }
+
+  .tag-pick:not(.is-capped):hover .tag-name {
+    text-decoration: underline;
+    text-decoration-thickness: 1.5px;
+    text-decoration-skip-ink: none;
+    text-underline-offset: 0.2em;
+  }
+
+  .tag-row.is-hidden .tag-pick:hover .tag-name {
+    text-decoration: underline line-through;
+  }
 }
 
-.segment:hover {
-  color: var(--text);
-  background: var(--bg-raised);
+.tag-hide.is-capped {
+  color: var(--muted);
+  cursor: default;
 }
 
-.segment.is-active {
-  color: var(--accent-contrast);
-  background: var(--accent);
-}
-
-a.segment:active {
-  color: var(--accent-contrast);
-  background: var(--accent);
-}
-
-.active-filters {
-  display: flex;
-  flex-wrap: wrap;
+/* Visible at rest, in the muted color of the counts: the help line says "Choose
+ * Hide", and a control that appears only under the pointer is not there for a
+ * keyboard or a touch screen, or for someone reading the line first. Quiet
+ * enough for 4,200 rows; it takes the ink color under the pointer or focus. */
+.tag-hide {
+  flex: none;
+  display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
-  margin-top: 1.2rem;
-}
-
-.active-label {
-  font-size: 1.25rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-
-.chip {
-  padding: 0.3rem 0.8rem;
-  font-size: 1.25rem;
-  line-height: 1.5;
-  color: var(--accent-contrast);
-  background: var(--accent);
-  border-radius: 999px;
+  min-height: 2.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.875rem;
+  color: var(--muted);
   text-decoration: none;
-  white-space: nowrap;
 }
 
-.chip.is-query {
-  color: var(--text);
-  background: transparent;
-  border: 1px dashed var(--border-strong);
+.tag-row.is-hidden .tag-hide {
+  color: var(--ink-soft);
 }
 
-/* Must come before .chip.is-excluded:hover: both have the same specificity, and
-   the later one wins, which used to turn an excluded chip green on hover. */
-.chip.is-removable:hover {
-  background: var(--accent-dim);
+.tag-hide:focus-visible {
+  color: var(--ink);
+  text-decoration: underline;
 }
 
-/* An exclusion reads as the opposite of a filter, so it should not look like
-   one. Outlined in the warning color rather than filled in the accent. */
-.chip.is-excluded {
-  color: var(--warn);
-  background: transparent;
-  border: 1px solid var(--warn);
+@media (hover: hover) {
+  .tag-hide:hover {
+    color: var(--ink);
+    text-decoration: underline;
+  }
 }
 
-.chip.is-excluded:hover {
-  color: var(--accent-contrast);
-  background: var(--warn);
+.tags-none {
+  margin: 0;
+  padding: 0.5rem 0;
+  color: var(--ink-soft);
 }
 
-.chip.is-author {
-  font-style: italic;
-}
-
-/* The currency picker is a reading aid rather than a filter, so it sits below
-   the toolbar in the same faint register as the result count. */
-.currency {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-  margin-bottom: 1rem;
-  font-size: 1.25rem;
-  color: var(--text-faint);
-}
-
-.currency-select {
-  padding: 0.25rem 0.4rem;
-  font: inherit;
-  color: var(--text);
-  background: var(--bg-input);
-  border: 1px solid var(--border-control);
-  border-radius: 6px;
-}
-
-.currency-go {
-  padding: 0.25rem 0.8rem;
-  font: inherit;
-  color: var(--text-dim);
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.currency-go:hover {
-  color: var(--accent);
-  border-color: var(--accent);
+.currency-note {
+  grid-column: 1 / -1;
+  margin: 0 0 0.25rem;
+  font-size: 0.8125rem;
+  color: var(--ink-soft);
 }
 
 .currency-note a {
-  color: inherit;
   text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
-.clear-filters {
-  font-size: 1.25rem;
-  color: var(--text-faint);
-  text-decoration: underline;
+@media (max-width: 60em) {
+  .tag-grid,
+  .tags.is-open .tag-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .tags-scroll {
+    min-height: 10.4rem;
+  }
 }
 
-.clear-filters:hover {
-  color: var(--text);
+@media (max-width: 40em) {
+  .tag-grid,
+  .tags.is-open .tag-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1rem;
+  }
+
+  .tags-scroll {
+    min-height: 7.8rem;
+  }
+
+  .tags:not(.is-open) .tag-grid .tag-row:nth-child(n + 7) {
+    display: none;
+  }
 }
 
-/* ----------------------------------------------------------------- grid  */
+@media (pointer: coarse) {
+  .tag-row,
+  .tag-hide {
+    min-height: 2.75rem;
+  }
+}
+
+/* Little room, whether the window is narrow or the text is large (rem in a
+ * container query follows the text size; a media query does not): the open list,
+ * whose rows also carry Hide, is one column below 27rem so no name is cut, and
+ * below 16rem the closed list is one column as well. */
+@container tags (max-width: 27rem) {
+  .tags.is-open .tag-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container tags (max-width: 16rem) {
+  .tag-grid,
+  .tags.is-open .tag-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tags:not(.is-open) .tag-grid .tag-row:nth-child(n + 7) {
+    display: none;
+  }
+
+  .tags-scroll {
+    min-height: 15.6rem;
+  }
+}
+
+/* In the open list the ring sits inside the row: the list scrolls, and a ring
+ * outside the row would be cut off at its edges. */
+.tags-scroll .tag-pick:focus-visible,
+.tags-scroll .tag-hide:focus-visible {
+  outline-offset: -3px;
+}
+
+/* ---- script-only and no-script switches ---- */
+
+html:not(.js) .js-only {
+  display: none;
+}
+
+/* ---- the one filter row ---- */
+
+/* One grid for all the filters, so that every control lines up with the ones
+ * above and below it, and the Custom range fields open under the selects without
+ * moving them: Min is as wide as Price and under it, Max is under Currency, and
+ * Apply is under Sort. The wrapper is the size container, since a grid cannot
+ * query its own width; the widths are in rem, so they follow the text size.
+ *
+ * Little room: labels over the controls, in two columns, then three. */
+.tags.is-open + .filter-wrap {
+  border-top: 0;
+}
+
+.filter-wrap {
+  container: filters / inline-size;
+  margin: 0.75rem 0 0.875rem;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.filter-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.125rem 0;
+}
+
+.catalog-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  grid-row: 1;
+  grid-column: 1 / -1;
+  gap: 0 0.25rem;
+  margin-right: 3.5rem;
+}
+
+/* The counts make the tabs wider, so they sit closer together: three tabs and
+ * the infinity button still share a line on a 360px phone. */
+.catalog-tabs.has-counts {
+  gap: 0;
+  margin-right: 2.75rem;
+}
+
+.has-counts .cat-tab {
+  padding: 0 0.4375rem;
+}
+
+@container filters (min-width: 30rem) {
+  .catalog-tabs.has-counts {
+    gap: 0 0.25rem;
+  }
+
+  .has-counts .cat-tab {
+    padding: 0 0.75rem;
+  }
+}
+
+.filter-row > .autoload {
+  grid-row: 1;
+  grid-column: -2;
+  justify-self: end;
+}
+
+.sort-form,
+.range-form {
+  grid-column: 1 / -1;
+}
+
+/* After the selects on screen; in the markup it follows Price, which opens it. */
+.filter-row > .range-form {
+  order: 1;
+  display: grid;
+  grid-template-columns: subgrid;
+  column-gap: inherit; /* another gap than the row's would shift the columns */
+}
+
+.filter-row > .currency-note {
+  order: 2;
+}
+
+.range-unit,
+.range-form .btn {
+  grid-column: 1 / -1;
+}
+
+/* A 390px phone has room for all three on one line, each column as wide as its
+ * longest choice asks for. */
+@container filters (min-width: 22rem) {
+  .filter-row {
+    grid-template-columns: minmax(0, 1.17fr) minmax(0, 0.9fr) minmax(0, 1.38fr);
+  }
+
+  .sort-form,
+  .range-form .btn {
+    grid-column: auto;
+  }
+
+  .range-form .btn {
+    align-self: end;
+  }
+}
+
+/* Labels beside the controls: the selects on a line under the tabs, then all of
+ * it on one line. Without scripting each form also has an Apply button, which
+ * needs the room, so it keeps the layout above. */
+@container filters (min-width: 43rem) {
+  html.js:not(.js-late) .filter-row {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    gap: 0.125rem 1.25rem;
+  }
+
+  html.js:not(.js-late) .price-form {
+    grid-column: 2;
+  }
+
+  html.js:not(.js-late) .filter-row .select-field {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.375rem;
+  }
+
+  html.js:not(.js-late) .filter-form select {
+    padding-left: 0.375rem;
+  }
+
+  html.js:not(.js-late) .range-input {
+    padding-left: 0.375rem;
+  }
+
+  html.js:not(.js-late) .price-form select,
+  html.js:not(.js-late) .price-form ~ .range-form [name="min"] {
+    width: 8.25rem;
+  }
+
+  html.js:not(.js-late) .currency-form select,
+  html.js:not(.js-late) .price-form ~ .range-form [name="max"] {
+    width: 7rem;
+  }
+
+  html.js:not(.js-late) .sort-form select,
+  html.js:not(.js-late) .range-form .btn {
+    width: 9.25rem;
+  }
+
+  html.js:not(.js-late) .range-form .btn {
+    align-self: center;
+    justify-self: end;
+  }
+
+  html.js:not(.js-late) .range-unit {
+    grid-column: 1;
+    text-align: right;
+  }
+
+  html.js:not(.js-late) .currency-note {
+    text-align: right;
+  }
+}
+
+@container filters (min-width: 62rem) {
+  html.js:not(.js-late) .filter-row {
+    grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  }
+
+  html.js:not(.js-late) .catalog-tabs {
+    grid-column: 1;
+    margin-right: 0;
+  }
+}
+
+.cat-tab {
+  display: block;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  /* One line of text centered in the tab, so the count shares the label's baseline. */
+  line-height: calc(2.75rem - 3px);
+  flex: none;
+  font-weight: 600;
+  color: var(--ink-soft);
+  border-bottom: 3px solid transparent;
+  text-decoration: none;
+}
+
+.cat-tab.is-active {
+  font-weight: 700;
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.cat-tab:focus-visible {
+  outline-offset: -3px;
+}
+
+/* The count after a tab's label: the tag list's size and color, in figures of one
+ * width so the tabs stay put as the counts change. The color is --muted on the
+ * page background, 6.04 light and 7.62 dark; the tab's pressed state puts it on
+ * --surface2, 5.53 and 6.28. */
+.cat-count {
+  font-size: 0.875rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.cat-tab:not(.is-active):focus-visible {
+  color: var(--ink);
+  text-decoration: none;
+  border-bottom-color: var(--line);
+}
+
+@media (hover: hover) {
+  .cat-tab:not(.is-active):hover {
+    color: var(--ink);
+    text-decoration: none;
+    border-bottom-color: var(--line);
+  }
+}
+
+.filter-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin: 0;
+  padding: 0.25rem 0;
+}
+
+.select-field {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  min-width: 0;
+}
+
+.select-label {
+  font-size: 0.875rem;
+  line-height: 1.2;
+  color: var(--ink-soft);
+}
+
+/* Quiet menus: the value and an arrow, no box, so the row reads like the tabs
+ * beside it. The border is there for forced colors, which draw it. */
+.filter-form select {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.25rem;
+  padding: 0 1.15rem 0 0;
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--ink);
+  background-color: transparent;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-soft) 50%),
+    linear-gradient(135deg, var(--ink-soft) 50%, transparent 50%);
+  background-position: calc(100% - 0.55rem) 55%, calc(100% - 0.2rem) 55%;
+  background-size: 0.35rem 0.35rem;
+  background-repeat: no-repeat;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.filter-form select option {
+  font-weight: 400;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+@media (hover: hover) {
+  .filter-form select:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}
+
+.filter-form select:focus-visible {
+  outline-offset: 2px;
+}
+
+/* Custom range: Min and Max, in the selected currency. With scripting off the
+ * form is always there and has its own Apply; with it, the Price select opens
+ * the form. */
+.range-input {
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0 0.6rem;
+  font: inherit;
+  font-size: 1rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--control);
+  border-radius: 0.5rem;
+}
+
+.range-input::placeholder {
+  color: var(--muted);
+}
+
+.range-input:focus-visible {
+  outline-offset: 2px;
+}
+
+.range-unit {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.range-form .btn {
+  min-height: 2.25rem;
+}
+
+html.js .filter-row > .range-form:not(.is-open) {
+  display: none;
+}
+
+.autoload {
+  position: relative; /* anchors the tip and the underline */
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end; /* the icon ends where the cards end */
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 0;
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+.autoload svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+/* On is marked the way the chosen tab is: full ink and the accent underline. */
+.autoload[aria-pressed="true"] {
+  color: var(--ink);
+}
+
+.autoload[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 1.5rem;
+  height: 3px;
+  background: var(--accent);
+}
+
+/* The name of the icon, on hover and on keyboard focus. It is lined up with the
+ * right edge of the button, which is the right edge of the page content, so it
+ * never leaves the window. The strip under the box (::after) keeps the pointer
+ * inside it on the way up from the button (WCAG 1.4.13). */
+.autoload-tip,
+.indexed-tip,
+.width-tip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  display: none;
+  width: max-content;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--bg);
+  background-color: var(--ink);
+  border-radius: 0.5rem;
+  cursor: default;
+}
+
+.autoload-tip::after,
+.indexed-tip::after,
+.width-tip::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 8px;
+}
+
+.indexed-tip,
+.width-tip {
+  top: calc(100% + 6px);
+  bottom: auto;
+  right: 0;
+  z-index: 60;
+  border: 1px solid var(--hline);
+}
+
+.indexed-tip {
+  right: auto;
+  left: 0;
+}
+
+.indexed-tip::after,
+.width-tip::after {
+  inset: auto 0 100%;
+}
+
+.autoload:focus-visible .autoload-tip,
+.indexed-date:focus-visible .indexed-tip,
+.width-toggle:focus-visible .width-tip {
+  display: block;
+}
+
+@media (hover: hover) {
+  .autoload:hover {
+    color: var(--ink);
+  }
+
+  .autoload:hover .autoload-tip,
+  .indexed-date:hover .indexed-tip,
+  .width-toggle:hover .width-tip {
+    display: block;
+  }
+}
+
+.autoload:focus-visible {
+  color: var(--ink);
+}
+
+.autoload.tip-show .autoload-tip,
+.indexed-date.tip-show .indexed-tip,
+.width-toggle.tip-show .width-tip {
+  display: block;
+}
+
+.autoload.tip-off .autoload-tip,
+.indexed-date.tip-off .indexed-tip,
+.width-toggle.tip-off .width-tip {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .autoload[aria-pressed="true"]::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .autoload-tip {
+    border: 1px solid CanvasText;
+  }
+}
+
+@media (pointer: coarse) {
+  .filter-form select,
+  .range-form .btn,
+  .range-input {
+    min-height: 2.75rem;
+  }
+}
+
+/* ----------------------------------------------------------------- cards  */
+
+/* The cards: a grid whose column count is stated, not auto-fill, so that every
+ * second row can be banded with plain selectors. The columns are what auto-fill
+ * made of 15rem cards and a 1rem gap: n columns from (16n - 1)rem of grid
+ * width, measured on the wrapper (a size container named "assets") because a
+ * grid cannot query its own width. Past 20 columns (over 5000px of full width
+ * view) it stays at 20.
+ *
+ * The band behind every second row is drawn by that row's first card: a
+ * ::before as wide as the whole row, edge to edge across the gaps and under any
+ * empty cells of a short last row, 1rem taller than the cards at top and
+ * bottom, and --band-bleed wider at each side. Row parity counts only the
+ * <article> cards (nth-of-type), so a notice, the load-more button and the end
+ * marker never shift it, and it stays right after a load more, a filter swap,
+ * or a Saved card removed and restored. */
+.asset-list-wrap {
+  container: assets / inline-size;
+}
 
 .asset-grid {
+  --gap-x: 1rem;
+  --band: var(--surface2);
+  --band-bleed: 12px;
+  --band-radius: var(--r-card);
   display: grid;
-  /* auto-fill rather than a fixed column count: the layout then responds to
-   * the actual width instead of to two hardcoded breakpoints. */
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr));
-  gap: var(--gap);
-  padding-top: var(--gap);
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem var(--gap-x);
+  padding-top: 0.25rem;
+  isolation: isolate;
 }
 
+@media (max-width: 40em) {
+  .asset-grid {
+    --band-bleed: clamp(1rem, 4vw, 3rem);
+    --band-radius: 0;
+  }
+}
+
+.asset-grid > .asset::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-block: -1rem;
+  left: calc(var(--band-bleed) * -1);
+  width: 100%;
+  background: transparent;
+  border-radius: var(--band-radius);
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .asset-grid > .asset::before {
+    background: transparent !important;
+  }
+}
+
+@container assets (max-width: 16.9375rem) {
+  .asset-grid {
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(2n)::before {
+    width: calc(100% + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 17rem) and (max-width: 46.9375rem) {
+  .asset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(4n + 3)::before {
+    width: calc(2 * 100% + 1 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 47rem) and (max-width: 62.9375rem) {
+  .asset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(6n + 4)::before {
+    width: calc(3 * 100% + 2 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 63rem) and (max-width: 78.9375rem) {
+  .asset-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(8n + 5)::before {
+    width: calc(4 * 100% + 3 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 79rem) and (max-width: 94.9375rem) {
+  .asset-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(10n + 6)::before {
+    width: calc(5 * 100% + 4 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 95rem) and (max-width: 110.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(12n + 7)::before {
+    width: calc(6 * 100% + 5 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 111rem) and (max-width: 126.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(14n + 8)::before {
+    width: calc(7 * 100% + 6 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 127rem) and (max-width: 142.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(16n + 9)::before {
+    width: calc(8 * 100% + 7 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 143rem) and (max-width: 158.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(18n + 10)::before {
+    width: calc(9 * 100% + 8 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 159rem) and (max-width: 174.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(20n + 11)::before {
+    width: calc(10 * 100% + 9 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 175rem) and (max-width: 190.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(11, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(22n + 12)::before {
+    width: calc(11 * 100% + 10 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 191rem) and (max-width: 206.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(24n + 13)::before {
+    width: calc(12 * 100% + 11 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 207rem) and (max-width: 222.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(13, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(26n + 14)::before {
+    width: calc(13 * 100% + 12 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 223rem) and (max-width: 238.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(14, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(28n + 15)::before {
+    width: calc(14 * 100% + 13 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 239rem) and (max-width: 254.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(15, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(30n + 16)::before {
+    width: calc(15 * 100% + 14 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 255rem) and (max-width: 270.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(16, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(32n + 17)::before {
+    width: calc(16 * 100% + 15 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 271rem) and (max-width: 286.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(17, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(34n + 18)::before {
+    width: calc(17 * 100% + 16 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 287rem) and (max-width: 302.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(18, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(36n + 19)::before {
+    width: calc(18 * 100% + 17 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 303rem) and (max-width: 318.938rem) {
+  .asset-grid {
+    grid-template-columns: repeat(19, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(38n + 20)::before {
+    width: calc(19 * 100% + 18 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (min-width: 319rem) {
+  .asset-grid {
+    grid-template-columns: repeat(20, minmax(0, 1fr));
+  }
+
+  .asset-grid > .asset:nth-of-type(40n + 21)::before {
+    width: calc(20 * 100% + 19 * var(--gap-x) + 2 * var(--band-bleed));
+    background: var(--band);
+  }
+}
+
+@container assets (max-width: 16.9375rem) {
+  .asset-grid .asset-title {
+    min-height: 0;
+  }
+}
+
+/* No box: the cover, the title, then the author and the price. Everything else
+ * (the description, the tags) is on the tag list and in the search. */
 .asset {
-  position: relative; /* anchors .asset-save to the card, not the viewport */
+  position: relative; /* anchors .asset-save and the similar link to the card */
   display: flex;
   flex-direction: column;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-  transition: border-color 0.12s ease, transform 0.12s ease;
-}
-
-.asset:hover {
-  border-color: var(--border-strong);
-  transform: translateY(-2px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .asset {
-    transition: none;
-  }
-  .asset:hover {
-    transform: none;
-  }
-}
-
-/* Kept at full opacity: fading the whole button also faded its border and glyph
- * below 3:1 (WCAG 1.4.11). The solid --bg fill and thin border keep it quiet
- * enough not to compete with the art. */
-.asset-save {
-  position: absolute;
-  top: 0.6rem;
-  right: 0.6rem;
-  z-index: 1;
-  width: 3rem;
-  height: 3rem;
-  padding: 0;
-  font-size: 1.7rem;
-  line-height: 1;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  border-radius: 999px;
-  cursor: pointer;
-  transition: color 0.12s ease, border-color 0.12s ease;
-}
-
-.asset-save:hover {
-  border-color: var(--accent);
-}
-
-.asset-save.is-saved {
-  color: var(--accent);
-  border-color: var(--accent);
+  min-width: 0;
 }
 
 .asset-link {
   display: block;
   color: inherit;
-  padding-bottom: 0.4rem;
 }
 
-.asset-link:hover {
+.asset-link:focus-visible {
   text-decoration: none;
 }
 
-/* .asset clips its children (rounded corners), so draw the ring inside. */
+.asset-link:focus-visible .asset-title {
+  color: var(--link);
+  text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .asset-link:hover {
+    text-decoration: none;
+  }
+
+  .asset-link:hover .asset-title {
+    color: var(--link);
+    text-decoration: underline;
+  }
+}
+
 .asset-link:focus-visible {
-  outline-offset: -2px;
+  outline-offset: 3px;
+  border-radius: 0.8rem;
 }
 
-.asset-link:hover .asset-title {
-  color: var(--accent);
+/* itch.io thumbnails are 630x500. The box reserves the space whether or not an
+ * image arrives, so a card without one is as tall as one with and an
+ * infinite-scrolling grid does not jump as it fills in. "No preview" sits
+ * behind the image; the image has a solid background, so it only shows
+ * through when there is no image or it failed to load. */
+.asset-cover {
+  position: relative;
+  aspect-ratio: 315 / 250;
+  overflow: hidden;
+  background: var(--surface2);
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
 }
 
-.asset img {
+.asset-cover-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9375rem;
+  color: var(--muted);
+}
+
+.asset-cover img {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
-  /* itch.io thumbnails are 630x500. Declaring it reserves the space before the
-   * image loads, so an infinite-scrolling grid does not jump as it fills in. */
-  aspect-ratio: 630 / 500;
+  height: 100%;
   object-fit: cover;
-  background: var(--bg-input);
-  border-bottom: 1px solid var(--border);
+  background: var(--surface2);
+}
+
+/* The save button reads on a light, dark or busy image: a solid disc with a
+ * dark ring and a soft shadow, never faded. Saved fills it with the accent. */
+.asset-save {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 2;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  font-size: 1.375rem;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--surface);
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  box-shadow: 0 1px 5px rgb(0 0 0 / 0.4);
+  cursor: pointer;
+}
+
+.asset-save.is-saved {
+  color: var(--on-btn);
+  background: var(--accent);
+}
+
+.asset-save:focus-visible {
+  background: var(--surface2);
+  outline: 3px solid transparent;
+  outline-offset: 0;
+  box-shadow: 0 0 0 3px #fff, 0 0 0 6px #111;
+}
+
+.asset-save.is-saved:focus-visible {
+  background: var(--btn-hover);
+}
+
+@media (hover: hover) {
+  .asset-save:hover {
+    background: var(--surface2);
+  }
+
+  .asset-save.is-saved:hover {
+    background: var(--btn-hover);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .asset-save {
+    transition: transform 0.16s cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .asset-save:active {
+    transform: scale(0.97);
+  }
 }
 
 .asset-body {
-  padding: 1rem 1.2rem 0;
+  padding: 0.625rem 0 0;
 }
 
+/* Two lines, whatever the title is: the box is two lines tall even for a short
+ * title, so the author and price line starts at the same height on every card
+ * in a row. With one column there is no row to line up with, so a one-line
+ * title takes one line (see the "assets" container rule). */
 .asset-title {
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 700;
-  line-height: 1.3;
-  /* Long unbroken names (common in asset packs) must not widen the column. */
-  word-break: break-word;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  min-height: 2.6em;
+  margin: 0;
   overflow: hidden;
+  font-size: 1.0625rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
-/* The author sits outside the card's link to itch.io, because it leads
-   somewhere else: everything else by the same creator. */
+.asset-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.125rem;
+}
+
 .asset-author,
 .asset-byline {
-  display: inline-block;
-  margin: 0.2rem 1.2rem 0;
-  font-size: 1.3rem;
-  color: var(--text-dim);
-  text-decoration: none;
-  border-bottom: 1px dotted transparent;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 1.5rem;
+  overflow: hidden;
+  font-size: 0.9375rem;
+  color: var(--ink-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.asset-author:hover {
-  color: var(--accent);
-  border-bottom-color: currentColor;
+.asset-author {
+  display: inline-block;
+  text-decoration: none;
+}
+
+.asset-author:focus-visible {
+  color: var(--link);
+  text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .asset-author:hover {
+    color: var(--link);
+    text-decoration: underline;
+  }
 }
 
 .asset-author.is-active {
-  color: var(--accent);
-  border-bottom-color: currentColor;
+  font-weight: 700;
+  color: var(--link);
 }
 
-.asset-description {
-  margin: 0.6rem 0 0;
-  font-size: 1.3rem;
-  line-height: 1.45;
-  color: var(--text-faint);
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-/* ------------------------------------------------------------------ tags  */
-
-.asset-meta {
-  margin-top: auto;
-  padding: 0.9rem 1.2rem 1.1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
+.asset-price-wrap {
+  flex: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .asset-price {
-  align-self: flex-start;
-  font-size: 1.2rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text);
+  font-weight: 700;
 }
 
 .asset-price.is-free {
-  color: var(--accent);
+  color: var(--ok);
 }
 
-.asset-tags {
+.asset-listed {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* Two narrow columns on a phone: a long price ("Name your price") beside the
+ * author would leave the name no room, so the price takes the line under it. */
+@container assets (max-width: 30.9375rem) {
+  .asset-line {
+    display: block;
+  }
+
+  .asset-author,
+  .asset-byline {
+    display: block;
+  }
+
+  .asset-price-wrap {
+    display: block;
+    text-align: left;
+  }
+}
+
+/* A game's label: a quiet line of text, there for assistive technology always
+ * and shown only when assets and games are mixed (see AssetCard). */
+.asset-eyebrow {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0.125rem 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.asset-kind {
+  font-weight: 800;
+}
+
+.asset-genre {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.asset-genre::before {
+  content: "\00b7";
+  margin-right: 0.375rem;
+}
+
+.asset-similar {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 1.75rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+/* "Similar" shows when the card is hovered or holds focus: a filled pill at the
+ * top left of the cover, across from the star, so it reads as an action on the
+ * card and not as part of its text. On a screen with no hover it is always
+ * there, as a link under the author, which leaves the covers clear. */
+@media (hover: hover) and (pointer: fine) {
+  .asset-similar {
+    position: absolute;
+    top: 0.75rem; /* centered on the star */
+    left: 0.5rem;
+    z-index: 2;
+    min-height: 2rem;
+    padding: 0 0.875rem;
+    color: var(--on-btn);
+    text-decoration: none;
+    background: var(--btn);
+    border: 1px solid transparent; /* drawn in forced colors */
+    border-radius: 999px;
+    box-shadow: 0 0 0 2px var(--surface), 0 2px 8px rgb(0 0 0 / 0.45);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .asset:hover .asset-similar,
+  .asset:focus-within .asset-similar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .asset-similar:hover,
+  .asset-similar:active {
+    color: var(--on-btn);
+    background: var(--btn-hover);
+  }
+
+  .asset-similar:focus-visible {
+    outline: 3px solid transparent;
+    outline-offset: 0;
+    box-shadow: 0 0 0 3px #fff, 0 0 0 6px #111;
+  }
+}
+
+@media (pointer: coarse) {
+  .asset-save {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .asset-similar {
+    min-height: 2.25rem;
+  }
+
+  .cat-tab,
+  .tags-toggle,
+  .filter-form select {
+    min-height: 2.75rem;
+  }
+}
+
+/* ------------------------------------------------------------ new page  */
+
+.arrivals {
+  margin-top: 1.75rem;
+}
+
+.arrivals:first-child {
+  margin-top: 0.5rem;
+}
+
+.arrivals-title {
+  margin: 0 0 0.75rem;
+  padding-bottom: 0.375rem;
+  font-size: 1.125rem;
+  line-height: 1.3;
+  border-bottom: 1px solid var(--line);
+}
+
+/* ------------------------------------------------------------ to the top  */
+
+/* The tools site's Back to top: a pill at the bottom right with its label from
+ * 48rem up and an icon alone below it, shown by app.js after a screen and a half
+ * of scrolling. --lift raises it above the footer. It steps aside (is-aside)
+ * only where its own box would cover a form control. */
+.to-top {
+  position: fixed;
+  right: max(1rem, env(safe-area-inset-right));
+  bottom: calc(var(--lift, 0px) + max(1rem, env(safe-area-inset-bottom)));
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 0.4rem;
-}
-
-.tag {
-  padding: 0.25rem 0.7rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem;
   font: inherit;
-  font-size: 1.15rem;
-  line-height: 1.5;
-  color: var(--text-dim);
-  background: transparent;
-  border: 1px solid var(--border-strong);
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--on-btn);
+  background: var(--btn);
+  border: 0;
   border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--bg), 0 0.25rem 0.8rem rgb(0 0 0 / 0.3);
   cursor: pointer;
-  white-space: nowrap;
-  text-decoration: none;
 }
 
-.tag:hover,
-.tag.is-active {
-  color: var(--accent-contrast);
-  background: var(--accent);
-  border-color: var(--accent);
+.to-top.is-aside {
+  visibility: hidden;
 }
 
-/* Dashed rather than solid: "similar" navigates to a different search built
-   from this card, not a tag already carried by it, so it reads as a related
-   but distinct control from the chips beside it. */
-.tag.is-similar {
-  border-style: dashed;
+.to-top svg {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
 }
 
-/* At the tag cap a card's chip is plain text (a link would lead to the page it
- * is on): muted, default cursor, and no hover fill. */
-.tag.is-capped {
-  color: var(--text-faint);
-  border-color: var(--border);
-  cursor: default;
+.to-top-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 
-.tag.is-capped:hover {
-  color: var(--text-faint);
-  background: transparent;
-  border-color: var(--border);
+@media (min-width: 48rem) {
+  .to-top {
+    right: max(2rem, env(safe-area-inset-right));
+    bottom: calc(var(--lift, 0px) + max(2rem, env(safe-area-inset-bottom)));
+    padding: 0.5rem 0.8rem;
+  }
+
+  .to-top-label {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+  }
 }
 
-/* "+N" after the fifth chip. Chip-shaped so it reads as part of the row, dotted
- * and faint so it does not read as one more tag to click. */
-.tag-more {
-  padding: 0.25rem 0.7rem;
-  font-size: 1.15rem;
-  line-height: 1.5;
-  color: var(--text-faint);
-  border: 1px dotted var(--border-strong);
-  border-radius: 999px;
-  white-space: nowrap;
-  cursor: default;
+.to-top:focus-visible {
+  background: var(--btn-hover);
+  text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .to-top:hover {
+    background: var(--btn-hover);
+    text-decoration: underline;
+  }
 }
 
 /* ---------------------------------------------------------------- states  */
 
 .notice {
   grid-column: 1 / -1;
-  padding: 5rem 2rem;
-  text-align: center;
-  color: var(--text-dim);
+  display: grid;
+  grid-template-columns: minmax(0, 40rem);
+  justify-content: start;
+  padding: 2rem 0 1.5rem;
+  color: var(--ink-soft);
 }
 
+.notice h1,
 .notice h2 {
-  margin: 0 0 0.6rem;
-  font-size: 1.9rem;
-  color: var(--text);
+  margin: 0 0 0.5rem;
+  font-size: clamp(1.375rem, 1.15rem + 1vw, 1.875rem);
+  line-height: 1.2;
+  color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .notice p {
-  margin: 0;
-  font-size: 1.5rem;
+  margin: 0 0 0.75rem;
 }
 
 .notice code {
-  padding: 0.1rem 0.5rem;
+  padding: 0.0625rem 0.3125rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.92em;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
 }
 
-/* The load-more control spans the whole grid. It used to be an invisible
- * sentinel with an 8rem height, selected by its id; it has no id now. */
-.load-more {
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+/* The one plain sentence about the index: the first line of the panel at the
+ * foot of every page, and under the title on Stats. */
+.index-note {
+  margin: 1.5rem 0 0;
+  font-size: 0.9375rem;
+  color: var(--ink-soft);
+}
+
+.index-age-warn {
+  margin-left: 0.25rem;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+/* ----------------------------------------------------------- load more  */
+
+/* The control that pulls the next page: a real link, so with scripting off it
+ * is the way to the next page, and with scripting on it is the fallback for
+ * anyone who cannot fire a scroll event. It spans the whole grid. */
+.btn.load-more {
   grid-column: 1 / -1;
+  flex-direction: column;
+  justify-self: center;
+  gap: 0;
+  width: min(100%, 20rem);
+  margin: 1rem 0 0;
+  padding-inline: 1rem;
+  line-height: 1.3;
+  background: var(--surface);
+}
+
+.load-more-count {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--ink-soft);
+}
+
+/* Hover and keyboard focus fill the button with a tint of the button color,
+ * clearly stronger than the resting --surface and different from the page
+ * behind it. The border stays and the size does not change. The label (link
+ * color) and the count (--ink-soft) keep AA contrast on the tint in both
+ * themes. */
+.btn.load-more:focus-visible {
+  background: color-mix(in srgb, var(--btn) 14%, var(--surface));
+}
+
+.btn.load-more:focus-visible .load-more-label {
+  text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .btn.load-more:hover {
+    color: var(--link);
+    background: color-mix(in srgb, var(--btn) 14%, var(--surface));
+    text-decoration: none;
+  }
+
+  .btn.load-more:hover .load-more-label {
+    text-decoration: underline;
+  }
+}
+
+.end-marker {
+  grid-column: 1 / -1;
+  margin: 1rem 0 0;
+  padding: 0.875rem 1rem;
+  font-size: 0.9375rem;
+  text-align: center;
+  color: var(--ink-soft);
+  border: 1px dashed var(--line);
+  border-radius: 0.8rem;
 }
 
 /* ---------------------------------------------------------------- prose  */
 
-/* Centered in main rather than pinned to its left edge: main itself is a
- * 132rem centered column sized for the search results grid, so a prose page
- * left-aligned inside it read as a column shoved into a corner with the
- * rest of the viewport left empty. */
+/* One left edge with the header and the grid: the container is the page
+ * width, and the text inside it sits in a 46rem reading column, a grid column
+ * on the container and not a cap on the text. */
 .prose {
-  max-width: 68rem;
-  margin-inline: auto;
-  padding-top: 2rem;
+  display: grid;
+  grid-template-columns: minmax(0, 46rem);
+  justify-content: start;
+  padding-top: 0.25rem;
   /* The About page prints full repository URLs, which have no break points and
    * pushed the page wider than a 320px viewport. */
   overflow-wrap: anywhere;
 }
 
-/* Wider than reading prose: this page is cards, a table and an activity grid,
- * not paragraphs, and the 68rem measure that keeps text comfortable left a
- * dashboard looking cramped. */
-.stats-page {
-  max-width: 96rem;
-}
-
 .prose h2 {
-  margin: 3rem 0 1rem;
-  font-size: 2.1rem;
+  margin: 1.875rem 0 0.625rem;
+  font-size: 1.3125rem;
 }
 
 .prose h2:first-child {
-  margin-top: 1rem;
+  margin-top: 0.625rem;
 }
 
 .prose p {
-  margin: 0 0 1.2rem;
-  color: var(--text-dim);
+  margin: 0 0 0.75rem;
+  color: var(--ink-soft);
 }
 
 .prose hr {
   height: 1px;
-  margin: 2rem 0;
-  background: var(--border);
+  margin: 1.25rem 0;
+  background: var(--line);
   border: 0;
 }
 
 /* -------------------------------------------------------------- stats  */
 
-/* Gapped cells with their own borders, not the old 1px-gap-on-a-background
- * trick: that packed the numbers together so tightly the grid read as one
- * block rather than a set of distinct figures. */
-.stats-grid {
+.stats-page {
+  padding-top: 0.25rem;
+}
+
+.stats-page .index-note {
+  margin: 0 0 1.5rem;
+}
+
+/* Four figures between thin rules, no boxes. The figure count is a class
+ * because the grid needs it and the CSP forbids a style attribute; a figure
+ * the site doesn't know is left out, so there are two to four. The label
+ * comes first in the markup, so a reader hears "assets, 175,834", and sits
+ * under the number on screen. */
+.stats-figures {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
-  gap: 0.75rem;
-  margin: 0 0 2rem;
+  margin: 0 0 2.5rem;
+  padding: 1.25rem 0;
+  border-block: 1px solid var(--line);
 }
 
-.stats-cell {
-  padding: 1.1rem 1.3rem;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.figs-1 {
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.stats-cell dt {
-  margin: 0 0 0.3rem;
-  font-size: 1.2rem;
-  color: var(--text-dim);
+.figs-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.stats-cell dd {
+.figs-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.figs-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.stats-figure {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  min-width: 0;
+  padding: 0 1.5rem;
+  border-left: 1px solid var(--line);
+}
+
+.stats-figure:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.stats-figure dd {
   margin: 0;
-  font-size: 1.6rem;
-  font-weight: 600;
+  font-family: var(--slab);
+  font-size: 2rem;
+  font-weight: var(--h-weight);
+  line-height: 1.2;
+  letter-spacing: var(--h-tracking);
+  overflow-wrap: anywhere;
 }
 
-/* The per-route counts, which used to be thirteen equal-weight cells
- * alongside the headline figures above. A table reads as the list of
- * breakdown rows it is, rather than implying each row is as significant as
- * "total requests". */
-.stats-table {
-  width: 100%;
-  max-width: 40rem;
-  margin: 0 0 2rem;
-  border-collapse: collapse;
+.stats-figure dt {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  color: var(--ink-soft);
 }
 
-.stats-table th,
-.stats-table td {
-  padding: 0.45rem 0.8rem;
-  border-bottom: 1px solid var(--border);
+@media (max-width: 44em) {
+  .figs-3,
+  .figs-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem 0;
+  }
+
+  .figs-3 .stats-figure:nth-child(odd),
+  .figs-4 .stats-figure:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .stats-figure {
+    padding: 0 1rem;
+  }
+
+  .stats-figure dd {
+    font-size: 1.625rem;
+  }
 }
 
-.stats-table th {
-  text-align: left;
-  font-weight: normal;
-  color: var(--text-dim);
+/* Two columns need about 16rem; with less than that (a 320px screen at 200% text
+ * size, where the page is about 8rem wide) a figure is cut inside its digits and
+ * labels. The test is on the page's own width, in rem, so a larger text size
+ * counts the same as a narrower screen. */
+.stats-page {
+  container-type: inline-size;
+  container-name: stats;
 }
 
-.stats-table td {
-  text-align: right;
+@container stats (max-width: 20rem) {
+  .figs-2,
+  .figs-3,
+  .figs-4 {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem 0;
+  }
+
+  .stats-figure,
+  .stats-figure:nth-child(odd) {
+    padding: 0;
+    border-left: 0;
+  }
+
+  .stats-figure + .stats-figure {
+    padding-top: 1rem;
+    border-top: 1px solid var(--line);
+  }
+}
+
+.stats-charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2.5rem 3rem;
+}
+
+@media (max-width: 60em) {
+  .stats-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.stats-section {
+  margin-top: 2.5rem;
+}
+
+.stats-section h2,
+.chart h2 {
+  margin: 0 0 0.375rem;
+  font-size: 1.375rem;
+}
+
+/* A chart is an SVG with no viewBox, so one unit is one pixel and nothing in
+ * it scales with the window: text, lines and markers keep their size, and
+ * only horizontal positions are percentages. The SVG's height and the plot
+ * area inside it (160px, with 26px above for the last value's label and 28px for dates below) are set in
+ * chart.go and repeated here for the axis labels beside it. The chart is a
+ * size container so that the extra date labels appear only where they fit. */
+.chart {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.chart-sum,
+.chart-empty {
+  margin: 0 0 1rem;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.chart-frame {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.5rem;
+}
+
+.chart-y {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 160px;
+  margin-top: 26px;
+  font-size: 0.8125rem;
+  color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
 }
 
-/* The 90-day search grid. Rows grow rather than clip if the reader's text
- * spacing or zoom makes the day labels taller than a cell, and the wrapper
- * scrolls sideways at narrow widths so the page itself never does. position:
- * relative contains the visually-hidden spans inside the cells, which are
- * absolutely positioned. */
-.activity-note {
-  margin-top: -0.6rem;
-  font-size: 1.3rem;
-  color: var(--text-dim);
+.chart-y span {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 0;
+  white-space: nowrap;
 }
 
-.activity-scroll {
+.chart-plot {
+  min-width: 0;
+  touch-action: pan-y;
+}
+
+.chart-line .chart-plot {
+  padding-inline: 8px;
+}
+
+.chart-plot:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 4px;
+}
+
+.chart-svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  font-family: var(--sans);
+  font-size: 13px;
+}
+
+.chart-svg text {
+  fill: var(--ink-soft);
+}
+
+.chart-svg .value {
+  fill: var(--ink);
+  font-weight: 700;
+}
+
+.xl-wide {
+  display: none;
+}
+
+@container (min-width: 30rem) {
+  .xl-wide {
+    display: inline;
+  }
+}
+
+.grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.grid.axis {
+  stroke: var(--control);
+}
+
+.series {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.dot {
+  fill: var(--accent);
+  stroke: var(--bg);
+  stroke-width: 3;
+}
+
+.dot.is-active {
+  r: 7px;
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+/* A column is at most 14px wide with 2px between neighbors, and its slot may
+ * be narrower. The bar's own x and width are computed against its slot, which
+ * is the nearest SVG viewport. It is drawn 4px taller than its value and the
+ * slot clips the excess, so the top is rounded and the baseline is flat. */
+.slot-hit {
+  fill: transparent;
+}
+
+.slot.is-active .slot-hit {
+  fill: var(--surface2);
+}
+
+.bar {
+  fill: var(--accent);
+  x: calc(50% - max(0.5px, min(7px, 50% - 1px)));
+  width: max(1px, min(14px, 100% - 2px));
+}
+
+.chart-tip {
+  position: fixed;
+  z-index: 40;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  padding: 0.4rem 0.7rem;
+  /* A transparent strip under the box keeps the pointer inside the tip while
+   * it travels up from the mark, so the value stays put (WCAG 1.4.13). */
+  border-bottom: 8px solid transparent;
+  background-clip: padding-box;
+  font-size: 0.875rem;
+  line-height: 1.35;
+  color: var(--bg);
+  background-color: var(--ink);
+  border-radius: 0.5rem;
+}
+
+@media (forced-colors: active) {
+  .series {
+    stroke: CanvasText;
+  }
+
+  .dot,
+  .bar {
+    fill: CanvasText;
+  }
+
+  .dot {
+    stroke: Canvas;
+  }
+
+  .chart-tip {
+    border: 1px solid CanvasText;
+    background-clip: border-box;
+  }
+}
+
+.chart-numbers,
+.history-more {
+  margin-top: 0.75rem;
+}
+
+.chart-numbers summary,
+.history-more summary {
+  min-height: 1.5rem;
+  padding: 0.375rem 0;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--link);
+}
+
+.chart-numbers .table-scroll {
+  max-height: 22rem;
+  overflow: auto;
+}
+
+.history-more .table-scroll {
+  margin-top: 0.5rem;
+}
+
+/* Index updates: plain tables, figures right-aligned. */
+.table-scroll {
   position: relative;
   max-width: 100%;
-  margin-bottom: 0.8rem;
-  padding-bottom: 0.4rem;
   overflow-x: auto;
 }
 
-.activity-grid,
-.activity-legend {
-  --cell: 1.2rem;
-  --cell-gap: 0.3rem;
+.history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
 }
 
-.activity-grid {
-  --label-width: 3.4rem;
-  /* Fixed layout so the month labels, which are wider than a column, overflow
-   * into the empty header cells beside them instead of widening the column. */
-  table-layout: fixed;
-  border-collapse: separate;
-  border-spacing: var(--cell-gap);
-  width: calc(var(--label-width) + 14 * (var(--cell) + var(--cell-gap)) + var(--cell-gap));
-  /* Room for a month label under the last column to run past the table. */
-  margin-right: 2rem;
-  font-size: 1.1rem;
-  line-height: 1.2;
-  color: var(--text-dim);
-}
-
-.activity-grid thead td:first-child,
-.activity-grid tbody th {
-  width: var(--label-width);
-}
-
-.activity-grid thead th {
-  width: var(--cell);
-  padding: 0;
-  font-weight: normal;
+.history-table th,
+.history-table td {
+  padding: 0.5rem 0.75rem 0.5rem 0;
   text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+.history-table thead th {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.history-table tbody th {
+  font-weight: 400;
   white-space: nowrap;
-  overflow: visible;
 }
 
-.activity-grid tbody th {
+.history-table .num {
+  text-align: right;
+}
+
+.history-table td.num {
+  white-space: nowrap;
+}
+
+.history-table tbody tr:last-child th,
+.history-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* ---------------------------------------------------------------- about  */
+
+/* One row per section: the heading on the left, the text on the right, a thin
+ * rule between rows. The text column is held to a reading length in both
+ * width modes. One column on a phone. */
+.about-page {
+  padding-top: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.about-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 46rem);
+  justify-content: start;
+}
+
+.about-lede {
+  margin: 0 0 2rem;
+  font-size: 1.25rem;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+
+/* The date sits right under the title, as on the FleeceForge legal pages. */
+.policy-updated {
+  margin: -0.25rem 0 1rem;
+  font-size: 0.9375rem;
+  color: var(--ink-soft);
+}
+
+.about-row {
+  display: grid;
+  grid-template-columns: minmax(0, 20rem) minmax(0, 46rem);
+  gap: 0.75rem 3rem;
+  padding: 1.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.about-row h2 {
+  margin: 0;
+  font-size: 1.375rem;
+}
+
+.about-lede,
+.about-text p {
+  text-wrap: pretty; /* no last line of one short word */
+}
+
+.about-text p {
+  margin: 0 0 0.6rem;
+  line-height: 1.65;
+  color: var(--ink-soft);
+}
+
+.about-text p:last-child {
+  margin-bottom: 0;
+}
+
+.about-text a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+@media (max-width: 60em) {
+  .about-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ------------------------------------------------------------ saved undo  */
+
+.undo-live {
+  position: sticky;
+  top: 0.5rem;
+  z-index: 25;
+  display: grid;
+  grid-template-columns: minmax(0, 40rem);
+  justify-content: start;
+}
+
+.undo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin: 0 0 0.75rem;
+  padding: 0.375rem 0.375rem 0.375rem 1rem;
+  color: var(--hink);
+  background: var(--hhead);
+  border: 1px solid var(--hline);
+  border-radius: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.undo-button {
+  --btn: var(--hpeach);
+  --btn-hover: var(--hsoft);
+  --on-btn: var(--hhead);
+  --focus: var(--hfocus);
+  min-width: 5rem;
+}
+
+.asset-saved {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .undo {
+    animation: undo-in 0.15s ease-out;
+  }
+}
+
+@keyframes undo-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ------------------------------------------------------------- full width  */
+
+/* The header button that switches the page between its normal width and the
+ * whole window. It is drawn like the theme toggle beside it: a 2px ring in
+ * --line, the page background, and a filled disc when on. Script-only, and
+ * left out on narrow windows, where the content already fills the window and
+ * the button would change little. width.js puts data-width="full" on <html>
+ * before first paint; app.js sets aria-pressed and handles the click. */
+.width-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.875rem;
+  height: 2.875rem;
   padding: 0;
-  font-weight: normal;
+  color: var(--ink-soft);
+  background: var(--bg);
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.width-toggle svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.width-toggle[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--accent);
+}
+
+.width-toggle[aria-pressed="false"] .i-narrow,
+.width-toggle[aria-pressed="true"] .i-wide {
+  display: none;
+}
+
+.width-toggle:focus-visible {
+  outline: 3px solid var(--hfocus);
+  outline-offset: 3px;
+}
+
+html:not(.js) .width-toggle {
+  display: none;
+}
+
+@media (max-width: 40em) {
+  .width-toggle {
+    display: none;
+  }
+}
+
+/* Full width: no content maximum and no page padding. Everything that holds
+ * text keeps one shared 12px inset from the window edge, so the header, the
+ * search bar, the tags, the filter row, card text, the disclaimer and the
+ * footer line up with each other; the card images run to both edges. The grid
+ * already adds columns as the window grows, so cards stay near their normal
+ * size. Running text keeps its own line length. Below 40em the page is
+ * already the width of the window, and the rules do not apply. */
+@media (min-width: 40.0625em) {
+  html[data-width="full"] {
+    --ff-wrap: calc(100% - 24px);
+    --edge: 12px;
+  }
+
+  html[data-width="full"] .asset-list-wrap {
+    margin-inline: calc(var(--edge) * -1);
+  }
+
+  html[data-width="full"] .asset-grid {
+    --band-bleed: 0px;
+    --band-radius: 0;
+  }
+
+  html[data-width="full"] .asset-body,
+  html[data-width="full"] .asset-line,
+  html[data-width="full"] .asset-saved,
+  html[data-width="full"] .asset-grid > .notice {
+    padding-inline: var(--edge);
+  }
+
+  /* Under the author, where it lines up with the text. */
+  @media not all and (hover: hover) and (pointer: fine) {
+    html[data-width="full"] .asset-similar {
+      margin-left: var(--edge);
+    }
+  }
+
+  html[data-width="full"] .asset-link:focus-visible {
+    outline-offset: -3px;
+  }
+
+  html[data-width="full"] .end-marker {
+    margin-inline: var(--edge);
+    padding-inline: 1rem;
+  }
+
+  html[data-width="full"] .note-text {
+    display: grid;
+    grid-template-columns: minmax(0, 60rem);
+    justify-content: start;
+  }
+}
+
+/* ---------------------------------------------------------------- help  */
+
+/* The How to search popup: a native <dialog>, so focus stays inside it, Escape
+ * closes it, and the page behind is inert. Long content scrolls inside the
+ * dialog itself, which has a height cap, so 320px wide and 400% zoom both work.
+ * The examples are dark chips in light mode, as in the footer and the band;
+ * dark mode adds an outline so the chip edge shows on the dark page. */
+.help {
+  width: min(46rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 0;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 1.1rem;
+  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 0.35);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.help::backdrop {
+  background: rgb(20 14 10 / 0.6);
+}
+
+html:has(.help[open]) {
+  overflow: hidden;
+}
+
+.help-in {
+  padding: 1.5rem 1.75rem;
+}
+
+.help-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.help-top h2 {
+  margin: 0;
+  font-size: 1.6rem;
+}
+
+.help-x {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-right: -0.7rem;
+  padding: 0;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 0.6rem;
+  cursor: pointer;
+}
+
+.help-x svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+.help-x:focus-visible {
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .help-x:hover {
+    color: var(--accent);
+  }
+}
+
+.help-lede {
+  margin: 0.2rem 0 1rem;
+  color: var(--ink-soft);
+}
+
+.help-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.help-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.2fr);
+  gap: 0.25rem 1.25rem;
+  align-items: center;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.help-says {
+  line-height: 1.45;
+}
+
+.help-ex {
+  --chip-edge: transparent;
+  justify-self: start;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.8rem;
+  color: var(--hink);
   text-align: left;
+  background: var(--hhead);
+  border: 0;
+  border-radius: 0.6rem;
+  box-shadow: 0 0 0 1px var(--chip-edge);
+  cursor: pointer;
 }
 
-.activity-cell {
-  display: inline-block;
-  width: var(--cell);
-  height: var(--cell);
+.help-ex code {
+  font: 0.98rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas,
+    "Liberation Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.help-ex i {
+  font-style: normal;
+  color: var(--hpeach);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .help-ex {
+    --chip-edge: var(--control);
+  }
+}
+
+:root[data-theme="dark"] .help-ex {
+  --chip-edge: var(--control);
+}
+
+.help-ex:focus-visible {
+  background: var(--hsurface);
+}
+
+@media (hover: hover) {
+  .help-ex:hover {
+    background: var(--hsurface);
+  }
+}
+
+.help-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1.5rem;
+  margin-top: 0.2rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.help-keys {
+  flex: 1 1 100%;
+  margin: 0;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 2px;
+  list-style: none;
+  font-size: 0.9rem;
+  line-height: 1.9;
 }
 
-.activity-grid td.activity-cell {
-  display: table-cell;
+.help-foot label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
 }
 
-.activity-out {
+.help-foot input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.help-foot a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
+.help kbd {
+  padding: 0.1rem 0.45rem;
+  font: 600 0.85rem var(--sans);
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .help[open] {
+    animation: help-in 0.16s ease-out;
+  }
+
+  .help[open]::backdrop {
+    animation: help-fade 0.16s ease-out;
+  }
+}
+
+@keyframes help-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+}
+
+@keyframes help-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 36em) {
+  .help-list li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .help-in {
+    padding: 1.1rem;
+  }
+}
+
+/* ---------------------------------------------------------- stats filter  */
+
+/* Games are blue, assets keep the accent. Both pairs were checked against the
+ * page background for 3:1 as graphics; the text beside them stays in the text
+ * colors, and every line is also named in the legend and at its end. */
+:root {
+  --games: #2b6cb0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --games: #5b9bd5;
+  }
+}
+
+:root[data-theme="dark"] {
+  --games: #5b9bd5;
+}
+
+/* "Show: All | Assets | Games" above both charts, drawn like the tabs on the
+ * search page. The radios are visually hidden but stay in the tab order and in
+ * the accessibility tree: arrow keys move through them and the checked one is
+ * announced. */
+.chart-show {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+  margin: 1.5rem 0 1rem;
+  padding: 0;
+  border: 0;
+}
+
+.chart-show legend {
+  float: left;
+  margin-right: 0.5rem;
+  padding: 0;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.chart-show-tab {
+  position: relative;
+  cursor: pointer;
+}
+
+.chart-show-tab input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chart-show-tab:has(input:checked) {
+  font-weight: 700;
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.chart-show-tab:has(input:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.cat-tab.chart-show-tab:has(input:checked):has(input:focus-visible) {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+.chart-show-tab:not(:has(input:checked)):has(input:focus-visible) {
+  color: var(--ink);
+  border-bottom-color: var(--line);
+}
+
+@media (hover: hover) {
+  .cat-tab.chart-show-tab:has(input:checked):hover {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
+  }
+
+  .chart-show-tab:not(:has(input:checked)):hover {
+    color: var(--ink);
+    border-bottom-color: var(--line);
+  }
+}
+
+/* All three versions of a chart sit in one grid cell and only the chosen one is
+ * shown, so the cell is as tall as the tallest and switching moves nothing.
+ * Hidden versions are visibility: hidden, which also takes them out of the tab
+ * order and the accessibility tree. */
+.chart-stack {
+  display: grid;
+  min-width: 0;
+}
+
+.chart-stack > .chart-variant {
+  grid-area: 1 / 1;
   visibility: hidden;
 }
 
-.activity-l0 {
-  border-color: var(--activity-0-border);
+.chart-stack > .chart-variant:only-child,
+.stats-page:not(:has(.chart-show)) .chart-variant.v-all,
+.stats-page:has(#show-all:checked) .chart-variant.v-all,
+.stats-page:has(#show-assets:checked) .chart-variant.v-assets,
+.stats-page:has(#show-games:checked) .chart-variant.v-games {
+  visibility: visible;
 }
 
-.activity-l1 {
-  background: var(--activity-1);
-  border-color: var(--activity-1);
-}
-
-.activity-l2 {
-  background: var(--activity-2);
-  border-color: var(--activity-2);
-}
-
-.activity-l3 {
-  background: var(--activity-3);
-  border-color: var(--activity-3);
-}
-
-.activity-l4 {
-  background: var(--activity-4);
-  border-color: var(--activity-4);
-}
-
-.activity-legend {
+.chart-legend {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9375rem;
+  color: var(--ink-soft);
+}
+
+.chart-legend li {
+  display: inline-flex;
   align-items: center;
-  gap: var(--cell-gap);
-  margin-bottom: 2rem;
-  font-size: 1.1rem;
-  color: var(--text-dim);
+  gap: 0.5rem;
 }
 
-.activity-legend .activity-cell {
-  flex: none;
+.swatch {
+  width: 1.5rem;
+  height: 0;
+  border-top: 3px solid var(--accent);
+  border-radius: 2px;
 }
 
-.activity-legend span:first-child {
-  margin-right: 0.3rem;
+.swatch.games {
+  border-top-color: var(--games);
 }
 
-.activity-legend span:last-child {
-  margin-left: 0.3rem;
+.series.games {
+  stroke: var(--games);
 }
 
-/* In forced-colors mode the browser replaces every color with the user's
- * palette, which would flatten the fills to one. Opt the cells out and derive
- * the four levels from the system text color at rising strength, with a
- * solid border on every cell so level 0 and the shape stay visible. */
-@media (forced-colors: active) {
-  .activity-cell {
-    forced-color-adjust: none;
-    border: 1px solid CanvasText;
-  }
-
-  .activity-l0 {
-    background: Canvas;
-  }
-
-  .activity-l1 {
-    background: color-mix(in srgb, CanvasText 25%, Canvas);
-  }
-
-  .activity-l2 {
-    background: color-mix(in srgb, CanvasText 50%, Canvas);
-  }
-
-  .activity-l3 {
-    background: color-mix(in srgb, CanvasText 75%, Canvas);
-  }
-
-  .activity-l4 {
-    background: CanvasText;
-  }
+.dot.games {
+  fill: var(--games);
 }
 
-.activity-days {
-  margin-bottom: 2rem;
+.bar.games {
+  fill: var(--games);
 }
 
-.activity-days summary {
-  cursor: pointer;
-  font-weight: 600;
+/* ==== Fixes from the browser test: script-only controls, request errors,
+ * print, reduced motion. One block, so it can be merged on its own. ==== */
+
+/* Controls that need app.js stay invisible, and keep their space, until it has
+ * started (it ends by adding js-ready to <html>); the no-script forms are out
+ * of the way while it is expected. If app.js never starts, width.js adds
+ * js-late at load: the script-only controls go, the forms and links come back. */
+html.js:not(.js-ready) .js-only {
+  visibility: hidden;
 }
 
-.activity-days p {
-  margin: 0.6rem 0;
-  font-size: 1.3rem;
-  color: var(--text-dim);
+html.js-late .js-only {
+  display: none;
 }
 
-.activity-days ul {
-  margin: 0;
-  padding-left: 2rem;
-  columns: 22rem;
+html.js:not(.js-late) .no-app {
+  display: none;
 }
 
-.history-row {
-  padding: 0.7rem 1rem;
-  margin-bottom: 0.5rem;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.history-row summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.history-row dl {
+html.js-late .filter-row > .range-form:not(.is-open) {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
-  gap: 0.6rem 1rem;
-  margin: 0.8rem 0 0;
 }
 
-.history-cell dt {
+/* A long word with nothing to break on, typed after "#", wraps. */
+.tags-none {
+  overflow-wrap: anywhere;
+}
+
+/* The message after a failed request (app.js). Inside the card grid it spans
+ * the row, like the Load more button. */
+.req-error {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--control);
+  border-radius: 0.5rem;
+}
+
+.req-error-text {
   margin: 0;
-  font-size: 1.2rem;
-  color: var(--text-dim);
 }
 
-.history-cell dd {
-  margin: 0;
-}
-
-@media (max-width: 640px) {
-  .masthead {
-    align-items: flex-start;
-    padding-top: 2rem;
-  }
-
-  .masthead-meta {
-    text-align: left;
-  }
-
-  .masthead-links {
-    justify-content: flex-start;
-  }
-
-  .searchbar button {
-    padding: 1.1rem 1.4rem;
-  }
-
-  /* Four or five nowrap segments are wider than a phone, and the page scrolled
-   * sideways to fit them (WCAG 1.4.10). Let them wrap onto rows; the 1px gaps
-   * show the container's border color, so the dividers survive any wrap
-   * point. */
-  .segmented {
-    flex-wrap: wrap;
-    gap: 1px;
-    background: var(--border-control);
-    border-radius: var(--radius);
-  }
-
-  .segment {
-    flex: 1 1 auto;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 4.4rem;
-    text-align: center;
-    background: var(--bg);
-    border-right: 0;
+@media (prefers-reduced-motion: reduce) {
+  .results-region,
+  .results-region[aria-busy="true"],
+  .btn,
+  .site-head .brand .logo,
+  .theme-toggle.is-ready::before,
+  .theme-toggle.is-ready svg {
+    transition: none;
   }
 }
 
-/* Forced colors repaint the container background, so the 1px gap dividers
- * above disappear. Draw a real border instead. */
-@media (max-width: 640px) and (forced-colors: active) {
-  .segment {
+@media print {
+  .ff-skip,
+  .site-head .nav,
+  .site-head .ff-tools,
+  .searchbar,
+  .filter-row,
+  .filter-form,
+  .tags,
+  .catalog-tabs,
+  .active-filters,
+  .foot-links,
+  .load-more,
+  .to-top,
+  .undo-live,
+  .req-error,
+  .help,
+  .asset-save,
+  .btn,
+  button {
+    display: none !important;
+  }
+
+  html,
+  body,
+  .site-head,
+  .foot,
+  .note,
+  .asset,
+  .notice {
+    color: #111 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+
+  .site-head *,
+  .foot *,
+  .note *,
+  .asset *,
+  .notice *,
+  a {
+    color: #111 !important;
+  }
+
+  .asset,
+  .notice,
+  .note,
+  .chart,
+  .arrivals-group,
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .results-heading,
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}
+
+/* The line over the cards is out of sight on the three tab front pages
+ * ("Popular"). When focus lands on it (the skip link, Clear all) it shows
+ * while it has focus, so the ring is on something a sighted person can see. */
+.results-heading.visually-hidden:focus {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0.25rem 0 0.875rem;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+}
+
+/* ---------------------------------------------------------- forced colors  */
+
+/* Selected, pressed and disabled are shown with the system colors only:
+ * Highlight for the one that is on and Canvas for the one that is not, so an
+ * underline on the tab that is not chosen never looks chosen. A transparent
+ * border is drawn in a forced palette, so those are Canvas here, not none. */
+@media (forced-colors: active) {
+  .site-head .nav a[aria-current="page"]::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  /* The kit colors the selected icon with the page ink, which is the pale ink of
+   * the dark band, and forced colors draws the knob in Canvas: pale on white in a
+   * light scheme. Both icons take the system text color; the knob's Highlight
+   * border says which one is chosen. */
+  .theme-toggle[aria-pressed] svg.i-sun,
+  .theme-toggle[aria-pressed] svg.i-moon {
+    color: CanvasText;
+  }
+
+  .cat-tab,
+  .chart-show-tab,
+  .tags-order button {
+    border-bottom-color: Canvas;
+  }
+
+  .cat-tab.is-active,
+  .chart-show-tab:has(input:checked),
+  .cat-tab.chart-show-tab:has(input:checked),
+  .tags-order button[aria-pressed="true"] {
+    border-bottom-color: Highlight;
+  }
+
+  .cat-tab:not(.is-active):focus-visible,
+  .chart-show-tab:not(:has(input:checked)):has(input:focus-visible) {
+    border-bottom-color: GrayText;
+  }
+
+  @media (hover: hover) {
+    .cat-tab:not(.is-active):hover,
+    .chart-show-tab:not(:has(input:checked)):hover {
+      border-bottom-color: GrayText;
+    }
+  }
+
+  .width-toggle[aria-pressed="true"],
+  .asset-save.is-saved {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    border-color: ButtonText;
+  }
+
+  .asset-save {
+    border-color: ButtonText;
+  }
+
+  .tag-pick.is-capped,
+  .tag-hide.is-capped {
+    color: GrayText;
+  }
+
+  .asset-save:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .width-tip {
     border: 1px solid CanvasText;
   }
 }
 
-/* ----------------------------------------------------------- load more  */
+/* ------------------------------------------------------------------ 404  */
 
-/* Sized as a real target rather than the invisible sentinel this used to be:
-   with scripting off it is the link to the next page, and with scripting on it
-   is the fallback for anyone who cannot fire a scroll event. */
-.load-more {
-  display: block;
-  margin: 1.6rem auto;
-  padding: 0.9rem 1.6rem;
-  max-width: 24rem;
-  text-align: center;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text-dim);
-  background: var(--bg-raised);
+/* The tumbleweed rolls in once, hops three times, and stops at the bottom right
+ * where the kit's still picture has it, all inside 5 seconds (WCAG 2.2.2); the
+ * kit repeats it every 14 seconds. The dust puffs are left out: they are placed
+ * for the kit's even roll. */
+@media (prefers-reduced-motion: no-preference) {
+  .fl-lane {
+    --fl-go: 0.3s;
+    --itch-roll: 4.2s;
+    --itch-turn: 7.5turn;
+  }
+
+  @supports (transform: rotate(calc(10px / 1px * 1deg))) {
+    .fl-lane {
+      --itch-turn: calc(100vw / (var(--fl) * 0.414) * 1rad);
+    }
+  }
+
+  .fl-roll {
+    right: 1.25rem;
+    left: auto;
+    animation: itch-roll var(--itch-roll) cubic-bezier(0.2, 0.55, 0.35, 1) var(--fl-go) 1 backwards;
+  }
+
+  .fl-hop {
+    animation: itch-hop var(--itch-roll) linear var(--fl-go) 1 backwards;
+  }
+
+  .fl-squash {
+    animation: itch-squash var(--itch-roll) linear var(--fl-go) 1 backwards;
+  }
+
+  .fl-ball .fl-spin {
+    animation: itch-spin var(--itch-roll) cubic-bezier(0.2, 0.55, 0.35, 1) var(--fl-go) 1 backwards;
+  }
+
+  .fl-puff {
+    display: none;
+    animation: none;
+  }
 }
 
-.load-more:hover,
-.load-more:focus-visible {
-  color: var(--text);
-  border-color: var(--accent);
+@keyframes itch-roll {
+  from {
+    transform: translateX(-100vw);
+  }
+
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes itch-spin {
+  from {
+    transform: rotate(0);
+  }
+
+  to {
+    transform: rotate(var(--itch-turn));
+  }
+}
+
+@keyframes itch-hop {
+  0% {
+    transform: translateY(0);
+    animation-timing-function: cubic-bezier(0.25, 0.6, 0.4, 1);
+  }
+
+  14% {
+    transform: translateY(-30px);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.75, 0.4);
+  }
+
+  28% {
+    transform: translateY(0);
+    animation-timing-function: cubic-bezier(0.25, 0.6, 0.4, 1);
+  }
+
+  42% {
+    transform: translateY(-19px);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.75, 0.4);
+  }
+
+  56% {
+    transform: translateY(0);
+    animation-timing-function: cubic-bezier(0.25, 0.6, 0.4, 1);
+  }
+
+  68% {
+    transform: translateY(-9px);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.75, 0.4);
+  }
+
+  78%,
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@keyframes itch-squash {
+  0%,
+  26% {
+    transform: scale(1);
+  }
+
+  28% {
+    transform: scale(1.14, 0.86);
+  }
+
+  31%,
+  54% {
+    transform: scale(1);
+  }
+
+  56% {
+    transform: scale(1.1, 0.9);
+  }
+
+  59%,
+  76% {
+    transform: scale(1);
+  }
+
+  78% {
+    transform: scale(1.06, 0.95);
+  }
+
+  82%,
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* ---------------------------------------------------------------- print  */
+
+/* A printout is dark ink on white whatever the screen shows: the light values
+ * of the tokens, and no bands behind the rows. */
+@media print {
+  :root:root:root {
+    color-scheme: light;
+    --bg: #f7ecdc;
+    --surface: #fffaf3;
+    --line: #e3cfb3;
+    --ink: #1f1612;
+    --ink-soft: #4f3a2c;
+    --accent: #a8410f;
+    --link: #8a3409;
+    --btn: #a8410f;
+    --btn-hover: #8a3409;
+    --on-btn: #fff;
+    --focus: #1f1612;
+    --surface2: #efe2cf;
+    --muted: #6b5444;
+    --control: #8a6f5a;
+    --danger: #b3261e;
+    --ok: #2f6b2f;
+    --warn: #8a5a00;
+    --games: #2b6cb0;
+  }
+
+  html,
+  body {
+    color: #111 !important;
+    background: #fff !important;
+  }
+
+  .asset-grid > .asset::before {
+    background: transparent !important;
+  }
+
+  .asset-cover {
+    background: transparent !important;
+  }
 }

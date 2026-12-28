@@ -28,8 +28,8 @@ type openSearchURL struct {
 // search engine would submit a query nothing on the other end reads.
 func NewOpenSearch() openSearchDescription {
 	return openSearchDescription{
-		ShortName:   "ITCHGREP",
-		Description: "Full-text search over itch.io game assets, by title, author, description and tag.",
+		ShortName:   "itchgrep",
+		Description: "Full-text search over itch.io game assets, by title, author, description, and tag.",
 		URLs: []openSearchURL{
 			{Type: "text/html", Template: BaseURL + "/?q={searchTerms}"},
 			// rel="self": a client that already has this descriptor can confirm

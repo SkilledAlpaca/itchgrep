@@ -28,7 +28,7 @@ func countSlices(slices []Slice, pred func(Slice) bool) int {
 }
 
 func TestPlanSlicesKeepsASmallTagAsOneSlice(t *testing.T) {
-	got := PlanSlices([]models.Tag{smallTag("fonts")}, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, []models.Tag{smallTag("fonts")}, testItemsPerPage)
 
 	n := countSlices(got, func(s Slice) bool {
 		return len(s.Tags) == 1 && s.Tags[0] == "fonts"
@@ -37,7 +37,7 @@ func TestPlanSlicesKeepsASmallTagAsOneSlice(t *testing.T) {
 }
 
 func TestPlanSlicesExpandsABigTagIntoFourSortVariants(t *testing.T) {
-	got := PlanSlices([]models.Tag{bigTag("pixel-art")}, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, []models.Tag{bigTag("pixel-art")}, testItemsPerPage)
 
 	sorts := map[string]bool{}
 	for _, s := range got {
@@ -59,7 +59,7 @@ func TestEveryPlannedSliceSatisfiesTheURLGrammar(t *testing.T) {
 		smallTag("fonts"), smallTag("icons"), smallTag("8x8"),
 	}
 
-	got := PlanSlices(tags, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, tags, testItemsPerPage)
 	require.NotEmpty(t, got)
 
 	for _, s := range got {
@@ -74,7 +74,7 @@ func TestEveryPlannedSliceSatisfiesTheURLGrammar(t *testing.T) {
 
 func TestPlanSlicesPairsOnlyBigTags(t *testing.T) {
 	tags := []models.Tag{bigTag("pixel-art"), bigTag("sprites"), smallTag("fonts")}
-	got := PlanSlices(tags, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, tags, testItemsPerPage)
 
 	pairs := 0
 	for _, s := range got {
@@ -89,7 +89,7 @@ func TestPlanSlicesPairsOnlyBigTags(t *testing.T) {
 }
 
 func TestPlanSlicesLeadsWithTheRootView(t *testing.T) {
-	got := PlanSlices([]models.Tag{bigTag("pixel-art"), smallTag("fonts")}, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, []models.Tag{bigTag("pixel-art"), smallTag("fonts")}, testItemsPerPage)
 
 	require.NotEmpty(t, got)
 	assert.Empty(t, got[0].Tags, "the root view must be crawled first")
@@ -102,7 +102,7 @@ func TestPlanSlicesIncludesTheOnlyViewThatCanRankRecency(t *testing.T) {
 	// recency rank only from that view. Unplanned, every asset keeps InvRecency
 	// 0, the webserver reads the dataset as unrankable and hides the "recently
 	// added" ordering - a whole feature absent with nothing reporting a fault.
-	got := PlanSlices([]models.Tag{bigTag("pixel-art"), smallTag("fonts")}, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, []models.Tag{bigTag("pixel-art"), smallTag("fonts")}, testItemsPerPage)
 
 	newest := 0
 	for _, s := range got {
@@ -124,7 +124,7 @@ func TestPlanSlicesOrdersRemainderLargestFirst(t *testing.T) {
 		{Slug: "large", Count: 7000},
 	}
 
-	got := PlanSlices(tags, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, tags, testItemsPerPage)
 	require.Len(t, got, 2+len(allFilters)+3) // root + newest root + filter-only views + three small tags
 
 	rest := got[2:]
@@ -140,7 +140,7 @@ func TestPlanSlicesTerminatesWhenEveryTagIsBig(t *testing.T) {
 		tags = append(tags, bigTag(s))
 	}
 
-	got := PlanSlices(tags, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, tags, testItemsPerPage)
 
 	// 5 tags x (4 sorts + every filter) + C(5,2) pairs + filter-only views
 	// + root + newest root
@@ -148,10 +148,26 @@ func TestPlanSlicesTerminatesWhenEveryTagIsBig(t *testing.T) {
 }
 
 func TestPlanSlicesIgnoresEmptySlugs(t *testing.T) {
-	got := PlanSlices([]models.Tag{{Slug: "", Count: 500}, smallTag("fonts")}, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, []models.Tag{{Slug: "", Count: 500}, smallTag("fonts")}, testItemsPerPage)
 
 	for _, s := range got {
 		assert.NotContains(t, s.Tags, "", "an empty slug would build /game-assets/tag-")
+	}
+}
+
+func TestPlanSlicesGamesCatalog(t *testing.T) {
+	// The games catalog plans identically to assets - same grammar, same
+	// ceiling - but every slice must carry the games path, and its labels must
+	// not collide with the asset plan's when both are in one checkpoint.
+	got := PlanSlices(CatalogGames, []models.Tag{bigTag("pixel-art"), smallTag("fonts")}, testItemsPerPage)
+
+	require.NotEmpty(t, got)
+	assert.Equal(t, "/games", got[0].Path(), "the games root leads the games plan")
+	assert.Equal(t, "games/root", got[0].Label(), "asset root and games root must not share a checkpoint label")
+
+	for _, s := range got {
+		assert.Contains(t, s.Path(), "/games", "slice %q escaped the games catalog", s.Label())
+		assert.True(t, s.Valid())
 	}
 }
 
@@ -227,7 +243,7 @@ func TestPlanSlicesGivesBigTagsBothHalvesOfThePricePartition(t *testing.T) {
 	// asset carrying an oversized tag - the one place the 200-page cap is
 	// genuinely escapable.
 	tags := []models.Tag{{Slug: "pixel-art", Count: 36324}}
-	out := PlanSlices(tags, 36)
+	out := PlanSlices(CatalogAssets, tags, 36)
 
 	var free, paid bool
 	for _, s := range out {
@@ -247,7 +263,7 @@ func TestPlanSlicesGivesBigTagsBothHalvesOfThePricePartition(t *testing.T) {
 func TestPlanSlicesDoesNotFilterSmallTags(t *testing.T) {
 	// A small tag is already fully pageable, so filtering it only re-fetches
 	// assets already collected.
-	out := PlanSlices([]models.Tag{{Slug: "isometric", Count: 1549}}, 36)
+	out := PlanSlices(CatalogAssets, []models.Tag{{Slug: "isometric", Count: 1549}}, 36)
 	for _, s := range out {
 		if len(s.Tags) == 0 {
 			continue // filter-only views carry no tag to over-fetch
@@ -261,7 +277,7 @@ func TestPlanSlicesIncludesUntaggedFilterViews(t *testing.T) {
 	// The one class of view that can reach an asset carrying no tag we know
 	// about. Without these the plan has exactly one untagged view - the root -
 	// and it stops at 7,200 assets.
-	got := PlanSlices([]models.Tag{smallTag("fonts")}, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, []models.Tag{smallTag("fonts")}, testItemsPerPage)
 
 	seen := map[string]bool{}
 	for _, s := range got {
@@ -291,7 +307,7 @@ func TestFilterOnlySlicesAreNotMistakenForTheRoot(t *testing.T) {
 	assert.Equal(t, "free", free.Label())
 
 	labels := map[string]bool{}
-	for _, s := range PlanSlices([]models.Tag{bigTag("pixel-art"), smallTag("fonts")}, testItemsPerPage) {
+	for _, s := range PlanSlices(CatalogAssets, []models.Tag{bigTag("pixel-art"), smallTag("fonts")}, testItemsPerPage) {
 		assert.False(t, labels[s.Label()], "duplicate slice label %q collides in the checkpoint", s.Label())
 		labels[s.Label()] = true
 	}
@@ -308,7 +324,7 @@ func TestEveryPlannedSliceIsValid(t *testing.T) {
 		{Slug: "isometric", Count: 1549},
 		{Slug: "fonts", Count: 405},
 	}
-	for _, s := range PlanSlices(tags, 36) {
+	for _, s := range PlanSlices(CatalogAssets, tags, 36) {
 		assert.True(t, s.Valid(), "planner emitted an invalid slice: %q", s.Label())
 	}
 }
@@ -318,7 +334,7 @@ func TestRootSliceIsPagedToTheCap(t *testing.T) {
 	// 0 here rounds PagesToFetch down to a single page, which leaves
 	// InvPopularity meaning "page within whichever slice found it first" for
 	// the entire catalog - a silent failure with no error anywhere.
-	got := PlanSlices([]models.Tag{smallTag("fonts")}, testItemsPerPage)
+	got := PlanSlices(CatalogAssets, []models.Tag{smallTag("fonts")}, testItemsPerPage)
 
 	root := got[0]
 	assert.Empty(t, root.Tags, "the root view must lead the plan")
@@ -332,7 +348,7 @@ func TestSmallTagSlicesArePagedInFull(t *testing.T) {
 	// abandonable lets the crawler cut it short, which forfeits exactly the
 	// deep, unpopular assets no other view reaches. Measured before this was
 	// fixed: tag-icons yielded 288 of its 5,867 assets.
-	out := PlanSlices([]models.Tag{smallTag("icons"), smallTag("fonts")}, testItemsPerPage)
+	out := PlanSlices(CatalogAssets, []models.Tag{smallTag("icons"), smallTag("fonts")}, testItemsPerPage)
 
 	seen := 0
 	for _, s := range out {
@@ -350,7 +366,7 @@ func TestFilteredBigTagViewsArePagedInFull(t *testing.T) {
 	// into halves each far deeper than any ordering reaches, so its tail is
 	// where the otherwise-unreachable assets are. A re-ordering is a different
 	// window onto a set already covered, so its tail really is spent.
-	out := PlanSlices([]models.Tag{bigTag("pixel-art"), bigTag("sprites")}, testItemsPerPage)
+	out := PlanSlices(CatalogAssets, []models.Tag{bigTag("pixel-art"), bigTag("sprites")}, testItemsPerPage)
 
 	filtered, sorted := 0, 0
 	for _, s := range out {
@@ -375,7 +391,7 @@ func TestExpensiveViewsStayAbandonable(t *testing.T) {
 	// heavily with what is already collected. Paging all of them in full would
 	// cost roughly 50,000 pages - about seven hours at the default rate - for
 	// the +82 assets two full crawls measured from the filter views.
-	out := PlanSlices([]models.Tag{bigTag("a"), bigTag("b"), smallTag("fonts")}, testItemsPerPage)
+	out := PlanSlices(CatalogAssets, []models.Tag{bigTag("a"), bigTag("b"), smallTag("fonts")}, testItemsPerPage)
 
 	filterOnly, pairs := 0, 0
 	for _, s := range out {

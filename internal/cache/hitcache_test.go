@@ -94,21 +94,6 @@ func TestHitCacheDoesNotCacheErrors(t *testing.T) {
 	assert.EqualValues(t, 1, e.total)
 }
 
-func TestHitCacheResetDropsEntriesAndLateFills(t *testing.T) {
-	h := newHitCache(8)
-	_, _ = h.get("a", func() (*hitEntry, error) { return &hitEntry{}, nil })
-	require.Equal(t, 1, h.len())
-	h.reset()
-	assert.Equal(t, 0, h.len())
-
-	// A fill that started before the reset must not be stored after it.
-	_, _ = h.get("b", func() (*hitEntry, error) {
-		h.reset()
-		return &hitEntry{}, nil
-	})
-	assert.Equal(t, 0, h.len(), "an answer computed from the previous dataset is not kept")
-}
-
 func TestHitKeyIgnoresPageAndListOrder(t *testing.T) {
 	a := SearchOptions{Query: "pixel", Tags: []string{"a", "b"}, Page: 1}
 	b := SearchOptions{Query: "pixel", Tags: []string{"b", "a"}, Page: 4, NoFacets: true}
@@ -139,7 +124,7 @@ func TestTextSearchThroughHitCacheMatchesSearchIndex(t *testing.T) {
 				opts.NoFacets = page > 1
 				got, err := c.Find(opts)
 				require.NoError(t, err)
-				want, err := c.searchIndex(opts, false)
+				want, err := c.referenceSearch(opts)
 				require.NoError(t, err)
 				desc := fmt.Sprintf("%+v", opts)
 				assert.Equal(t, ids(want), ids(got), desc)
@@ -152,8 +137,8 @@ func TestTextSearchThroughHitCacheMatchesSearchIndex(t *testing.T) {
 			}
 		}
 	}
-	assert.Positive(t, c.hits.hits.Load(), "later pages are served from the first page's entry")
-	assert.LessOrEqual(t, c.hits.len(), hitCacheSize)
+	assert.Positive(t, c.cur.hits.hits.Load(), "later pages are served from the first page's entry")
+	assert.LessOrEqual(t, c.cur.hits.len(), hitCacheSize)
 }
 
 func TestTextSearchPagesShareOneIndexPass(t *testing.T) {
@@ -162,32 +147,73 @@ func TestTextSearchPagesShareOneIndexPass(t *testing.T) {
 		_, err := c.Find(SearchOptions{Query: "pixel", Page: page, NoFacets: page > 1})
 		require.NoError(t, err)
 	}
-	assert.EqualValues(t, 1, c.hits.misses.Load(), "ten pages, one pass through the index")
+	assert.EqualValues(t, 1, c.cur.hits.misses.Load(), "ten pages, one pass through the index")
 
 	// Past the cached depth the request goes to the index and is not cached.
 	_, err := c.Find(SearchOptions{Query: "pixel", Page: 11, NoFacets: true})
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, c.hits.misses.Load())
-	assert.Equal(t, 1, c.hits.len())
+	assert.EqualValues(t, 1, c.cur.hits.misses.Load())
+	assert.Equal(t, 1, c.cur.hits.len())
 }
 
-func TestFilterOnlyAndCappedRequestsSkipTheHitCache(t *testing.T) {
+// A capped text search (/new and /feed take one) is not a hit-cache search: its
+// page is larger than a page of hits and nothing pages through it. A search with
+// no text is the engine's, and its answers are kept in the same cache (see
+// maxEngineHit), so the first request here is held and the second is not.
+func TestCappedTextRequestsSkipTheHitCacheAndEngineAnswersAreKept(t *testing.T) {
 	c := newLoadedCacheFromAssets(t, 36, parityAssets(3, 500, true))
-	_, err := c.Find(SearchOptions{Tags: []string{"tag-00"}, Page: 1})
+	_, err := c.Find(SearchOptions{Query: "pixel", MinFirstSeen: 1, Sort: models.SortNew, Limit: 50, Page: 1, NoFacets: true})
 	require.NoError(t, err)
-	_, err = c.Find(SearchOptions{Query: "pixel", MinFirstSeen: 1, Sort: models.SortNew, Limit: 50, Page: 1, NoFacets: true})
+	assert.Equal(t, 0, c.cur.hits.len())
+
+	opts := SearchOptions{Tags: []string{"tag-00"}, Page: 1}
+	first, err := c.Find(opts)
 	require.NoError(t, err)
-	assert.Equal(t, 0, c.hits.len())
+	assert.Equal(t, 1, c.cur.hits.len())
+	again, err := c.Find(opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, c.cur.hits.len(), "the same request is the same entry")
+	assert.Equal(t, ids(first), ids(again))
+	assert.Equal(t, first.Total, again.Total)
+	assert.Equal(t, tagList(first), tagList(again))
+
+	for _, other := range []SearchOptions{
+		{Tags: []string{"tag-00"}, Page: 2},
+		{Tags: []string{"tag-00"}, Page: 1, NoFacets: true},
+		{Tags: []string{"tag-00"}, Page: 1, Sort: models.SortTitle},
+		{Tags: []string{"tag-00"}, Page: 1, Limit: 5},
+	} {
+		got, err := c.Find(other)
+		require.NoError(t, err)
+		want, err := c.referenceSearch(c.resolveForTest(other))
+		require.NoError(t, err)
+		assert.Equal(t, ids(want), ids(got), "%+v", other)
+	}
+	assert.Equal(t, 5, c.cur.hits.len(), "each page, sort, size and sidebar choice is its own entry")
+}
+
+// TestAnEngineAnswerIsNotKeptWhenItsPageIsHuge keeps the memory bound the
+// hitCacheSize comment states: an entry holds at most maxEngineHit positions.
+func TestAnEngineAnswerIsNotKeptWhenItsPageIsHuge(t *testing.T) {
+	c := newLoadedCacheFromAssets(t, 36, parityAssets(3, 600, true))
+	got, err := c.Find(SearchOptions{Page: 1, MinFirstSeen: 1, Sort: models.SortNew, Limit: maxEngineHit + 1, NoFacets: true})
+	require.NoError(t, err)
+	assert.Len(t, got.Assets, maxEngineHit+1)
+	assert.Equal(t, 0, c.cur.hits.len())
+	got, err = c.Find(SearchOptions{Page: 1, MinFirstSeen: 1, Sort: models.SortNew, Limit: maxEngineHit, NoFacets: true})
+	require.NoError(t, err)
+	assert.Len(t, got.Assets, maxEngineHit)
+	assert.Equal(t, 1, c.cur.hits.len())
 }
 
 func TestHitCacheIsClearedByRefresh(t *testing.T) {
 	c := loadedCacheWithTags(t, nil)
 	_, err := c.Find(SearchOptions{Query: "pixel", Page: 1})
 	require.NoError(t, err)
-	require.Equal(t, 1, c.hits.len())
+	require.Equal(t, 1, c.cur.hits.len())
 
 	require.NoError(t, c.RefreshDataCache())
-	assert.Equal(t, 0, c.hits.len(), "a new dataset starts with no remembered answers")
+	assert.Equal(t, 0, c.cur.hits.len(), "a new dataset starts with no remembered answers")
 }
 
 // TestTextSearchIsRaceFree hammers the same and different searches from many

@@ -79,7 +79,7 @@ func TestConditionalRequestsThatCannotBeAnsweredGet200(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.Header.Set("If-Modified-Since", lm)
 	rec := httptest.NewRecorder()
-	assert.False(t, h.notModified(rec, req))
+	assert.False(t, h.notModified(rec, req, h.lastModified()))
 }
 
 func TestConditionalRequestAfterNewDataGets200(t *testing.T) {
@@ -90,7 +90,8 @@ func TestConditionalRequestAfterNewDataGets200(t *testing.T) {
 	require.Equal(t, http.StatusNotModified, getWith(t, r, "/", map[string]string{"If-Modified-Since": lm}).Code)
 
 	// A crawl publishes: assets.json is rewritten and the cache reloads.
-	newer := time.Now().Add(2 * time.Hour)
+	time.Sleep(1100 * time.Millisecond)
+	newer := time.Now()
 	require.NoError(t, os.Chtimes(filepath.Join(os.Getenv("DATA_DIR"), "assets.json"), newer, newer))
 	require.NoError(t, c.RefreshDataCache())
 

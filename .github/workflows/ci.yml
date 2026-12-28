@@ -53,3 +53,9 @@ jobs:
 
       - name: Vulnerability scan
         run: cd tools && go tool govulncheck -C .. ./...
+
+      # esbuild, which Dockerfile.webserver runs on the served CSS and JS, is a
+      # dependency of tools/go.mod, not of the application, so the scan above
+      # does not reach it.
+      - name: Vulnerability scan (build tools)
+        run: cd tools && go tool govulncheck github.com/evanw/esbuild/cmd/esbuild golang.org/x/vuln/cmd/govulncheck

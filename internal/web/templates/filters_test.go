@@ -41,12 +41,6 @@ func TestTagsAreSortedSoOneStateHasOneURL(t *testing.T) {
 	assert.Equal(t, "/?tags=2d%2Cpixel-art", a.ShareURL())
 }
 
-func TestToggleTagAddsThenRemoves(t *testing.T) {
-	f := Filters{}.ToggleTag("fonts")
-	assert.True(t, f.HasTag("fonts"))
-	assert.False(t, f.ToggleTag("fonts").HasTag("fonts"))
-}
-
 func TestTagCountIsBounded(t *testing.T) {
 	// Each tag is another conjunct in the query, so a hand-written URL with
 	// fifty of them must not become a fifty-way intersection.
@@ -64,19 +58,10 @@ func TestFiltersAreImmutable(t *testing.T) {
 	base := Filters{}.WithTag("2d").WithTag("fonts")
 	_ = base.WithoutTag("2d")
 	_ = base.WithTag("rpg")
-	_ = base.WithPrice(models.PricingFree)
+	_ = base.WithAuthor("someone")
 
 	assert.Equal(t, []string{"2d", "fonts"}, base.Tags)
-	assert.Empty(t, base.Price)
-}
-
-func TestPriceIsAToggleNotARadioGroup(t *testing.T) {
-	// Clicking "Free" a second time means "stop filtering by price". A radio
-	// group would leave no way back to showing everything.
-	free := Filters{}.WithPrice(models.PricingFree)
-	assert.Equal(t, models.PricingFree, free.Price)
-	assert.Empty(t, free.WithPrice(models.PricingFree).Price)
-	assert.Equal(t, models.PricingPaid, free.WithPrice(models.PricingPaid).Price)
+	assert.Empty(t, base.Author)
 }
 
 func TestClearedKeepsTheQuery(t *testing.T) {
@@ -178,24 +163,46 @@ func TestLikeJoinsTheCanonicalParameterOrder(t *testing.T) {
 	// filter. url.Values.Encode() sorts keys alphabetically, so the same
 	// state always produces the same address regardless of which order the
 	// fields were set in.
-	f := Filters{Query: "tiles"}.WithTag("2d").WithLike("42")
+	f := Filters{Query: "tiles", Like: "42"}.WithTag("2d")
 	assert.Equal(t, "/?like=42&q=tiles&tags=2d", f.ShareURL())
 }
 
-func TestSelectingTheSameLikeAgainClearsIt(t *testing.T) {
-	f := Filters{}.WithLike("42")
-	assert.Equal(t, "42", f.Like)
-	assert.Empty(t, f.WithLike("42").Like, "the control is a toggle, not a one-way door")
-	assert.Equal(t, "7", f.WithLike("7").Like, "liking a different asset replaces the old one")
+func TestWithLikeStartsANewListInTheSourcesCatalog(t *testing.T) {
+	f := Filters{Query: "tiles", Author: "ana", Price: models.PricingFree, Currency: "EUR", Sort: models.SortTitle, Kind: models.KindAssets, Like: "7", AllTags: true}.WithTag("2d").WithNotTag("3d")
+	next := f.WithLike("42", models.KindGames)
+
+	assert.Equal(t, Filters{Like: "42", Kind: models.KindGames, Price: models.PricingFree, Currency: "EUR"}, next,
+		"the words, tags, hidden tags, creator, and sort belonged to the old list; the price and currency are the visitor's")
+	assert.Equal(t, "/?cur=EUR&kind=games&like=42&price=free", next.ShareURL())
+	assert.Equal(t, "42", f.WithLike("42", models.KindGames).WithLike("42", models.KindGames).Like, "asking again is not a way back")
+
+	ranged := Filters{}.WithRange("5", "20").WithLike("1", models.KindAssets)
+	assert.True(t, ranged.HasRange(), "a price range is a price")
 }
 
-func TestWithoutLikeDropsOnlyLike(t *testing.T) {
-	f := Filters{Query: "tiles"}.WithTag("2d").WithLike("42")
+func TestTheLikenessIsTheDefaultSortOfASimilarList(t *testing.T) {
+	f := Filters{Like: "42"}
+	assert.Equal(t, models.SortSimilar, f.ResolvedSort())
+	assert.Equal(t, "/?like=42", f.WithSort(models.SortSimilar).ShareURL(), "the default is not written to the address")
+	assert.Equal(t, "/?like=42&sort=popular", f.WithSort(models.SortPopular).ShareURL(), "any other order is")
+	assert.Equal(t, models.SortSimilar, Filters{Like: "42", Query: "x"}.ResolvedSort(), "a word added to a list does not change its order")
+	assert.Equal(t, models.SortPopular, Filters{}.ResolvedSort())
+	assert.Equal(t, models.SortRelevance, Filters{Query: "x"}.ResolvedSort())
+}
+
+func TestWithoutLikeDropsOnlyLikeAndTheLikenessOrder(t *testing.T) {
+	f := Filters{Query: "tiles", Like: "42"}.WithTag("2d")
 	cleared := f.WithoutLike()
 
 	assert.Empty(t, cleared.Like)
 	assert.Equal(t, "tiles", cleared.Query)
 	assert.Equal(t, []string{"2d"}, cleared.Tags)
+	assert.Equal(t, models.SortRelevance, cleared.ResolvedSort(), "the ordinary default again")
+
+	assert.Equal(t, models.SortTitle, Filters{Like: "42", Sort: models.SortTitle}.WithoutLike().Sort, "an order the visitor chose stays")
+	assert.Empty(t, Filters{Like: "42", Sort: models.SortSimilar}.WithoutLike().Sort)
+	assert.Empty(t, Filters{Like: "42", Sort: models.SortSimilar}.ChipsCleared().Sort)
+	assert.Empty(t, Filters{Like: "42", Sort: models.SortSimilar}.Cleared().Sort)
 }
 
 func TestLikeCountsAsAFilter(t *testing.T) {
@@ -203,7 +210,7 @@ func TestLikeCountsAsAFilter(t *testing.T) {
 }
 
 func TestClearedDropsLike(t *testing.T) {
-	f := Filters{Query: "tiles"}.WithLike("42")
+	f := Filters{Query: "tiles", Like: "42"}
 	assert.Empty(t, f.Cleared().Like)
 	assert.Equal(t, "tiles", f.Cleared().Query)
 }
@@ -211,13 +218,13 @@ func TestClearedDropsLike(t *testing.T) {
 func TestFeedURLKeepsLikeUnlikeSort(t *testing.T) {
 	// A "new arrivals similar to X" feed is as coherent as a tag-filtered one,
 	// so unlike sort, like has to survive onto the feed address.
-	f := Filters{Sort: models.SortTitle}.WithLike("42")
+	f := Filters{Sort: models.SortTitle, Like: "42"}
 	assert.Equal(t, "/feed?like=42", f.FeedURL())
 }
 
 func TestEveryFilterSurvivesTheUrlRoundTripIncludingLike(t *testing.T) {
 	f := Filters{Query: "tiles", Author: "ana", Price: models.PricingUnder5,
-		Sort: models.SortPrice, Currency: "EUR"}.WithTag("2d").WithNotTag("3d").WithLike("42")
+		Sort: models.SortPrice, Currency: "EUR", Like: "42"}.WithTag("2d").WithNotTag("3d")
 
 	v := f.Values()
 	assert.Equal(t, "42", v.Get("like"))

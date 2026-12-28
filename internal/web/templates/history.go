@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"itchgrep/pkg/models"
@@ -45,6 +46,20 @@ func (h History) Rows() []HistoryRow {
 	return rows
 }
 
+// historyShown is how many of the newest updates the page lists; the rest sit
+// in the table behind its disclosure.
+const historyShown = 5
+
+// Recent returns the n newest rows, with their deltas resolved against the
+// full history, so the fifth row still compares with the sixth.
+func (h History) Recent(n int) []HistoryRow {
+	rows := h.Rows()
+	if len(rows) > n {
+		rows = rows[:n]
+	}
+	return rows
+}
+
 // HistoryRow is one crawl's line and detail block on /stats.
 type HistoryRow struct {
 	rec  models.CrawlRecord
@@ -67,11 +82,6 @@ func (r HistoryRow) DeltaLabel() string {
 	return formatDelta(r.rec.Indexed - r.prev.Indexed)
 }
 
-// Summary is the line shown on the collapsed <details> row.
-func (r HistoryRow) Summary() string {
-	return fmt.Sprintf("%s — %s assets (%s)", r.When(), r.Indexed(), r.DeltaLabel())
-}
-
 // formatDelta signs a change with a real minus sign, not a hyphen: an
 // unfamiliar glyph in the negative case is a smaller cost than a figure that
 // misreads as a range or a hyphenated word at a glance.
@@ -91,6 +101,82 @@ func (r HistoryRow) CoverageLabel() string {
 	}
 	pct := float64(r.rec.Indexed) / float64(r.rec.Catalog) * 100
 	return fmt.Sprintf("%.1f%% of %s", pct, humanizeCount(r.rec.Catalog))
+}
+
+// GamesCount is the games the crawl published, as a bare number for a number
+// column. Empty for a record written before games were indexed, and for one
+// whose games phase was switched off.
+func (r HistoryRow) GamesCount() string {
+	if !hasPublishedGames(r.rec) {
+		return ""
+	}
+	return humanizeCount(r.rec.GamesIndexed)
+}
+
+// hasPublishedGames reports whether a record states a number of games that were
+// live: not a record from before games, not one with the phase off, and not one
+// whose count is zero. A zero is what a pending, failed or kept phase leaves on
+// the very first launch, when there were no games to carry over, and it means
+// "none published yet", never "zero games".
+func hasPublishedGames(rec models.CrawlRecord) bool {
+	switch rec.GamesStatus {
+	case "", models.GamesStatusOff:
+		return false
+	}
+	return rec.GamesIndexed > 0
+}
+
+// GamesOutcome says what the games phase did when it did not simply replace the
+// games. Empty when it did, and for a record from before games were indexed.
+// "Previous games kept" is only said when there were previous games.
+func (r HistoryRow) GamesOutcome() string {
+	hadGames := r.rec.GamesIndexed > 0
+	switch r.rec.GamesStatus {
+	case models.GamesStatusOff:
+		return "games off"
+	case models.GamesStatusKept:
+		if !hadGames {
+			return "games phase found too few, none published"
+		}
+		return "previous games kept"
+	case models.GamesStatusFailed:
+		if !hadGames {
+			return "games phase failed, none published"
+		}
+		return "games phase failed, previous games kept"
+	case models.GamesStatusPending:
+		return "games phase running"
+	}
+	return ""
+}
+
+// GamesMissing is what a dash in the games column stands for, for a screen
+// reader: the phase was off, still running, or published nothing, or the record
+// predates games.
+func (r HistoryRow) GamesMissing() string {
+	switch r.rec.GamesStatus {
+	case models.GamesStatusOff:
+		return "games off"
+	case models.GamesStatusPending:
+		return "games phase running"
+	case models.GamesStatusKept, models.GamesStatusFailed, models.GamesStatusFresh:
+		return "no games published"
+	}
+	return "not recorded"
+}
+
+// Notes is the detail table's last column: a run resumed from a checkpoint, and
+// a games phase that did not replace the games, since the games column itself
+// shows the number alone.
+func (r HistoryRow) Notes() string {
+	var notes []string
+	if r.rec.Resumed {
+		notes = append(notes, "resumed from checkpoint")
+	}
+	if outcome := r.GamesOutcome(); outcome != "" {
+		notes = append(notes, outcome)
+	}
+	return strings.Join(notes, "; ")
 }
 
 // DurationLabel is how long the run took, from its own start to publish.
@@ -137,7 +223,20 @@ func (r HistoryRow) RefusalsLabel() string { return humanizeCount(r.rec.Refusals
 // TagsLabel is the size of the tag universe this crawl planned against.
 func (r HistoryRow) TagsLabel() string { return humanizeCount(r.rec.Tags) }
 
-// Resumed reports whether this run picked up a checkpoint rather than
-// starting fresh - shown only when true, since "did not resume" is the normal
-// case and not worth a line.
-func (r HistoryRow) Resumed() bool { return r.rec.Resumed }
+// GamePoints is the published games count at each update that has one, oldest
+// first. An update with no games record (from before games were indexed), with
+// the games phase off, or whose count is zero (a pending, failed or kept phase on
+// the first launch, before any games were published) has no point, so the line
+// starts at the first update that published games and is never drawn at zero
+// before it. A phase that kept the previous games still counts, because those
+// games were live.
+func (h History) GamePoints() []HistoryPoint {
+	var pts []HistoryPoint
+	for i := len(h.rows) - 1; i >= 0; i-- {
+		if !hasPublishedGames(h.rows[i]) {
+			continue
+		}
+		pts = append(pts, HistoryPoint{When: h.rows[i].When, Indexed: h.rows[i].GamesIndexed})
+	}
+	return pts
+}

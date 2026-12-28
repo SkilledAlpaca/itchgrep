@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"fmt"
 	"itchgrep/internal/logging"
 	"itchgrep/internal/web/templates"
@@ -17,18 +18,42 @@ const sitemapMaxAge = 86400
 // cache that has not loaded yet just has an empty tag list to add to the
 // fixed pages.
 func (h *handler) HandleSitemap(w http.ResponseWriter, r *http.Request) {
-	body, err := templates.NewSitemap(h.cache.TagSlugs()).Render()
-	if err != nil {
-		// xml.Marshal on this struct only fails on a value it cannot encode,
-		// which nothing here supplies - but the response has already promised
-		// XML, so a failure here must not fall through to writing one anyway.
-		logging.Error("Error encoding /sitemap.xml: %s", err)
+	// The time is read first, and what it says decides how the body may be kept:
+	// a sitemap built before any data is loaded is empty, and must not be put in
+	// the body cache or told to browsers and crawlers as good for a day, which a
+	// load landing between the build and a later read of the time would do.
+	stamp := h.lastModified()
+	if stamp.IsZero() {
+		body, err := templates.NewSitemap(h.cache.TagSlugs()).Render()
+		if err != nil {
+			h.sitemapFailed(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		http.Error(w, "Sitemap temporarily unavailable", http.StatusInternalServerError)
+		w.Write(body)
+		return
+	}
+
+	body, err := h.bodies.get(r.Context(), h.bodyGeneration(), "sitemap", func(context.Context) ([]byte, error) {
+		return templates.NewSitemap(h.cache.TagSlugs()).Render()
+	})
+	if err != nil {
+		h.sitemapFailed(w, err)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", sitemapMaxAge))
 	w.Write(body)
+}
+
+// sitemapFailed answers for a sitemap that could not be built. xml.Marshal on
+// this struct only fails on a value it cannot encode, which nothing here
+// supplies - but the response has already promised XML, so a failure here must
+// not fall through to writing one anyway.
+func (h *handler) sitemapFailed(w http.ResponseWriter, err error) {
+	logging.Error("Error encoding /sitemap.xml: %s", err)
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "Sitemap temporarily unavailable", http.StatusInternalServerError)
 }

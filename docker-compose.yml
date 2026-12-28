@@ -25,12 +25,15 @@
 # container existed only to stand in for GCS, which this workload never needed
 # (one writer, no ACLs, no listing, no lifecycle rules).
 #
-# The first run crawls the whole itch.io asset catalog (~108,000 assets) at a
-# deliberately polite 2 requests/second, so expect about six hours. It cannot be
-# done in one pass: itch.io serves at most 200 pages per browse view (~7,200
-# assets), so the crawl walks many tag-filtered views and deduplicates. The
-# first run also spends a few hundred requests discovering the tag universe,
-# which is then cached as tags.json.
+# The first run crawls the whole itch.io asset catalog at a deliberately polite
+# 2 requests/second, so expect several hours. It cannot be done in one pass:
+# itch.io serves at most 200 pages per browse view (~7,200 assets), so the crawl
+# walks many tag-filtered views and deduplicates. The first run also spends a
+# few hundred requests discovering the tag universe, which is then cached as
+# tags.json. After the assets are published, the games phase and the game
+# details stage add a bounded sample of games and their tags (see
+# GAMES_MAX_PAGES and GAME_TAGS_MAX_PAGES below); the site serves the assets
+# while they run.
 # Later runs reuse the volume and skip the crawl.
 #
 # Hand-trigger a re-crawl right now, without waiting for CRAWL_INTERVAL:
@@ -68,6 +71,30 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
+# Every long-running service below merges this in (`<<: *hardening`), so a
+# compromised or runaway process has less to work with than the image alone
+# allows:
+#
+#   cap_drop: [ALL]            no Linux capabilities. None of the three services
+#                              needs one: the Go services listen on 8080, above
+#                              the privileged range, and run as uid 65532.
+#   no-new-privileges          a setuid binary or file capability cannot raise
+#                              the process above what it started with.
+#   read_only: true           the image's filesystem is read-only. Both Go
+#                              services write only under /data (even their
+#                              temporary files go there, so a rename stays on
+#                              one filesystem), and cloudflared writes nothing,
+#                              so no tmpfs is mounted. If a future change needs
+#                              scratch space, add a small `tmpfs: [/tmp]` to
+#                              that service rather than dropping read_only.
+#
+# The memory, process, and Go memory limits are per service, because the
+# services differ by an order of magnitude; they sit on each service below.
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+
 # restart: unless-stopped brings a service back after it exits for any reason
 # other than an explicit `docker compose stop` - a crash, or the whole host
 # rebooting. dataservice, webserver and cloudflared all carry it, because
@@ -89,6 +116,15 @@ services:
       context: .
       dockerfile: Dockerfile.dataservice
     restart: unless-stopped
+    <<: *hardening
+    # Peak resident memory at full catalog size is about 855 MB (the crawl's
+    # maps, then the index build), so 3 GB leaves room for growth. mem_limit is
+    # the form plain `docker compose` honors; `deploy.resources.limits` is a
+    # Swarm setting it ignores. Set DATASERVICE_MEM_LIMIT to change it, and
+    # DATASERVICE_GOMEMLIMIT with it: the Go runtime then collects harder as the
+    # heap nears the limit instead of growing into the kernel's OOM kill.
+    mem_limit: "${DATASERVICE_MEM_LIMIT:-3g}"
+    pids_limit: ${DATASERVICE_PIDS_LIMIT:-512}
     # Pinned for the same reason as the webserver's container_name below:
     # scripts/export-logs.sh follows this container's logs by name too (into
     # crawler.log), and a project-name-derived default is one
@@ -98,6 +134,8 @@ services:
       # The storage directory. Everything the crawl produces lands here.
       DATA_DIR: /data
       PORT: "8080"
+      # About 80% of mem_limit above: 2400 MiB of 3 GB.
+      GOMEMLIMIT: "${DATASERVICE_GOMEMLIMIT:-2400MiB}"
       # Rebuild the index whenever the published one is older than this. The
       # check is against the age of the data on disk, not a timer, so restarts
       # do not postpone it. Set to 0 to only ever crawl on /trigger-fetch.
@@ -106,9 +144,11 @@ services:
       # pauses every worker for any Retry-After the server sent, but does not
       # change this rate.
       SCRAPE_RPS: "${SCRAPE_RPS:-2}"
-      # Caps total pages fetched across every view. Unset means a full crawl.
+      # Caps pages fetched across every view, separately for each phase: the
+      # assets phase, and the games phase (whose own GAMES_MAX_PAGES below it
+      # can only lower). Unset means a full crawl.
       # Set it to a small number to smoke-test the whole pipeline in a couple
-      # of minutes instead of about six hours. Produces a PARTIAL index, so
+      # of minutes instead of several hours. Produces a PARTIAL index, so
       # it also disarms COVERAGE_FLOOR and shrinks tag discovery to the
       # MAX_TAGS below - which is why MAX_TAGS itself is deliberately not set
       # here: a value pinned in this file's environment: block would take
@@ -116,6 +156,23 @@ services:
       # test would spend ~17 minutes discovering tags before fetching a single
       # page of the partial run it was meant to finish in a couple of minutes.
       SCRAPE_MAX_PAGES: "${SCRAPE_MAX_PAGES:-}"
+      # Request budget for the games phase, which runs after the assets are
+      # published. 5000 requests at 36 games a page reach at most 180,000
+      # games, a sample leaning toward the popular end (not "the most
+      # popular games"), in about 42 minutes at the default request rate
+      # (requests divided by SCRAPE_RPS). Tag discovery counts against it, and
+      # the phase also stops after three times that duration. The cap also
+      # bounds the index: every game is a document, and the assets-only index
+      # is already about 740 MB. 0 turns games off, and the publish then holds
+      # no games. See docs/architecture/decisions/0010.
+      GAMES_MAX_PAGES: "${GAMES_MAX_PAGES:-5000}"
+      # Pages the game details stage may read per run: each indexed game's own
+      # itch.io page, once, for its full tag list. The stage runs after the
+      # games phase has published and never delays a publish. 30000 pages take
+      # 4.2 hours at two requests a second (2.1 at four) and read the whole
+      # backlog in four runs. 0 turns the stage off. See
+      # docs/architecture/decisions/0012.
+      GAME_TAGS_MAX_PAGES: "${GAME_TAGS_MAX_PAGES:-30000}"
       # Stop crawling once this fraction of the catalog has been collected.
       # The last few percent costs disproportionately many requests.
       #
@@ -174,8 +231,9 @@ services:
       # with that path and again after upgrading an existing deployment onto
       # this nonroot image:
       #   chown -R 65532:65532 <DATA_PATH>
-      # Skipping this on an upgrade is not a degraded mode - both services
-      # fail to write and the webserver can never take the bleve lock.
+      # Skipping this on an upgrade is not a degraded mode - both containers
+      # start, but the dataservice refuses to crawl and the webserver cannot
+      # take the bleve lock, so the site stays on 503.
       - "${DATA_PATH:-itchgrep-data}:/data"
     logging: *logging
     # Deliberately no healthcheck: stanza. Its only endpoint is the crawl
@@ -189,6 +247,13 @@ services:
       context: .
       dockerfile: Dockerfile.webserver
     restart: unless-stopped
+    <<: *hardening
+    # Peak resident memory at full catalog size is about 700 MB, so 2 GB leaves
+    # room for a search burst: the number of searches in the index at once is
+    # itself bounded (see internal/cache/slots.go), so the memory they hold is
+    # too. Override with WEBSERVER_MEM_LIMIT, and WEBSERVER_GOMEMLIMIT with it.
+    mem_limit: "${WEBSERVER_MEM_LIMIT:-2g}"
+    pids_limit: ${WEBSERVER_PIDS_LIMIT:-512}
     # Pinned rather than left to Compose's default "<project>-webserver-1"
     # naming: scripts/export-logs.sh follows this container's logs by name,
     # and a project-name-derived default is one COMPOSE_PROJECT_NAME rename
@@ -200,13 +265,15 @@ services:
       DATA_DIR: /data
       PAGE_SIZE: "36"
       PORT: "8080"
+      # About 80% of mem_limit above: 1600 MiB of 2 GB.
+      GOMEMLIMIT: "${WEBSERVER_GOMEMLIMIT:-1600MiB}"
       # Read here only to say when the next rebuild is due. It must be the same
-      # value the dataservice schedules from, or the masthead announces a
-      # schedule nothing is running on - hence the shared variable rather than
+      # value the dataservice schedules from, or the note at the foot of
+      # every page announces a schedule nothing is running on - hence the shared variable rather than
       # two literals.
       CRAWL_INTERVAL: "${CRAWL_INTERVAL:-168h}"
       # Per-client request budget. A search is not cheap - three disjunctions,
-      # two of them fuzzy, over ~86,000 documents - and nothing else in the
+      # two of them fuzzy, over the whole index - and nothing else in the
       # request path pushes back. Set RATE_LIMIT_RPS to 0 to disable.
       RATE_LIMIT_RPS: "${RATE_LIMIT_RPS:-5}"
       RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-20}"
@@ -315,9 +382,15 @@ services:
     #   docker buildx imagetools inspect cloudflare/cloudflared:latest
     # then confirm the new tag with:
     #   docker run --rm cloudflare/cloudflared:latest --version
-    image: cloudflare/cloudflared:2026.10.4@sha256:c6c7ae1d5dfdcb094ad344ed68ccffc26635c9c6be80965664c33baf064b0515
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     profiles: [public]
     restart: unless-stopped
+    <<: *hardening
+    # A tunnel client holds a few connections and little else; 512 MB is far
+    # above what it uses and far below what it could take from the host.
+    # Override with CLOUDFLARED_MEM_LIMIT.
+    mem_limit: "${CLOUDFLARED_MEM_LIMIT:-512m}"
+    pids_limit: ${CLOUDFLARED_PIDS_LIMIT:-256}
     command: tunnel --no-autoupdate run
     environment:
       # From the Zero Trust dashboard when the tunnel is created. It is a

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -47,7 +48,7 @@ func newTestRouter() (*chi.Mux, *handler) {
 	r.Head("/stats", h.HandleStats)
 	r.Head("/new", h.HandleNew)
 	r.Head("/tag/{slug}", h.HandleTag)
-	r.NotFound(Handle404)
+	r.NotFound(h.HandleNotFound)
 	return r, h
 }
 
@@ -67,7 +68,7 @@ func TestSearchQueryIsRenderedIntoThePage(t *testing.T) {
 	body := w.Body.String()
 	assert.Contains(t, body, `value="pixel art"`, "the query must be restored into the input")
 	assert.Contains(t, body, "<title>", "a shared link renders the full page, not a fragment")
-	assert.Contains(t, body, "pixel art — ITCHGREP", "the title should say what was searched for")
+	assert.Contains(t, body, "pixel art — itchgrep", "the title should say what was searched for")
 }
 
 func TestIndexAgeIsNotClaimedBeforeAnythingHasLoaded(t *testing.T) {
@@ -159,6 +160,9 @@ func loadedLikeCacheSized(t *testing.T, pageSize int64) *cache.Cache {
 			Tags: []string{"2d", "icons"}, InvPopularity: 2},
 		{GameId: "3", Title: "Ambient Loops", Author: "cy", Link: "https://cy.itch.io/a",
 			Tags: []string{"music"}, InvPopularity: 3},
+		{GameId: "4", Title: "Pixel Border Set", Author: "di", Link: "https://di.itch.io/b",
+			Tags: []string{"2d", "pixel-art"}, InvPopularity: 4},
+		{GameId: "5", Title: "Bare Listing", Author: "ed", Link: "https://ed.itch.io/b", InvPopularity: 5},
 	}
 	require.NoError(t, storage.PutAssets(assets))
 
@@ -176,8 +180,9 @@ func loadedLikeCacheSized(t *testing.T, pageSize int64) *cache.Cache {
 }
 
 func TestLikeFlowsThroughTheIndexHandler(t *testing.T) {
-	// End-to-end through the router: ?like= narrows to the tag overlap with
-	// the source asset, excludes the source itself, and the chip names it.
+	// End-to-end through the router: ?like= narrows to the listings that share
+	// tags closely with the source asset, excludes the source itself, and the
+	// chip names it.
 	c := loadedLikeCache(t)
 	h := NewHandler(c, 0, nil)
 	r := chi.NewRouter()
@@ -187,10 +192,55 @@ func TestLikeFlowsThroughTheIndexHandler(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	body := w.Body.String()
 
-	assert.Contains(t, body, ">Pixel Icon Pack<", "shares the 2d tag with the source")
-	assert.NotContains(t, body, ">Pixel Tileset<", "the source asset must exclude itself")
+	assert.Contains(t, body, ">Pixel Border Set<", "shares both tags with the source")
+	assert.NotContains(t, body, ">Pixel Icon Pack<", "shares only one of two tags, which is not enough")
+	assert.NotContains(t, body, `data-game-id="1"`, "the source asset must exclude itself")
 	assert.NotContains(t, body, "Ambient Loops", "no tag overlap with the source")
-	assert.Contains(t, body, "similar to Pixel Tileset", "the chip names the source asset")
+	assert.Contains(t, body, "Similar to:", "the active line names the source asset")
+	assert.Contains(t, body, "similar to</span> <span class=\"results-query\">Pixel Tileset", "and so does the heading")
+	assert.Contains(t, body, "<title>Similar to Pixel Tileset — itchgrep</title>")
+}
+
+func TestASimilarListWithNothingInItSaysSo(t *testing.T) {
+	c := loadedLikeCache(t)
+	h := NewHandler(c, 0, nil)
+	r := chi.NewRouter()
+	r.Get("/", h.HandleIndex)
+
+	body := get(t, r, "/?like=5").Body.String()
+	assert.Contains(t, body, "Bare Listing has no tags to compare.")
+	assert.Contains(t, body, "Browse assets", "the way back")
+
+	body = get(t, r, "/?like=3").Body.String()
+	assert.Contains(t, body, "No assets similar to Ambient Loops.")
+
+	body = get(t, r, "/?like=1&tags=music").Body.String()
+	assert.Contains(t, body, "similar to Pixel Tileset match these filters.")
+	assert.Contains(t, body, "Clear filters")
+}
+
+func TestTheLikenessSortIsTheDefaultAndNeverInTheAddress(t *testing.T) {
+	c := loadedLikeCache(t)
+	h := NewHandler(c, 0, nil)
+	r := chi.NewRouter()
+	r.Get("/", h.HandleIndex)
+
+	w := get(t, r, "/?like=1&sort=similar")
+	require.Equal(t, http.StatusFound, w.Code)
+	assert.Equal(t, "/?like=1", w.Header().Get("Location"))
+
+	w = get(t, r, "/?sort=similar")
+	require.Equal(t, http.StatusFound, w.Code, "without a source it asks for nothing")
+	assert.Equal(t, "/", w.Header().Get("Location"))
+
+	w = get(t, r, "/?like=1&sort=popular")
+	require.Equal(t, http.StatusOK, w.Code, "any other order is the visitor's choice and stays")
+	assert.Contains(t, w.Body.String(), `<option value="similar">Most similar</option>`)
+	assert.Contains(t, w.Body.String(), `<option value="popular" selected>Popular</option>`)
+
+	w = get(t, r, "/?like=1")
+	assert.Contains(t, w.Body.String(), `<option value="similar" selected>Most similar</option>`)
+	assert.NotContains(t, get(t, r, "/").Body.String(), "Most similar")
 }
 
 func TestLikeOnAnUnknownIdRendersAnOrdinaryEmptyPage(t *testing.T) {
@@ -202,7 +252,7 @@ func TestLikeOnAnUnknownIdRendersAnOrdinaryEmptyPage(t *testing.T) {
 
 	w := get(t, r, "/?like=999999")
 	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Contains(t, w.Body.String(), "No assets match")
+	assert.Contains(t, w.Body.String(), "There is no listing to compare with.")
 }
 
 func TestValidFilterValuesAreKept(t *testing.T) {
@@ -215,9 +265,9 @@ func TestSuccessfulResponsesAreCacheable(t *testing.T) {
 	// Without this every visitor's scroll reaches the origin. Result pages are
 	// byte-identical for everyone between crawls, so a proxy must be allowed to
 	// share them.
-	_, h := newTestRouter()
+	h := NewHandler(loadedLikeCache(t), 0, nil)
 	w := httptest.NewRecorder()
-	h.cacheable(w)
+	h.cacheable(w, h.lastModified())
 	assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"),
 		"browsers revalidate after five minutes; the edge may hold a page for an hour")
 }
@@ -230,7 +280,7 @@ func TestNotReadyIsNeverCached(t *testing.T) {
 
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
-	assert.Contains(t, w.Body.String(), "Index not ready")
+	assert.Contains(t, w.Body.String(), "Index Not Ready")
 }
 
 func TestIndexStillRendersWhenThereIsNoIndexYet(t *testing.T) {
@@ -247,8 +297,11 @@ func TestIndexStillRendersWhenThereIsNoIndexYet(t *testing.T) {
 func TestResultsPushTheShareableUrl(t *testing.T) {
 	// htmx swaps in a fragment from /results, but the address bar has to end up
 	// showing the form a visitor can copy - filters included.
-	r, _ := newTestRouter()
+	c := deepCache(t, 50)
+	r, h := newTestRouter()
+	h.cache = c
 	w := get(t, r, "/results?q=pixel+art&tags=2d&price=free")
+	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "/?price=free&q=pixel+art&tags=2d", w.Header().Get("HX-Push-Url"))
 }
 
@@ -275,7 +328,7 @@ func TestResultsRejectAPageLargeEnoughToOverflowTheOffsetMath(t *testing.T) {
 
 	// Just over the cap, and at it, so the boundary itself is pinned down
 	// rather than just an extreme value on one side of it.
-	assert.Equal(t, http.StatusBadRequest, get(t, r, fmt.Sprintf("/results?page=%d", maxPage+1)).Code)
+	assert.Equal(t, http.StatusBadRequest, get(t, r, fmt.Sprintf("/results?page=%d", maxPageFor(36)+1)).Code)
 }
 
 func TestStatusForReservesBadRequestForAnUnreachableCase(t *testing.T) {
@@ -302,7 +355,8 @@ func TestNotFoundIsStyledAndUncached(t *testing.T) {
 	w := get(t, r, "/no-such-page")
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
-	assert.Contains(t, w.Body.String(), "404")
+	assert.Contains(t, w.Body.String(), "This page has wandered off and isn’t here.")
+	assert.Contains(t, w.Body.String(), `class="ff-notfound"`)
 }
 
 func TestStaticAssetsAreServedAndCached(t *testing.T) {
@@ -352,7 +406,7 @@ func TestStatsHandlerWorksWithNilMetrics(t *testing.T) {
 	r, _ := newTestRouter()
 	w := get(t, r, "/stats")
 	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Contains(t, w.Body.String(), "Traffic")
+	assert.Contains(t, w.Body.String(), "Searches per Day")
 }
 
 // machineTimestamps matches the stats page's machine-readable time: the
@@ -818,39 +872,33 @@ func TestLoadMorePagesSkipTheFacetButFullPagesKeepTheSidebar(t *testing.T) {
 	h := NewHandler(loadedLikeCacheSized(t, 1), 0, nil)
 	f := templates.Filters{Query: "pixel"}
 
-	first, err := h.find(f, 1, true)
+	first, err := h.find(context.Background(), f, 1, true)
 	require.NoError(t, err)
 	assert.NotEmpty(t, first.Tags, "a first page replaces the sidebar")
 
-	more, err := h.find(f, 2, false)
+	more, err := h.find(context.Background(), f, 2, false)
 	require.NoError(t, err)
 	require.NotEmpty(t, more.Assets)
 	assert.Empty(t, more.Tags, "a load-more page appends cards only, so no facet work")
 
-	deep, err := h.find(f, 2, true)
+	deep, err := h.find(context.Background(), f, 2, true)
 	require.NoError(t, err)
 	assert.NotEmpty(t, deep.Tags, "a full page render of page 2 still has its sidebar")
 
 	r := chi.NewRouter()
 	r.Get("/", h.HandleIndex)
-	assert.Contains(t, get(t, r, "/?page=2&q=pixel").Body.String(), `class="facets"`)
+	assert.Contains(t, get(t, r, "/?page=2&q=pixel").Body.String(), `class="tags`)
 }
 
-func TestAFailedFirstPageStillRefreshesTheSearchBoxFilters(t *testing.T) {
-	// The unloaded test cache answers 503. The address was pushed, so the form
-	// has to follow it.
+func TestAFailedFirstPageChangesNeitherTheAddressNorTheSearchBoxFilters(t *testing.T) {
+	// The unloaded test cache answers 503. The fragment is not swapped in, so the
+	// old results stay, and the address and the form must stay with them.
 	r, _ := newTestRouter()
 
 	w := get(t, r, "/results?tags=2d&not=3d&sort=title&cur=EUR&q=knight")
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-	body := w.Body.String()
-	assert.Contains(t, body, `id="search-filters"`)
-	assert.Contains(t, body, `hx-swap-oob="true"`)
-	assert.Contains(t, body, `name="tags" value="2d"`)
-	assert.Contains(t, body, `name="not" value="3d"`)
-	assert.Contains(t, body, `name="sort" value="title"`)
-
-	later := get(t, r, "/results?tags=2d&page=2")
-	require.Equal(t, http.StatusServiceUnavailable, later.Code)
-	assert.NotContains(t, later.Body.String(), "search-filters", "a later page changed no filter")
+	assert.Equal(t, "loading", w.Header().Get("X-Itchgrep-Reason"))
+	assert.Empty(t, w.Header().Get("HX-Push-Url"))
+	assert.NotContains(t, w.Body.String(), "search-filters")
+	assert.Contains(t, w.Body.String(), "still being built")
 }

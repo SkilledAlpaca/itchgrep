@@ -162,3 +162,67 @@ func TestSelfHealLeavesAHealthyIndexAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before, fi.ModTime(), "a healthy index must not be rebuilt")
 }
+
+// TestRebuildOfflineGivesOldDataItsGenreTagsWithoutACrawl is the step an
+// operator takes after upgrading: assets.json from before genres were tags,
+// and an index built from it. One offline rebuild tags both, and rewrites
+// assets.json last so a running webserver notices there is something new.
+func TestRebuildOfflineGivesOldDataItsGenreTagsWithoutACrawl(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+	old := `[{"GameId":"g1","Title":"Night Shift","Author":"ana","Kind":"games","Genre":"Puzzle","Tags":["horror"],"InvPopularity":1},` +
+		`{"GameId":"a1","Title":"Tiles","Author":"bo","Tags":["2d"],"InvPopularity":2}]`
+	require.NoError(t, os.WriteFile(dir+"/"+storage.DataFileName, []byte(old), 0o600))
+	require.NoError(t, storage.PutRates(money.Fallback()))
+	before, err := storage.GetAssetsUpdateTime()
+	require.NoError(t, err)
+	require.NoError(t, os.Chtimes(dir+"/"+storage.DataFileName, before.Add(-time.Hour), before.Add(-time.Hour)))
+	before = before.Add(-time.Hour)
+
+	require.NoError(t, rebuildIndexOffline())
+
+	idx, err := bleve.Open(storage.IndexPath())
+	require.NoError(t, err)
+	defer idx.Close()
+	tq := bleve.NewTermQuery("puzzle")
+	tq.SetField("TagSlugs")
+	res, err := idx.Search(bleve.NewSearchRequest(tq))
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, res.Total, "the rebuilt index carries the genre as a tag")
+
+	raw, err := os.ReadFile(dir + "/" + storage.DataFileName)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"puzzle"`, "assets.json carries it too")
+	after, err := storage.GetAssetsUpdateTime()
+	require.NoError(t, err)
+	assert.True(t, after.After(before), "assets.json is written last, which is what tells the webserver to reload")
+
+	require.NoError(t, rebuildIndexOffline(), "a second run changes nothing and does not fail")
+	again, err := storage.GetAssets()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"horror", "puzzle"}, again[0].Tags)
+}
+
+func TestRebuildOfflineWithNothingPublishedSaysSo(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	assert.Error(t, rebuildIndexOffline())
+}
+
+func TestIndexNeedsRebuildWhenOpeningItPanics(t *testing.T) {
+	dir := t.TempDir() + "/idx"
+	idx, err := bleve.New(dir, storage.IndexMapping())
+	require.NoError(t, err)
+	require.NoError(t, idx.Close())
+
+	orig := openIndex
+	openIndex = func(string, map[string]interface{}) (bleve.Index, error) {
+		panic("assertion failed: Page expected to be: 8")
+	}
+	t.Cleanup(func() { openIndex = orig })
+
+	var needsRebuild bool
+	var reason string
+	require.NotPanics(t, func() { needsRebuild, reason = indexNeedsRebuild(dir) })
+	assert.True(t, needsRebuild)
+	assert.Contains(t, reason, "panicked")
+}
