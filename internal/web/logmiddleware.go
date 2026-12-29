@@ -96,6 +96,13 @@ func RequestLogger(trustProxy bool, trustedCIDRs []*net.IPNet, m *metrics.Counte
 			routePattern := chi.RouteContext(r.Context()).RoutePattern()
 
 			status := statusOr200(ww.Status())
+
+			// The standby asks /healthz four times a second (ADR 0013). A check
+			// that passed is not a visit and says nothing worth keeping; one
+			// that failed is logged and counted like any other request.
+			if routePattern == "/healthz" && status == http.StatusOK {
+				return
+			}
 			m.RecordRequestTab(routePattern, isSearchRequest(r, routePattern), status, searchTab(r))
 
 			// Path only, never r.URL - the raw query may carry a search term

@@ -161,6 +161,30 @@ func TestRequestLoggerEmitsAccessRecordWithoutTheQueryValue(t *testing.T) {
 	}
 }
 
+// TestOnlyAFailedHealthCheckIsLoggedAndCounted keeps the standby's checks,
+// four a second, from pushing visits out of the log.
+func TestOnlyAFailedHealthCheckIsLoggedAndCounted(t *testing.T) {
+	lines := captureEvents(t)
+	m := metrics.New()
+	status := http.StatusOK
+	r := chi.NewRouter()
+	r.Use(RequestLogger(false, nil, m))
+	r.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	})
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/healthz", nil))
+	}
+	assert.Empty(t, *lines, "a passed check is not logged")
+	assert.EqualValues(t, 0, m.Snapshot().Total, "a passed check is not counted")
+
+	status = http.StatusServiceUnavailable
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	assert.Len(t, *lines, 1, "a failed check is logged")
+	assert.EqualValues(t, 1, m.Snapshot().Total, "a failed check is counted")
+}
+
 func TestOnlyAFirstPageNarrowedByAQueryOrFilterIsASearch(t *testing.T) {
 	for target, want := range map[string]bool{
 		"/?q=sword":                  true,

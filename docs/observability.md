@@ -46,7 +46,7 @@ The line then travels through four stages before it's durable:
 
 ### Access records (`"kind":"access"`)
 
-Written by `internal/web/logmiddleware.go`'s `RequestLogger` middleware, one line per request that reaches routing (that is, everything the scanner-probe filter didn't already turn away — see below). Fields:
+Written by `internal/web/logmiddleware.go`'s `RequestLogger` middleware, one line per request that reaches routing (that is, everything the scanner-probe filter didn't already turn away — see below). The one exception is a `/healthz` request answered `200`: the standby web server sends four a second, so those are neither logged nor counted. A failed one is. Fields:
 
 | Field | Meaning |
 |---|---|
