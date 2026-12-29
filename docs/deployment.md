@@ -239,10 +239,14 @@ Expected result:
 update: checking out directory is /mnt/user/appdata/itchgrep/src
 update: pulling latest main...
 ...
-update: rebuilding and restarting (docker compose --profile public up -d --build)...
+update: building the images...
+...
+update: replacing itchgrep-webserver while the standby serves...
 ...
 update: waiting up to 60s for itchgrep-webserver to report healthy...
 update: itchgrep-webserver is healthy
+update: updating the standby and the other services...
+...
 update: running image creation timestamps:
   itchgrep-webserver: image created 2026-...
   itchgrep-webserver-standby: image created 2026-...
@@ -266,18 +270,20 @@ but something is still wrong, see
 [docs/troubleshooting.md](troubleshooting.md) or
 [docs/disaster-recovery.md](disaster-recovery.md) for data-loss scenarios.
 
-**What visitors see during an update.** Compose replaces `webserver` first.
-On the stop signal the old `webserver` answers `/healthz` with 503 for 2
+**What visitors see during an update.** The script replaces `webserver` alone
+first. On the stop signal the old `webserver` answers `/healthz` with 503 for 2
 seconds while it still serves pages, then closes; `webserver-standby`, which
 has been holding the same data loaded, sees that within a quarter of a second
 and opens its port 8080 for the name `webserver` that `cloudflared` connects
 to. When the new `webserver` is healthy (it loads its data before it
-listens), Compose replaces the standby, and the standby closes its port
-once the new `webserver` has answered for 3 seconds. Visitors get pages the
-whole time. Three things to know:
+listens), the script updates everything else, the standby included. If the new
+`webserver` never gets healthy, the script stops there and the old standby
+keeps serving. Three things to know:
 
-- The first update that adds `webserver-standby` still has the short gap,
-  because no standby is running yet to cover it.
+- Don't update with a single `docker compose --profile public up -d --build`.
+  It stops `webserver` and the standby together before it starts either, so
+  the site is down until one has loaded its data: about 6 to 10 seconds when it
+  was measured on 2026-12-29, and longer with a larger index.
 - A `webserver` that is killed instead of stopped (an out-of-memory kill, a
   host crash) is covered after about a second, not at once: nothing answers
   the standby's probe, so it waits out the probe's 1-second timeout.
@@ -289,7 +295,7 @@ whole time. Three things to know:
 
 See [ADR 0013](architecture/decisions/0013-standby-web-server.md).
 
-**`--build` is mandatory in both commands above.** Plain `docker compose up
+**The build is mandatory, on the first deploy and on every update.** Plain `docker compose up
 -d`, without it, happily leaves a stale image running if the image tag
 hasn't changed — silently undoing whatever the `git pull` just fetched.
 
@@ -306,8 +312,8 @@ means:
   host; only `http://127.0.0.1:62685` (dataservice, loopback-only — see the
   warning below) and `http://127.0.0.1:62686` (webserver) work, and only from
   the host itself: both ports are bound to loopback.
-- **`docker compose --profile public up -d --build`** (what both the
-  first-deploy and update commands above use) additionally starts
+- **`docker compose --profile public up -d --build`** (the
+  first-deploy command above) additionally starts
   `webserver-standby` and `cloudflared`, which dials out to Cloudflare and makes the site reachable
   at the public hostname configured in the Cloudflare dashboard (see
   [docs/infrastructure.md](infrastructure.md)).

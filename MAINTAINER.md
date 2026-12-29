@@ -52,8 +52,8 @@ What's worth a glance, on whatever cadence suits you (weekly is reasonable):
    runs nothing) or on the merged commit on `main` to go green — see
    [docs/ci-cd.md](docs/ci-cd.md).
 7. On the Unraid host, run `scripts/update.sh` from the repository checkout
-   directory. It pulls `main`, rebuilds with `docker compose --profile public
-   up -d --build`, and waits for the webserver to report healthy — see
+   directory. It pulls `main`, builds the images, replaces the webserver while the
+   standby serves, waits for it to report healthy, and updates the rest — see
    [docs/deployment.md](docs/deployment.md#first-deploy-vs-update). Plain
    `docker compose up -d`, without `--build`, silently redeploys the previous
    image and skips your change entirely; never run it that way in production.

@@ -20,7 +20,7 @@ A second container, `webserver-standby`, runs the same image with the same data 
 
 **The main server stops gently.** On SIGTERM (or Ctrl-C) the main server answers `/healthz` with 503 for 2 seconds and serves everything else as usual, then runs the graceful shutdown with up to 6 seconds for requests in progress. The standby sees the 503 within 250 ms and is listening long before the main server closes. The total stays inside Docker's default 10-second stop timeout, so `stop_grace_period` is not set.
 
-**Order of replacement.** `webserver-standby` depends on `webserver` with `condition: service_healthy`. Compose replaces the main server first while the old standby serves, and replaces the standby only after the new main server is healthy. The main server loads its data before it listens, so healthy means loaded.
+**Order of replacement.** An update builds the images, replaces `webserver` alone (`up -d --no-deps webserver`), waits until it is healthy, and only then runs `up -d` for the rest, the standby included. The main server loads its data before it listens, so healthy means loaded. The two steps are in `scripts/update.sh`, because Compose doesn't do this by itself: `depends_on` with `condition: service_healthy` orders the starts, but one `up -d` that changes both services stops and recreates both before it starts either. The first version of this record assumed otherwise, and the update on 2026-12-29 had a gap of about 6 to 10 seconds because of it.
 
 **Fresh data.** The main server notices a publish when a request arrives. The standby gets no requests, so it checks every 30 seconds and reloads through the same refresh.
 
@@ -42,7 +42,7 @@ The code is in `internal/standby` (the open and close logic, with an injectable 
 
 - The standby holds the data in memory all the time: about 0.4 GB at rest with 2.2 million listings, up to about 1 GB during a reload or a burst. It has the same `mem_limit` as the main server. Both processes open the index read-only, which takes a shared lock, so they can hold it together and a publish (a rename of the directory) still works while both do.
 - Each publish is loaded twice, once by each server.
-- The first deploy that adds the standby still has the short gap, because no standby is running yet to cover it.
+- The first deploy that adds the standby still has the short gap, because no standby is running yet to cover it. So does any update that recreates both servers with one `up -d`.
 - A main server that dies without a SIGTERM (SIGKILL, an OOM kill) leaves a gap of about a second: the dead address does not refuse connections, so the probe waits out its 1-second timeout before the standby opens. Requests in progress on the dead server fail.
 - The standby's requests are in its own Docker log buffer and not in `scripts/export-logs.sh`'s files, which follow `itchgrep-webserver` only.
 - A machine that runs the stack without `cloudflared` gets no standby, and nothing else changes for it.

@@ -36,10 +36,16 @@ echo "update: pulling latest main..."
 docker run --rm -v "$(pwd)":/git "${GIT_IMAGE}" -c safe.directory=/git pull https://github.com/SkilledAlpaca/itchgrep.git main
 
 # --- (b) rebuild and restart ----------------------------------------------
-# --build is mandatory here: plain `up -d` will happily leave a stale image
+# The build is mandatory here: plain `up -d` will happily leave a stale image
 # running if the tag hasn't changed, silently undoing the pull above.
-echo "update: rebuilding and restarting (docker compose --profile public up -d --build)..."
-docker compose --profile public up -d --build
+#
+# The webserver is replaced alone, and the rest only once it is healthy (after
+# the check below). One `up` for everything stops the webserver and its standby
+# together before it starts either, and the site is down until one has loaded.
+echo "update: building the images..."
+docker compose --profile public build
+echo "update: replacing ${CONTAINER_NAME} while the standby serves..."
+docker compose --profile public up -d --no-deps webserver
 
 # --- (c) verify ------------------------------------------------------------
 echo "update: waiting up to ${HEALTH_TIMEOUT_SECONDS}s for ${CONTAINER_NAME} to report healthy..."
@@ -68,6 +74,10 @@ if [ "${status}" != "healthy" ]; then
 fi
 
 echo "update: ${CONTAINER_NAME} is healthy"
+
+# --- (d) the rest of the stack ----------------------------------------------
+echo "update: updating the standby and the other services..."
+docker compose --profile public up -d
 
 # Print every running container's image creation timestamp (not just the
 # webserver's - dataservice rebuilds too) so the operator can confirm the

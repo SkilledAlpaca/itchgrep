@@ -389,10 +389,10 @@ services:
   # that connects to the name. A plain local `docker compose up` has no tunnel,
   # so a second copy of the data in memory would buy nothing there.
   #
-  # Compose replaces webserver first, while this one serves, and replaces this
-  # one only once the new webserver is healthy: that is what depends_on does here.
-  # The first deploy that adds this service still has the short gap, because no
-  # standby is running yet to cover it.
+  # An update has to replace webserver alone and wait for it to be healthy before
+  # it touches this one, as scripts/update.sh does. depends_on is not enough: it
+  # orders the starts, but one `up -d` that changes both stops both first, and
+  # nothing serves until one has loaded.
   #
   # Never writes traffic.json, and its requests are not on /stats. No published
   # port: nothing outside the compose network can reach it.
