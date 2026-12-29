@@ -95,14 +95,13 @@ x-hardening: &hardening
   security_opt: ["no-new-privileges:true"]
   read_only: true
 
-# What `webserver` and `webserver-standby` share: the same image build, the same
-# hardening, limits, volume and logging, and (below) the same environment. The
-# standby is the same program with STANDBY_OF set, so anything that differs
-# between the two is written on the service itself.
+# What `webserver` and `webserver-standby` share: the same hardening, limits,
+# volume and logging, and (below) the same environment. The standby is the same
+# program with STANDBY_OF set, so anything that differs between the two is
+# written on the service itself. So is `build`, although it is the same:
+# `docker compose config` resolves a build context to a full path only inside a
+# service, and the deploy check compares that path with the commit's folder.
 x-webserver: &webserver
-  build:
-    context: .
-    dockerfile: Dockerfile.webserver
   restart: unless-stopped
   <<: *hardening
   # Peak resident memory at full catalog size is about 700 MB, so 2 GB leaves
@@ -322,6 +321,9 @@ services:
 
   webserver:
     <<: *webserver
+    build:
+      context: .
+      dockerfile: Dockerfile.webserver
     # Pinned rather than left to Compose's default "<project>-webserver-1"
     # naming: scripts/export-logs.sh follows this container's logs by name,
     # and a project-name-derived default is one COMPOSE_PROJECT_NAME rename
@@ -396,6 +398,9 @@ services:
   # port: nothing outside the compose network can reach it.
   webserver-standby:
     <<: *webserver
+    build:
+      context: .
+      dockerfile: Dockerfile.webserver
     profiles: [public]
     container_name: itchgrep-webserver-standby
     environment:
