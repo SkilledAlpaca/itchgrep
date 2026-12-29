@@ -23,7 +23,7 @@ itch.io lets you browse by tag, but it has no text search scoped to assets, and 
   </tr>
 </table>
 
-The images follow your system's light or dark setting. The site has its own light and dark toggle too.
+The images follow your system's light or dark setting. The site has its own light and dark toggle too. Cover art and creator names are blurred in these images because they belong to the listings' creators, not to this project.
 
 ## Features
 

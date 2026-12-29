@@ -513,7 +513,7 @@ Disallow: /*?*
 verified present in the checked-out source as of this writing. Both bots
 involved in the original incident respect `robots.txt`, so this alone
 resolves compliant crawlers. For bots or scanners that don't respect
-`robots.txt`, Cloudflare WAF rules provide a backstop — what they match
+`robots.txt`, Cloudflare WAF rules provide a backstop — what they're for
 and why they're a backstop rather than the primary fix is documented once,
 in [docs/infrastructure.md](infrastructure.md#waf-rules).
 If you're seeing the same exhaustive-crawl pattern from a bot that ignores
