@@ -71,7 +71,8 @@ Inside `webserver`, a request passes through a fixed chain of middleware (`cmd/w
 2. **`web.SecurityHeaders`** (`internal/web/secheaders.go`) — sets a Content-Security-Policy and a few other headers on every response.
 3. **`web.ProbeFilter`** (`internal/web/probes.go`) — recognizes the shape of a commodity vulnerability scanner (paths like `/wp-admin`, `/.env`, anything ending `.php`) and answers with a bare 404 before the request reaches routing or the access log. It still charges the client one token from the shared per-client rate limiter, so a scanner sweep and real requests from the same client draw on one budget.
 4. **`web.RequestLogger`** (`internal/web/logmiddleware.go`) — writes one JSON log line per request that reaches this point.
-5. For every route except `/healthz` and `/readyz` — every page, `/results`, `/static/*`, `robots.txt`, `sitemap.xml`, `opensearch.xml`, `favicon.ico`, `security.txt`, and the 404 page — a per-client rate limiter (`internal/web/ratelimit.go`).
+5. **`web.Compress`** (`internal/web/compress.go`) — gzips text responses (HTML, CSS, JS, JSON, XML, SVG, plain text) for clients that send `Accept-Encoding: gzip`, using chi's compression middleware at level 5, and adds `Vary: Accept-Encoding`. It never touches images, a request with a `Range` header, HEAD, or a 304. It sits just inside the logger so the log's `bytes` is the size sent. A results page of about 60 KB gzips to about 10 KB in 0.3 ms, and the 2.1 MB `/results/tags` body to about 138 KB in 7 ms; level 6 saves about 2 percent more for 15 to 30 percent more time, and level 1 takes about half the time at 15 to 20 percent larger.
+6. For every route except `/healthz` and `/readyz` — every page, `/results`, `/static/*`, `robots.txt`, `sitemap.xml`, `opensearch.xml`, `favicon.ico`, `security.txt`, and the 404 page — a per-client rate limiter (`internal/web/ratelimit.go`).
 
 From there, a handler in `internal/web/handlers.go` (or `tag.go` for `/tag/{slug}`) parses the query string into a `templates.Filters` value, calls `cache.Find` (`internal/cache/search.go`), and renders the result through `internal/web/templates`.
 
@@ -100,7 +101,8 @@ flowchart LR
     MW1 --> MW2[SecurityHeaders]
     MW2 --> MW3[ProbeFilter]
     MW3 --> MW4[RequestLogger]
-    MW4 --> RL[Rate limiter]
+    MW4 --> MW5[Compress]
+    MW5 --> RL[Rate limiter]
     RL --> H[Handler]
     H --> Cache[cache.Find]
     Cache -->|unfiltered| Slice[In-memory popularity slice]

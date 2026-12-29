@@ -117,6 +117,9 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 	// directly.
 	r.Use(web.ProbeFilter(m, web.TrustProxyHeaders(), web.TrustedProxyCIDRs(), limiter))
 	r.Use(web.RequestLogger(web.TrustProxyHeaders(), web.TrustedProxyCIDRs(), m))
+	// Just inside the logger, so the logged bytes are the ones sent. Behind
+	// it sit the page and static handlers and the limiter's own 429s.
+	r.Use(web.Compress())
 
 	// Outside the rate-limited group like every route above: a liveness
 	// probe must never come back 429, or Docker reads a busy server as a dead

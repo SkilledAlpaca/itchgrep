@@ -43,7 +43,7 @@ The images follow your system's light or dark setting. The site has its own ligh
 - **How to search.** A popup with examples, opened with the `?` button in the search box or with Shift + `/`.
 - **Keyboard shortcuts.** Ctrl + F (Command + F on a Mac) goes to the search box, and a second press opens the browser's own find. A checkbox in the How to search popup turns off both shortcuts.
 - **Loading more results.** The "Load more results" button loads the next page. Infinite scroll is off by default. The infinity button beside the filters turns it on and remembers your choice.
-- **Works without JavaScript.** Every filter is a plain link or form, and every search is a URL you can share:
+- **Works without JavaScript.** Every filter is a plain link or form, and every search is a URL you can share. The app itself needs no JavaScript, but on itchgrep.com the Cloudflare check needs it for searches opened as a full page:
 
   ```text
   /?q=pixel+art                                text search

@@ -58,7 +58,7 @@ Written by `internal/web/logmiddleware.go`'s `RequestLogger` middleware, one lin
 | `query` | `true`/`false` — whether a query string was present. **Never the query text itself.** |
 | `route` | The chi route pattern matched (e.g. `/tag/{slug}`), or empty if nothing matched |
 | `status` | HTTP status code returned |
-| `bytes` | Response body bytes written |
+| `bytes` | Response body bytes sent, after gzip when the client accepts it |
 | `dur_ms` | Request duration in milliseconds |
 | `ua` | User-Agent header, truncated to 256 bytes |
 

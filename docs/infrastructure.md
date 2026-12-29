@@ -148,17 +148,16 @@ setting up a tunnel from nothing.
 
 ### WAF rules
 
-Checked against the live zone on 2026-10-31. The rules were created after an incident in August 2026, when Googlebot (from the `66.249.64.0/19` range) and OpenAI's `OAI-SearchBot` exhaustively crawled every filter-permutation query URL the site's UI can generate — an effectively unbounded URL space, since every tag/price/sort combination is its own URL. The code-level fix for the same incident is `robots.txt`'s `Disallow: /*?*` (`internal/web/robots.go`); both bots respect it, so the WAF rules are a backstop for crawlers and scanners that don't.
+Last changed on 2026-12-29. The rules were created after an incident in August 2026, when Googlebot (from the `66.249.64.0/19` range) and OpenAI's `OAI-SearchBot` exhaustively crawled every filter-permutation query URL the site's UI can generate — an effectively unbounded URL space, since every tag/price/sort combination is its own URL. The code-level fix for the same incident is `robots.txt`'s `Disallow: /*?*` (`internal/web/robots.go`); both bots respect it, so the WAF rules are a backstop for crawlers and scanners that don't.
 
 Custom rules, evaluated in this order:
 
 1. **Block** CMS and PHP probe paths (`.php`, `.phtml`, `.aspx`, `.jsp`, `/wp-`, `/wordpress`, `/cgi-bin/`, `/vendor/`, `/phpmyadmin`, `/xmlrpc`, `/.env`, `/.git`), two scraper user agents on URLs with a query string (`meta-webindexer`, `Lightpanda`), and one seedbox ASN. The rule excludes `cf.client.bot` where that matters.
-2. **Managed challenge** on the path `/` only, for a query longer than 100 characters, a `not` parameter with three or more comma-separated values (raw or `%2C`), or traffic from a few hosting and proxy ASNs.
-3. **Managed challenge** on the path `/` with a non-empty query, for stale browser user agents (Chrome older than 140, Firefox 120 and 121, and a truncated `Safari/537.3` user agent).
+2. **Managed challenge** on the path `/` with a non-empty query, except for `cf.client.bot`. It covers every search opened as a full page. Narrower rules (long queries, stale browsers, hosting ASNs, missing referrers) didn't stop a crawl that sent current browser names from a different network on nearly every request. Passing the check needs JavaScript and sets a Cloudflare cookie, which the privacy page mentions.
 
 There is also one rate-limit rule: the path `/`, 20 requests per 10 seconds per IP, blocked for 10 seconds.
 
-`/results` is deliberately excluded from the challenge rules: htmx requests it in the background, and a challenge page returned to an htmx request cannot be solved. `/static/*` is never challenged.
+`/results` is deliberately excluded from the challenge rule: htmx requests it in the background, and a challenge page returned to an htmx request cannot be solved. `/static/*` is never challenged.
 
 **What breaks if these rules are removed:** nothing breaks immediately, but the site is exposed to the same exhaustive-crawl pattern from any bot that ignores `robots.txt` — each such crawl runs the expensive fuzzy-search path on every hit (see `internal/web/robots.go`'s own comment).
 
