@@ -41,6 +41,19 @@ const initialCacheLoadRetryInterval = 15 * time.Second
 // kill -9, an OOM) still loses up to this much.
 const trafficSnapshotInterval = 5 * time.Minute
 
+// Stopping takes drainDelay plus up to shutdownTimeout plus the final counter
+// write, which has to stay inside Docker's default 10-second stop timeout or
+// the process is killed before it writes its counters.
+const (
+	// drainDelay is how long a stopping server answers /healthz with 503 while it
+	// still serves everything else, so the standby sees it leave (it probes every
+	// 250 ms) and has its port open before this one closes.
+	drainDelay = 2 * time.Second
+	// shutdownTimeout bounds the wait for requests in progress once the listener
+	// has closed.
+	shutdownTimeout = 6 * time.Second
+)
+
 // resolvePort reads PORT the same way the server and the -healthcheck flag
 // both need to, so the two can never drift onto different ports.
 func resolvePort() string {
@@ -49,6 +62,40 @@ func resolvePort() string {
 		port = ":8080" // Default port to listen on
 	}
 	return port
+}
+
+// standbyOf is the main server's health URL when this process is the standby
+// (STANDBY_OF), and empty when it is the main server.
+func standbyOf() string { return os.Getenv("STANDBY_OF") }
+
+// resolveHealthPort is the port the standby answers its own health check on.
+func resolveHealthPort() string {
+	port := fmt.Sprintf(":%s", os.Getenv("HEALTH_PORT"))
+	if port == ":" {
+		port = ":8081"
+	}
+	return port
+}
+
+// healthcheckPort is the port the -healthcheck flag asks: the public port on the
+// main server, whose /healthz is the one that matters, and the health port on
+// the standby, whose public port is closed most of the time.
+func healthcheckPort() string {
+	if standbyOf() != "" {
+		return resolveHealthPort()
+	}
+	return resolvePort()
+}
+
+// drainAndShutdown is the main server's way out: /healthz answers 503 for delay
+// while every other request is still served, then the listener closes and
+// requests in progress get up to timeout to finish.
+func drainAndShutdown(srv *http.Server, delay, timeout time.Duration) error {
+	web.SetDraining(true)
+	time.Sleep(delay)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return srv.Shutdown(ctx)
 }
 
 // checkHealthz is what the "-healthcheck" flag runs: a GET against the
@@ -277,7 +324,7 @@ func main() {
 	healthcheck := flag.Bool("healthcheck", false, "check this process's own /healthz over HTTP and exit 0 or 1, instead of starting the server")
 	flag.Parse()
 	if *healthcheck {
-		if err := checkHealthz(resolvePort(), 3*time.Second); err != nil {
+		if err := checkHealthz(healthcheckPort(), 3*time.Second); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -288,6 +335,11 @@ func main() {
 
 	// CACHE INIT
 	cache := initializeCache()
+
+	if probeURL := standbyOf(); probeURL != "" {
+		runStandby(cache, probeURL)
+		return
+	}
 
 	// TRAFFIC COUNTERS
 	// Restored from disk so the totals on /stats survive a restart; see
@@ -311,30 +363,7 @@ func main() {
 	port := resolvePort()
 	logging.Info("Server started at port %s", port)
 
-	// Explicit timeouts rather than http.ListenAndServe's defaults, which are
-	// none at all: a client that opens a connection and then sends its request
-	// one byte at a time holds a goroutine and a file descriptor indefinitely.
-	// A reverse proxy absorbs most of that, but the origin should not depend on
-	// one being there.
-	//
-	// WriteTimeout is generous because a result page renders 36 cards and the
-	// first request after a new index publishes also waits on the cache reload.
-	srv := &http.Server{
-		Addr:              port,
-		Handler:           r,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ConnContext:       limitSendBuffer,
-		// net/http defaults to 1MB of request headers, which no legitimate
-		// request here needs - a search query, a tag slug and a handful of
-		// cookies fit comfortably under this, and a smaller ceiling is that
-		// much less an attacker-controlled request line can turn into before
-		// truncation even gets a chance to bound what reaches the log (see
-		// maxLoggedPath, maxLoggedUA in internal/web/logmiddleware.go).
-		MaxHeaderBytes: 64 << 10,
-	}
+	srv := newHTTPServer(port, r)
 
 	// Canceled on SIGINT (Ctrl-C locally) or SIGTERM (what `docker stop` and
 	// `docker compose down` actually send) so a stop asks for a graceful
@@ -356,11 +385,11 @@ func main() {
 			logging.Fatal("Server failed: %v", err)
 		}
 	case <-ctx.Done():
-		logging.Info("Shutdown signal received, draining connections...")
+		// A second Ctrl-C during the drain ends the process at once.
+		stop()
+		logging.Info("Shutdown signal received, /healthz answers 503 for %v, then draining connections...", drainDelay)
 
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdownCtx); err != nil {
+		if err := drainAndShutdown(srv, drainDelay, shutdownTimeout); err != nil {
 			// Best-effort past this point - Shutdown only fails if the
 			// deadline hit before every connection finished draining, and the
 			// process is exiting either way.
@@ -373,6 +402,36 @@ func main() {
 			logging.Error("Failed to persist traffic counters on shutdown: %v", err)
 		}
 		logging.Info("Shutdown complete")
+	}
+}
+
+// newHTTPServer builds the public server. The standby builds a new one every
+// time it opens its port, because a server cannot be used again after Shutdown.
+//
+// Explicit timeouts rather than http.ListenAndServe's defaults, which are
+// none at all: a client that opens a connection and then sends its request
+// one byte at a time holds a goroutine and a file descriptor indefinitely.
+// A reverse proxy absorbs most of that, but the origin should not depend on
+// one being there.
+//
+// WriteTimeout is generous because a result page renders 36 cards and the
+// first request after a new index publishes also waits on the cache reload.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ConnContext:       limitSendBuffer,
+		// net/http defaults to 1MB of request headers, which no legitimate
+		// request here needs - a search query, a tag slug and a handful of
+		// cookies fit comfortably under this, and a smaller ceiling is that
+		// much less an attacker-controlled request line can turn into before
+		// truncation even gets a chance to bound what reaches the log (see
+		// maxLoggedPath, maxLoggedUA in internal/web/logmiddleware.go).
+		MaxHeaderBytes: 64 << 10,
 	}
 }
 

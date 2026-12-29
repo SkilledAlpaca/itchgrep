@@ -95,6 +95,84 @@ x-hardening: &hardening
   security_opt: ["no-new-privileges:true"]
   read_only: true
 
+# What `webserver` and `webserver-standby` share: the same image build, the same
+# hardening, limits, volume and logging, and (below) the same environment. The
+# standby is the same program with STANDBY_OF set, so anything that differs
+# between the two is written on the service itself.
+x-webserver: &webserver
+  build:
+    context: .
+    dockerfile: Dockerfile.webserver
+  restart: unless-stopped
+  <<: *hardening
+  # Peak resident memory at full catalog size is about 700 MB, so 2 GB leaves
+  # room for a search burst: the number of searches in the index at once is
+  # itself bounded (see internal/cache/slots.go), so the memory they hold is
+  # too. Override with WEBSERVER_MEM_LIMIT, and WEBSERVER_GOMEMLIMIT with it.
+  # The standby takes the same limits: it holds the same data.
+  mem_limit: "${WEBSERVER_MEM_LIMIT:-2g}"
+  pids_limit: ${WEBSERVER_PIDS_LIMIT:-512}
+  volumes:
+    # Read-write, not read-only: bleve takes a lock file inside the index
+    # directory when opening it, even for search-only use. And it must be
+    # writable specifically by uid 65532 now that Dockerfile.webserver runs
+    # as :nonroot rather than root - see the matching comment on
+    # dataservice's volumes: entry above for the one-time host chown a
+    # bind-mounted DATA_PATH needs. The standby opens the same index at the
+    # same time, read-only like the webserver, so the two share the lock.
+    - "${DATA_PATH:-itchgrep-data}:/data"
+  # The service this bound exists for: internal/web/logmiddleware.go writes
+  # a network-truncated client IP and a query-present boolean on every
+  # request (internal/web/probes.go does the same, plus the full path, for
+  # blocked scanner probes). This buffer is no longer the only place that
+  # data is retained - scripts/export-logs.sh follows the webserver's
+  # stdout on the host and appends it to rotated files under
+  # LOG_EXPORT_DIR, so this 30 MB cap only has to survive the gap between a
+  # request and the follower draining it. The standby's few requests stay in
+  # its own capped buffer and are not exported.
+  logging: *logging
+
+x-webserver-environment: &webserver-environment
+  DATA_DIR: /data
+  PAGE_SIZE: "36"
+  PORT: "8080"
+  # About 80% of mem_limit above: 1600 MiB of 2 GB.
+  GOMEMLIMIT: "${WEBSERVER_GOMEMLIMIT:-1600MiB}"
+  # Read here only to say when the next rebuild is due. It must be the same
+  # value the dataservice schedules from, or the note at the foot of
+  # every page announces a schedule nothing is running on - hence the shared variable rather than
+  # two literals.
+  CRAWL_INTERVAL: "${CRAWL_INTERVAL:-168h}"
+  # Per-client request budget. A search is not cheap - three disjunctions,
+  # two of them fuzzy, over the whole index - and nothing else in the
+  # request path pushes back. Set RATE_LIMIT_RPS to 0 to disable.
+  RATE_LIMIT_RPS: "${RATE_LIMIT_RPS:-5}"
+  RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-20}"
+  # Take the client IP from CF-Connecting-IP / X-Forwarded-For.
+  #
+  # Turn this on ONLY when something upstream (Cloudflare, nginx) sets those
+  # headers, because they are otherwise attacker-controlled and any client
+  # could mint a fresh identity per request to escape the limit. Behind a
+  # proxy the inverse is true: leave it off and every visitor shares one
+  # bucket, because every request arrives from the same address.
+  TRUST_PROXY_HEADERS: "${TRUST_PROXY_HEADERS:-false}"
+  # Peers CF-Connecting-IP / X-Forwarded-For are honored from. Empty
+  # means trust nobody, which is the only safe default for a stack that
+  # can also be reached with no Cloudflare in front of it at all - the
+  # local-only `docker compose up`. The default here names cloudflared's
+  # own pinned address on the compose network (see its `networks:` entry
+  # below) as a single /32, not the whole subnet: the webserver's port is
+  # published on the host's loopback only (see `ports:` below), and
+  # Docker's userland proxy can deliver that traffic with the bridge gateway
+  # as RemoteAddr - which sits inside the /24 - so trusting the whole subnet
+  # would let anything that can reach the published port at all impersonate
+  # a Cloudflare hop. Binding to loopback narrows who can reach it to
+  # processes on the host, but this stays a /32: defense in depth, and the
+  # same setting is used wherever the binding is changed.
+  # A single address only ever matches the one peer that is actually
+  # cloudflared.
+  TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-172.30.99.10/32}"
+
 # restart: unless-stopped brings a service back after it exits for any reason
 # other than an explicit `docker compose stop` - a crash, or the whole host
 # rebooting. dataservice, webserver and cloudflared all carry it, because
@@ -243,64 +321,24 @@ services:
     # every time.
 
   webserver:
-    build:
-      context: .
-      dockerfile: Dockerfile.webserver
-    restart: unless-stopped
-    <<: *hardening
-    # Peak resident memory at full catalog size is about 700 MB, so 2 GB leaves
-    # room for a search burst: the number of searches in the index at once is
-    # itself bounded (see internal/cache/slots.go), so the memory they hold is
-    # too. Override with WEBSERVER_MEM_LIMIT, and WEBSERVER_GOMEMLIMIT with it.
-    mem_limit: "${WEBSERVER_MEM_LIMIT:-2g}"
-    pids_limit: ${WEBSERVER_PIDS_LIMIT:-512}
+    <<: *webserver
     # Pinned rather than left to Compose's default "<project>-webserver-1"
     # naming: scripts/export-logs.sh follows this container's logs by name,
     # and a project-name-derived default is one COMPOSE_PROJECT_NAME rename
     # away from breaking that follower silently. The old "-1" suffix Compose
-    # would otherwise append is gone for good, not just pinned to 1 - a
-    # second webserver replica is not something this stack supports anyway.
+    # would otherwise append is gone for good, not just pinned to 1 - the
+    # one other container that answers to this name is webserver-standby below,
+    # a different service, not a replica.
     container_name: itchgrep-webserver
-    environment:
-      DATA_DIR: /data
-      PAGE_SIZE: "36"
-      PORT: "8080"
-      # About 80% of mem_limit above: 1600 MiB of 2 GB.
-      GOMEMLIMIT: "${WEBSERVER_GOMEMLIMIT:-1600MiB}"
-      # Read here only to say when the next rebuild is due. It must be the same
-      # value the dataservice schedules from, or the note at the foot of
-      # every page announces a schedule nothing is running on - hence the shared variable rather than
-      # two literals.
-      CRAWL_INTERVAL: "${CRAWL_INTERVAL:-168h}"
-      # Per-client request budget. A search is not cheap - three disjunctions,
-      # two of them fuzzy, over the whole index - and nothing else in the
-      # request path pushes back. Set RATE_LIMIT_RPS to 0 to disable.
-      RATE_LIMIT_RPS: "${RATE_LIMIT_RPS:-5}"
-      RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-20}"
-      # Take the client IP from CF-Connecting-IP / X-Forwarded-For.
-      #
-      # Turn this on ONLY when something upstream (Cloudflare, nginx) sets those
-      # headers, because they are otherwise attacker-controlled and any client
-      # could mint a fresh identity per request to escape the limit. Behind a
-      # proxy the inverse is true: leave it off and every visitor shares one
-      # bucket, because every request arrives from the same address.
-      TRUST_PROXY_HEADERS: "${TRUST_PROXY_HEADERS:-false}"
-      # Peers CF-Connecting-IP / X-Forwarded-For are honored from. Empty
-      # means trust nobody, which is the only safe default for a stack that
-      # can also be reached with no Cloudflare in front of it at all - the
-      # local-only `docker compose up`. The default here names cloudflared's
-      # own pinned address on the compose network (see its `networks:` entry
-      # below) as a single /32, not the whole subnet: the webserver's port is
-      # published on the host's loopback only (see `ports:` below), and
-      # Docker's userland proxy can deliver that traffic with the bridge gateway
-      # as RemoteAddr - which sits inside the /24 - so trusting the whole subnet
-      # would let anything that can reach the published port at all impersonate
-      # a Cloudflare hop. Binding to loopback narrows who can reach it to
-      # processes on the host, but this stays a /32: defense in depth, and the
-      # same setting is used wherever the binding is changed.
-      # A single address only ever matches the one peer that is actually
-      # cloudflared.
-      TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-172.30.99.10/32}"
+    environment: *webserver-environment
+    # Compose also gives this service the name "webserver", so both this
+    # container and webserver-standby answer to http://webserver:8080. This extra
+    # name is only this container: the standby probes it, so it sees this
+    # server and never itself.
+    networks:
+      default:
+        aliases:
+          - webserver-main
     # Loopback only. Nothing public depends on this port: cloudflared reaches
     # the webserver over the compose network at http://webserver:8080. Bound to
     # 0.0.0.0 it exposed the origin to the whole LAN, past the Cloudflare WAF
@@ -308,33 +346,20 @@ services:
     # curl http://127.0.0.1:62686/healthz.
     ports:
       - "127.0.0.1:62686:8080"
-    volumes:
-      # Read-write, not read-only: bleve takes a lock file inside the index
-      # directory when opening it, even for search-only use. And it must be
-      # writable specifically by uid 65532 now that Dockerfile.webserver runs
-      # as :nonroot rather than root - see the matching comment on
-      # dataservice's volumes: entry above for the one-time host chown a
-      # bind-mounted DATA_PATH needs.
-      - "${DATA_PATH:-itchgrep-data}:/data"
     # Exec form, not a shell string: distroless has no shell to run it in, so
     # the check is the webserver binary's own "-healthcheck" flag, which GETs
     # its own /healthz and exits 0 or 1 (see cmd/webserver/main.go). This is
-    # what cloudflared's `condition: service_healthy` below actually waits on.
+    # what cloudflared's and webserver-standby's `condition: service_healthy`
+    # below actually wait on. A stop makes /healthz answer 503 for 2 seconds
+    # before the server closes (see drainDelay in cmd/webserver/main.go); one
+    # failed check in that time is far from the 3 consecutive ones that mark
+    # the container unhealthy.
     healthcheck:
       test: ["CMD", "/server", "-healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
-    # The service this bound exists for: internal/web/logmiddleware.go writes
-    # a network-truncated client IP and a query-present boolean on every
-    # request (internal/web/probes.go does the same, plus the full path, for
-    # blocked scanner probes). This buffer is no longer the only place that
-    # data is retained - scripts/export-logs.sh follows this container's
-    # stdout on the host and appends it to rotated files under
-    # LOG_EXPORT_DIR, so this 30 MB cap only has to survive the gap between a
-    # request and the follower draining it.
-    logging: *logging
     # Deliberately NOT gated on dataservice's first crawl finishing - there is
     # nothing here to gate on: dataservice starts crawling on its own and
     # nothing in this file waits for it. The webserver tolerates having no
@@ -349,6 +374,51 @@ services:
     # downtime per scrape, and made `docker compose up -d` block for the whole
     # crawl, because Compose cannot return until a service_completed_successfully
     # dependency finishes.
+
+  # Keeps the public site up while webserver is replaced. Same image, same data,
+  # same limits; it holds the data loaded and keeps it current, but its port 8080
+  # is closed except while webserver is not answering its health check (see
+  # internal/standby and docs/architecture/decisions/0013). It answers to the name
+  # "webserver" as well, so cloudflared's route to http://webserver:8080 reaches
+  # whichever of the two has its port open: a refused connection goes on to the
+  # next address.
+  #
+  # In the `public` profile with cloudflared, because that is the only thing
+  # that connects to the name. A plain local `docker compose up` has no tunnel,
+  # so a second copy of the data in memory would buy nothing there.
+  #
+  # Compose replaces webserver first, while this one serves, and replaces this
+  # one only once the new webserver is healthy: that is what depends_on does here.
+  # The first deploy that adds this service still has the short gap, because no
+  # standby is running yet to cover it.
+  #
+  # Never writes traffic.json, and its requests are not on /stats. No published
+  # port: nothing outside the compose network can reach it.
+  webserver-standby:
+    <<: *webserver
+    profiles: [public]
+    container_name: itchgrep-webserver-standby
+    environment:
+      <<: *webserver-environment
+      # The main server's health URL, by the name only it has. Setting this is
+      # what makes the process a standby.
+      STANDBY_OF: "http://webserver-main:8080/healthz"
+      # The port the healthcheck below asks. The public port, 8080, is closed
+      # most of the time, so it cannot be the health signal.
+      HEALTH_PORT: "8081"
+    networks:
+      default:
+        aliases:
+          - webserver
+    healthcheck:
+      test: ["CMD", "/server", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      webserver:
+        condition: service_healthy
 
   # Public entrypoint for itchgrep.com. Opt-in, so a local `docker compose up`
   # never needs a Cloudflare account:

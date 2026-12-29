@@ -54,15 +54,19 @@ The operator reports `COMPOSE_PROJECT_NAME=itchgrep` is set explicitly in the pr
 
 **What breaks if it isn't pinned (or is changed):** `scripts/export-logs.sh`'s two container-name defaults (`itchgrep-webserver` and `itchgrep-dataservice`) still work regardless, because both are separately pinned by `container_name:` in `docker-compose.yml` — the project name doesn't govern either. What does still shift with the project name is the named Docker volume (when `DATA_PATH` is unset): an unpinned or changed project name means Compose creates (or looks for) a *different* named data volume than the one already holding the crawl database — effectively starting from an empty `/data` on the next `docker compose up`, invisibly, with no error. A bind-mounted `DATA_PATH` (production's setup) isn't affected by this, since it names an absolute host path rather than a project-derived volume name.
 
-### Two services, one optional third
+### Two services, two optional ones
 
-`dataservice` (crawls itch.io, builds the index) and `webserver` (serves the site) always run. `cloudflared` is opt-in, behind a Compose profile:
+`dataservice` (crawls itch.io, builds the index) and `webserver` (serves the site) always run. `cloudflared` and `webserver-standby` are opt-in, behind a Compose profile:
 
 ```
 docker compose --profile public up -d
 ```
 
-A local `docker compose up` (no `--profile public`) never starts `cloudflared` and needs no Cloudflare account at all — the webserver is still reachable directly at `http://localhost:62686` (from the host; the port is bound to loopback).
+`webserver-standby` is a second copy of the web server that keeps the site up while `webserver` is replaced on an update (see [ADR 0013](architecture/decisions/0013-standby-web-server.md)). It runs the same image and shares the data volume, the limits and the hardening of `webserver`, so it holds a second copy of the data in memory: about 0.4 GB at rest with the full index, up to about 1 GB while it reloads. Its container is `itchgrep-webserver-standby`, it publishes no port, and its network alias is `webserver`, the same name `webserver` answers to; `webserver` also has the alias `webserver-main`, which only it answers to and which the standby probes. It is in the `public` profile because `cloudflared` is the only thing that connects to the shared name.
+
+**What breaks if the standby is missing or stopped.** Nothing at normal times. The site still works from `webserver` alone, and the next update has the short gap while `webserver` is replaced. **What breaks if the standby's alias is lost:** `cloudflared` never reaches it, so it covers nothing. **What breaks if `webserver-main` is lost from `webserver`:** the standby's probe never succeeds and it keeps its port open, so a share of the new connections goes to it and the Stats page misses those requests.
+
+A local `docker compose up` (no `--profile public`) never starts `cloudflared` or the standby and needs no Cloudflare account at all — the webserver is still reachable directly at `http://localhost:62686` (from the host; the port is bound to loopback).
 
 ### The pinned network subnet
 
@@ -86,7 +90,7 @@ Every long-running service carries this restart policy, so Docker brings each ba
 
 ### Container limits and hardening
 
-Every long-running service (`dataservice`, `webserver`, `cloudflared`) carries the same hardening, written once in `docker-compose.yml` as the `x-hardening` block and merged into each service:
+Every long-running service (`dataservice`, `webserver`, `webserver-standby`, `cloudflared`) carries the same hardening, written once in `docker-compose.yml` as the `x-hardening` block and merged into each service:
 
 | Setting | Effect |
 |---|---|
@@ -106,7 +110,7 @@ Each service also has its own limits: `mem_limit` (2 GB for the webserver, 3 GB 
 
 `cloudflared`, running as a container in this stack, dials **outbound** to Cloudflare and keeps that connection open. Cloudflare then proxies public requests for `itchgrep.com` down that same outbound connection to the webserver. No inbound port is ever opened on the host, no port forwarding is configured on the router, and the origin's real network address never appears anywhere in DNS — it cannot be reached at all except through Cloudflare. This is a stronger property than a firewall rule: there is no port to scan or forget to close.
 
-The tunnel routes the public hostname at `http://webserver:8080` — the Compose service name, resolved on the Compose network, not `localhost`.
+The tunnel routes the public hostname at `http://webserver:8080` — the Compose service name, resolved on the Compose network, not `localhost`. That name resolves to two containers, `webserver` and `webserver-standby`: the standby listens only while `webserver` is not serving, and a connection refused by one goes on to the other address (see [Two services, two optional ones](#two-services-two-optional-ones)).
 
 **The `cloudflared` version.** The image on the `cloudflared` service's `image:` line in `docker-compose.yml` is pinned by release tag and by the digest of its multi-architecture index, and the tunnel runs with `tunnel --no-autoupdate run`, so the version changes only when someone edits that line. Releases from 2026.12.1 on look up their bootstrap settings through DNS when the container starts, so the container needs working DNS at startup, and 2026.12.2 requires TLS 1.3 for its connections to Cloudflare's edge. A network that blocks or rewrites either might keep the tunnel from connecting. After a version change, watch `docker logs` for the tunnel registering its connections before you rely on it. Since 2026.10.6 the official image also turns auto-update off itself (`NO_AUTOUPDATE`), so the flag is now redundant but harmless.
 
