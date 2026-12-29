@@ -24,7 +24,8 @@ import (
 // A purge would not reach a tab left open across the deploy or a browser copy
 // inside max-age, so the check runs in the browser. The header is stored with
 // the cached response, which is what makes it visible on a hit the origin
-// never saw. There is deliberately no Vary.
+// never saw. There is deliberately no Vary on it: the only Vary is the
+// Accept-Encoding one Compress adds.
 const buildHeader = "X-Itchgrep-Build"
 
 var (

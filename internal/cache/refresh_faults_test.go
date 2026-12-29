@@ -25,9 +25,13 @@ func panickingOpen(calls *int) func(string, map[string]interface{}) (bleve.Index
 
 // replaceIndexDir publishes a new index directory the way the dataservice does:
 // a different directory at the same path, so the cache cannot reuse its open one.
+// The old directory is moved aside, not deleted: ext4 gives a deleted file's inode
+// to the next file created, and the new index would then pass for the old one.
 func replaceIndexDir(t *testing.T, assets []models.Asset) {
 	t.Helper()
-	require.NoError(t, os.RemoveAll(storage.IndexPath()))
+	if err := os.Rename(storage.IndexPath(), filepath.Join(t.TempDir(), "replaced")); err != nil {
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
 	index, err := bleve.New(storage.IndexPath(), storage.IndexMapping())
 	require.NoError(t, err)
 	for _, a := range assets {

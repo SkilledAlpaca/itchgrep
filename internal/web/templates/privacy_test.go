@@ -18,6 +18,8 @@ func TestPrivacyPolicyMatchesTheSite(t *testing.T) {
 		"no accounts, no ads, and no cookies of its own",
 		"The words you search for are never logged, but the tags and filters you choose can be.",
 		"a shortened IP address",
+		"Searching needs JavaScript, because Cloudflare checks search pages for bots, but tag pages work without it.",
+		"it sets a cookie to remember that you passed",
 		`Last updated <time datetime="` + PrivacyUpdatedISO + `">` + PrivacyUpdated + "</time>",
 		`Questions? Email <a href="mailto:` + ContactEmail + `">`,
 	} {

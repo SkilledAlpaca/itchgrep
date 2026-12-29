@@ -90,6 +90,8 @@ Change safety:
 | [`DATASERVICE_CONTAINER_NAME`](#dataservice_container_name) | `scripts/export-logs.sh` | No | `itchgrep-dataservice` | Docker container name | Which container the dataservice-side log follower targets | Change only if you understand the consequences |
 | [`RECONNECT_DELAY_SECONDS`](#reconnect_delay_seconds) | `scripts/export-logs.sh` | No | `5` | Positive integer (seconds) | Delay between reconnect attempts when the log follower loses the container | Safe to change |
 | [`BASE_PATH`](#base_path) | `scripts/bootstrap-host.sh` | No | `/mnt/user/appdata/itchgrep` | Absolute host path | Base directory under which `src/`, `logs/`, `data/` are created | Change only if you understand the consequences |
+| [`STANDBY_OF`](#standby_of) | `docker-compose.yml` (`webserver-standby` only), `cmd/webserver/main.go` | No | Unset (main server); `http://webserver-main:8080/healthz` on the standby | URL of the main server's `/healthz` | Makes the web server a standby that listens only while that URL is failing | Never change manually |
+| [`HEALTH_PORT`](#health_port) | `docker-compose.yml` (`webserver-standby` only), `cmd/webserver/main.go` | No | `8081` (read only when `STANDBY_OF` is set) | Port number | The standby's own health port, for the Compose healthcheck | Never change manually |
 
 Two host-facing knobs are single numbers hardcoded inside their scripts, not
 environment variables — you can't override them without editing the script:
@@ -528,6 +530,22 @@ single client may send in a burst before the steady per-second rate applies.
 - **Example**: `RATE_LIMIT_BURST=40`
 - **If missing**: uses the default, `20`.
 - **If set but invalid**: ignored with a logged warning; default used.
+
+### `STANDBY_OF`
+
+Read only by the webserver binary. When set, the process runs as a standby: it loads the same data and listens on `PORT` only while a GET of this URL does not answer 200 (see [ADR 0013](architecture/decisions/0013-standby-web-server.md)). It never writes `traffic.json`. `docker-compose.yml` sets it on `webserver-standby` and nowhere else; setting it on the main server would make that server close its own port.
+
+- **Format**: an `http://` URL.
+- **Example**: `STANDBY_OF=http://webserver-main:8080/healthz`
+- **If missing**: the process is the main server.
+
+### `HEALTH_PORT`
+
+Read only by the webserver binary when `STANDBY_OF` is set. The standby's public port is closed most of the time, so its healthcheck (`/server -healthcheck`) asks this port instead.
+
+- **Format**: a port number.
+- **Example**: `HEALTH_PORT=8081`
+- **If missing**: uses the default, `8081`.
 
 ### Container limits
 

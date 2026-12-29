@@ -20,6 +20,14 @@ func boltFile(t *testing.T, content string) os.FileInfo {
 	return fi
 }
 
+// moveIndexAside makes way for a new index while keeping the old files, as a
+// publish does. Deleting them would free their inodes, and ext4 gives a freed
+// inode to the next file created.
+func moveIndexAside(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.Rename(IndexPath(), filepath.Join(t.TempDir(), "replaced")))
+}
+
 func TestAnUnopenableMarkerNamesTheFileAndGoesObsoleteWhenTheIndexIsReplaced(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	fi := boltFile(t, "damaged")
@@ -28,7 +36,7 @@ func TestAnUnopenableMarkerNamesTheFileAndGoesObsoleteWhenTheIndexIsReplaced(t *
 	assert.True(t, IndexMarkedStale())
 	assert.False(t, IndexStaleObsolete())
 
-	require.NoError(t, os.RemoveAll(IndexPath()))
+	moveIndexAside(t)
 	boltFile(t, "published afterwards")
 	assert.True(t, IndexStaleObsolete(), "a publish put a different file in place")
 }
@@ -43,7 +51,7 @@ func TestAnUnopenableMarkerNeverReplacesAPublishMarker(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(Dir(), IndexStaleFileName))
 	require.NoError(t, err)
 	assert.Equal(t, "assets publish in progress\n", string(data))
-	require.NoError(t, os.RemoveAll(IndexPath()))
+	moveIndexAside(t)
 	boltFile(t, "other")
 	assert.False(t, IndexStaleObsolete(), "a marker that names no file is always acted on")
 }

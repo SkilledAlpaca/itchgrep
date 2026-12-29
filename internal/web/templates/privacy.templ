@@ -3,8 +3,8 @@ package templates
 // PrivacyUpdated is the date shown on the privacy policy, and PrivacyUpdatedISO
 // the same date for machines. Change both whenever the text below changes.
 const (
-	PrivacyUpdated    = "December 28, 2026"
-	PrivacyUpdatedISO = "2026-12-28"
+	PrivacyUpdated    = "December 29, 2026"
+	PrivacyUpdatedISO = "2026-12-29"
 )
 
 // ContactEmail is the address every FleeceForge site gives for questions.
@@ -44,7 +44,7 @@ templ Privacy() {
 		<section class="about-row" aria-labelledby="privacy-others">
 			<h2 id="privacy-others">Other Companies</h2>
 			<div class="about-text">
-				<p><strong>Cloudflare</strong> delivers and protects the site, so your full IP address and the pages and searches you open pass through it. It may also count visits, without cookies. See
+				<p><strong>Cloudflare</strong> delivers and protects the site, so your full IP address and the pages and searches you open pass through it. It may check that you’re not a bot when you open a search page, and it sets a cookie to remember that you passed. It may also count visits, without cookies. See
 					<a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">Cloudflare’s privacy policy
 						@NewTabHint()
 					</a>.
@@ -59,7 +59,7 @@ templ Privacy() {
 		<section class="about-row" aria-labelledby="privacy-choices">
 			<h2 id="privacy-choices">Your Choices</h2>
 			<div class="about-text">
-				<p>You can search without an account, block cover images, or turn off JavaScript, and search still works. To ask about your information or have it deleted, email us. Because the logs hold only shortened IP addresses, we usually can’t tell which entries are yours.</p>
+				<p>You can search without an account, and search still works if you block cover images. Searching needs JavaScript, because Cloudflare checks search pages for bots, but tag pages work without it. To ask about your information or have it deleted, email us. Because the logs hold only shortened IP addresses, we usually can’t tell which entries are yours.</p>
 			</div>
 		</section>
 		<section class="about-row" aria-labelledby="privacy-contact">

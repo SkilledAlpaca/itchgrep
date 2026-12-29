@@ -1,9 +1,25 @@
 package web
 
-import "net/http"
+import (
+	"net/http"
+	"sync/atomic"
+)
+
+// draining is set when the process has been asked to stop and is still serving
+// for a moment, so that /healthz can say it is leaving before the listener
+// closes. See SetDraining.
+var draining atomic.Bool
+
+// SetDraining makes /healthz answer 503 (true) or 200 again (false). The
+// server sets it on SIGTERM and keeps serving everything else for a short
+// time, which gives the standby (see internal/standby) time to notice and open
+// its port before this one closes.
+func SetDraining(on bool) { draining.Store(on) }
 
 // HandleHealthz answers a container/orchestrator liveness probe: 200 the
-// moment the router is up, with no dependency on the cache having loaded.
+// moment the router is up, with no dependency on the cache having loaded. The
+// one exception is the short drain after SIGTERM (SetDraining), when it
+// answers 503 "stopping".
 // The cache can legitimately stay unready for hours on a first run (see
 // initializeCache in cmd/webserver/main.go) and /results already reports that
 // with its own 503 - a liveness check that failed on the same condition would
@@ -14,6 +30,11 @@ import "net/http"
 func HandleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if draining.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte("stopping"))
+		return
+	}
 	w.Write([]byte("ok"))
 }
 

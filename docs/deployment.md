@@ -170,12 +170,13 @@ first time:
 
 COMMAND: `cd /mnt/user/appdata/itchgrep/src && docker compose --profile public up -d --build`
 Purpose: Builds both service images from source and starts the full
-production stack — `dataservice`, `webserver`, and `cloudflared` — detached
-(`-d`, so it keeps running after the terminal closes).
+production stack — `dataservice`, `webserver`, `webserver-standby`, and
+`cloudflared` — detached (`-d`, so it keeps running after the terminal
+closes).
 When to use: Once, after every prerequisite above is in place.
 Prerequisites: All of the "Prerequisites" steps above completed, in order.
 Expected result: Build output for both images, then
-`Container itchgrep-webserver  Started` (and similarly for the other two
+`Container itchgrep-webserver  Started` (and similarly for the other
 services). The dataservice begins a full crawl immediately, since no data
 has ever been published on this volume — expect several hours before
 the site shows real results; see "Verification" below for what to check in
@@ -244,13 +245,14 @@ update: waiting up to 60s for itchgrep-webserver to report healthy...
 update: itchgrep-webserver is healthy
 update: running image creation timestamps:
   itchgrep-webserver: image created 2026-...
+  itchgrep-webserver-standby: image created 2026-...
   itchgrep-dataservice: image created 2026-...
   itchgrep-cloudflared-1: image created 2026-...
 update: done
 ```
-Three lines, not two — the loop iterates every container `docker compose
---profile public ps -q` returns, which includes `cloudflared` alongside the
-two application services. No leading slash on any of the names: the script
+Four lines, not two — the loop iterates every container `docker compose
+--profile public ps -q` returns, which includes the standby and `cloudflared`
+alongside the two application services. No leading slash on any of the names: the script
 strips it (`sed 's#^/##'`) before printing. The trailing image-creation
 timestamps are worth actually reading, not just glancing past — they're how
 you confirm the stack is running images that were *just built*, not stale
@@ -264,6 +266,29 @@ but something is still wrong, see
 [docs/troubleshooting.md](troubleshooting.md) or
 [docs/disaster-recovery.md](disaster-recovery.md) for data-loss scenarios.
 
+**What visitors see during an update.** Compose replaces `webserver` first.
+On the stop signal the old `webserver` answers `/healthz` with 503 for 2
+seconds while it still serves pages, then closes; `webserver-standby`, which
+has been holding the same data loaded, sees that within a quarter of a second
+and opens its port 8080 for the name `webserver` that `cloudflared` connects
+to. When the new `webserver` is healthy (it loads its data before it
+listens), Compose replaces the standby, and the standby closes its port
+once the new `webserver` has answered for 3 seconds. Visitors get pages the
+whole time. Three things to know:
+
+- The first update that adds `webserver-standby` still has the short gap,
+  because no standby is running yet to cover it.
+- A `webserver` that is killed instead of stopped (an out-of-memory kill, a
+  host crash) is covered after about a second, not at once: nothing answers
+  the standby's probe, so it waits out the probe's 1-second timeout.
+- A standby needs its own data load after every update and every publish. It
+  does not open until its data is loaded, and `docker logs
+  itchgrep-webserver-standby` says when it opens (`opened the public port`)
+  and closes (`closing the public port`). Its few requests are not counted on
+  the Stats page and are not in the exported logs.
+
+See [ADR 0013](architecture/decisions/0013-standby-web-server.md).
+
 **`--build` is mandatory in both commands above.** Plain `docker compose up
 -d`, without it, happily leaves a stale image running if the image tag
 hasn't changed — silently undoing whatever the `git pull` just fetched.
@@ -276,13 +301,14 @@ service from the stack unless its profile is explicitly requested. This
 means:
 
 - **`docker compose up -d --build`** (no `--profile public`) starts only
-  `dataservice` and `webserver`. Nothing is reachable from outside the
+  `dataservice` and `webserver` (no standby: nothing connects to the shared
+  name without `cloudflared`). Nothing is reachable from outside the
   host; only `http://127.0.0.1:62685` (dataservice, loopback-only — see the
   warning below) and `http://127.0.0.1:62686` (webserver) work, and only from
   the host itself: both ports are bound to loopback.
 - **`docker compose --profile public up -d --build`** (what both the
   first-deploy and update commands above use) additionally starts
-  `cloudflared`, which dials out to Cloudflare and makes the site reachable
+  `webserver-standby` and `cloudflared`, which dials out to Cloudflare and makes the site reachable
   at the public hostname configured in the Cloudflare dashboard (see
   [docs/infrastructure.md](infrastructure.md)).
 
@@ -290,7 +316,7 @@ Every command in this document uses `--profile public`, because production
 is always meant to be publicly reachable. If you ever need to take the
 public site down while leaving the origin running locally (for host
 maintenance, for instance), `docker compose stop cloudflared` does that
-without touching the other two services.
+without touching the other services.
 
 **Never route a public hostname at the dataservice.** Its
 `/trigger-fetch` endpoint takes no authentication by design — it's protected

@@ -68,3 +68,19 @@ func TestHandleReadyzHead(t *testing.T) {
 func TestReadyzIsNeverAProbe(t *testing.T) {
 	assert.False(t, isProbe("/readyz"))
 }
+
+func TestHandleHealthzAnswers503WhileDraining(t *testing.T) {
+	SetDraining(true)
+	t.Cleanup(func() { SetDraining(false) })
+
+	w := httptest.NewRecorder()
+	HandleHealthz(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Equal(t, "stopping", w.Body.String())
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+
+	SetDraining(false)
+	w = httptest.NewRecorder()
+	HandleHealthz(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	assert.Equal(t, http.StatusOK, w.Code)
+}
