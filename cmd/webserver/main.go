@@ -126,6 +126,7 @@ type pageHandler interface {
 	HandleIndex(w http.ResponseWriter, r *http.Request)
 	HandleResults(w http.ResponseWriter, r *http.Request)
 	HandleResultsTags(w http.ResponseWriter, r *http.Request)
+	HandleTags(w http.ResponseWriter, r *http.Request)
 	HandleAbout(w http.ResponseWriter, r *http.Request)
 	HandlePrivacy(w http.ResponseWriter, r *http.Request)
 	HandleStats(w http.ResponseWriter, r *http.Request)
@@ -163,6 +164,9 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 	// instead of it - it is the backstop for whatever reaches the origin
 	// directly.
 	r.Use(web.ProbeFilter(m, web.TrustProxyHeaders(), web.TrustedProxyCIDRs(), limiter))
+	// After the probe filter, so a scanner on the www name is still a probe, and
+	// before the logger, so a redirect is not counted as a visit on /stats.
+	r.Use(web.CanonicalHost)
 	r.Use(web.RequestLogger(web.TrustProxyHeaders(), web.TrustedProxyCIDRs(), m))
 	// Just inside the logger, so the logged bytes are the ones sent. Behind
 	// it sit the page and static handlers and the limiter's own 429s.
@@ -213,6 +217,13 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 		r.Head("/.well-known/security.txt", web.HandleSecurityTxt)
 		r.Get("/sitemap.xml", h.HandleSitemap)
 		r.Head("/sitemap.xml", h.HandleSitemap)
+		r.Get("/llms.txt", web.HandleLLMs)
+		r.Head("/llms.txt", web.HandleLLMs)
+		// A page, but outside the marker group below like /results/tags: it is
+		// not a search, so /stats counts it under "other" and its bucket list
+		// does not change.
+		r.Get("/tags", h.HandleTags)
+		r.Head("/tags", h.HandleTags)
 		r.Get("/opensearch.xml", web.HandleOpenSearch)
 		r.Head("/opensearch.xml", web.HandleOpenSearch)
 		// NotFound set from inside this group, not at the root: chi.Mux.NotFound

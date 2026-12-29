@@ -106,7 +106,15 @@ func assertShell(t *testing.T, name, body string) {
 	// Scripts: the kit's theme.js blocks in <head> ahead of the stylesheets and
 	// every deferred script, then width.js blocks too; htmx, toggle.js and app.js
 	// are deferred in that order. No inline script, no inline style, no style attribute.
-	scripts := reScript.FindAllString(body, -1)
+	// The one inline script allowed is a data block (type="application/ld+json"):
+	// the browser never runs it, so it needs nothing from the policy.
+	var scripts []string
+	for _, s := range reScript.FindAllString(body, -1) {
+		if strings.Contains(s, `type="application/ld+json"`) {
+			continue
+		}
+		scripts = append(scripts, s)
+	}
 	require.Len(t, scripts, 5, name)
 	assert.Contains(t, scripts[0], "/vendor/fleeceforge-chrome/theme.", name)
 	assert.NotContains(t, scripts[0], "defer", name+": theme.js must block")

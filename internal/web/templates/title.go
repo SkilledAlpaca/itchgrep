@@ -22,7 +22,8 @@ func displayTitle(title string) string {
 // the live region's announcement - so the three cannot drift apart.
 //
 // likeTitle is the title of the ?like= source asset, which only the search
-// layer can supply; pass "" when it is not known.
+// layer can supply; pass "" when it is not known. With nothing narrowing the
+// list and no catalog chosen, the title is the front page's.
 func PageTitle(f Filters, likeTitle string) string {
 	if summary := filterSummary(f, likeTitle); summary != "" {
 		return summary + " — itchgrep"
@@ -33,7 +34,7 @@ func PageTitle(f Filters, likeTitle string) string {
 	case models.KindAssets:
 		return "Assets — itchgrep"
 	}
-	return "itchgrep"
+	return HomeTitle
 }
 
 // likeLabel names a similarity source: "Similar to AutoPoke". An id that

@@ -64,7 +64,7 @@ func chicagoProblem(text string) string {
 	var bad []string
 	for i, raw := range words {
 		w := strings.TrimFunc(raw, func(r rune) bool { return !isLetterOrDigit(r) })
-		if w == "" || keepWords[w] || (w[0] >= '0' && w[0] <= '9') {
+		if w == "" || w == "—" || keepWords[w] || (w[0] >= '0' && w[0] <= '9') {
 			continue
 		}
 		first := i == 0 || strings.ContainsAny(words[i-1][len(words[i-1])-1:], ":?!.")
@@ -162,6 +162,10 @@ func designShell(s Shell) Shell {
 	return s
 }
 
+var designTagListings = []models.TagListing{
+	{Slug: "2d", Total: 5200}, {Slug: "action", Total: 880}, {Slug: "action-rpg", Total: 41}, {Slug: "dungeons-and-dragons", Total: 120}, {Slug: "pixel-art", Total: 12500},
+}
+
 func designResults() Results {
 	r := sampleResults()
 	r.HasGames = true
@@ -208,6 +212,9 @@ func designPages(t *testing.T) map[string]string {
 		"new":           render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(arrivals, designResults().Rates))),
 		"new empty":     render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(nil, designResults().Rates))),
 		"saved":         render(t, Layout("Saved — itchgrep", designShell(Shell{Current: PageSaved}), SavedPage())),
+		"all tags":      render(t, Layout(TagsTitle, designShell(Shell{Current: PageTags, Meta: PageMeta("/tags", TagsDescription())}), TagIndex(GroupTags(designTagListings), len(designTagListings)))),
+		"all tags none": render(t, Layout(TagsTitle, designShell(Shell{Current: PageTags}), TagIndex(nil, 0))),
+		"front page":    render(t, Layout(HomeTitle, designShell(Shell{Search: true, Home: true, Heading: "Search itch.io", Meta: Meta{Description: HomeDescription, Canonical: BaseURL + "/", JSONLD: HomeJSONLD()}}), Index(Filters{}, designResults()))),
 		"404":           render(t, Layout("Not Found — itchgrep", Shell{NotFound: true}, Error404())),
 		"bad page":      render(t, Layout("Invalid Page — itchgrep", Shell{}, BadPage("/"))),
 		"429":           render(t, Layout("Too Many Requests — itchgrep", Shell{}, TooManyRequests())),

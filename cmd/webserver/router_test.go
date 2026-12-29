@@ -194,3 +194,70 @@ func TestStaticExemptionOnlyCoversRealHashedFilesRoutedAsStatic(t *testing.T) {
 			method+" on a static path is limited")
 	}
 }
+
+// TestNewSearchEnginePagesAreRoutedLimitedAndCountedAsOther: /tags and
+// /llms.txt answer GET and HEAD, share the limiter's budget, and are not page
+// views of a named bucket, so /stats keeps its breakdown as it is.
+func TestTagsAndLLMsRoutesAreLimitedAndCountedAsOther(t *testing.T) {
+	t.Setenv("RATE_LIMIT_RPS", "1")
+	t.Setenv("RATE_LIMIT_BURST", "1")
+	m := metrics.New()
+	h := web.NewHandler(cache.NewCache(36), 0, nil)
+	r := newRouter(h, m, web.NewLimiter())
+
+	for i, path := range []string{"/tags", "/llms.txt"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			addr := fmt.Sprintf("10.3.%d.%d:1", i, len(method))
+			codes := hammer(r, method, path, addr, 2)
+			assert.NotEqual(t, http.StatusNotFound, codes[0], method+" "+path+" is a route")
+			assert.NotEqual(t, http.StatusMethodNotAllowed, codes[0], method+" "+path)
+			assert.Equal(t, http.StatusTooManyRequests, codes[1], method+" "+path+" is limited")
+		}
+	}
+
+	marked := map[string]bool{}
+	require.NoError(t, chi.Walk(r, func(method, route string, _ http.Handler, mws ...func(http.Handler) http.Handler) error {
+		for _, mw := range mws {
+			if reflect.ValueOf(mw).Pointer() == rateLimitedGroupMarkerPointer() {
+				marked[route] = true
+			}
+		}
+		return nil
+	}))
+	assert.False(t, marked["/tags"], "/tags has no bucket of its own")
+	assert.False(t, marked["/llms.txt"])
+
+	c := metrics.New()
+	c.RecordRequest("/tags", false, 200)
+	assert.EqualValues(t, 1, c.Snapshot().Other, "a /tags view is counted under other")
+}
+
+// TestWWWIsRedirectedByTheRealRouterButProbesAreNot drives the whole stack:
+// the www host is sent to the canonical origin, every other host and the two
+// probes are not.
+func TestWWWIsRedirectedByTheRealRouterButProbesAreNot(t *testing.T) {
+	h := web.NewHandler(cache.NewCache(36), 0, nil)
+	r := newRouter(h, metrics.New(), web.NewLimiter())
+
+	do := func(method, host, target string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, target, nil)
+		req.Host = host
+		req.RemoteAddr = "10.4.0.1:1"
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	w := do(http.MethodGet, "www.itchgrep.com", "/tag/pixel-art?page=2")
+	assert.Equal(t, http.StatusMovedPermanently, w.Code)
+	assert.Equal(t, "https://itchgrep.com/tag/pixel-art?page=2", w.Header().Get("Location"))
+	assert.Equal(t, http.StatusMovedPermanently, do(http.MethodHead, "WWW.ITCHGREP.COM:443", "/").Code)
+
+	assert.Equal(t, http.StatusOK, do(http.MethodGet, "www.itchgrep.com", "/healthz").Code)
+	assert.Equal(t, http.StatusOK, do(http.MethodGet, "127.0.0.1:8080", "/healthz").Code)
+	assert.NotEqual(t, http.StatusMovedPermanently, do(http.MethodGet, "itchgrep.com", "/about").Code)
+	assert.NotEqual(t, http.StatusMovedPermanently, do(http.MethodGet, "127.0.0.1:8080", "/about").Code)
+	assert.NotEqual(t, http.StatusMovedPermanently, do(http.MethodGet, "localhost", "/tag/pixel-art").Code)
+	assert.NotEqual(t, http.StatusMovedPermanently, do(http.MethodGet, "www.itchgrep.com", "/readyz").Code, "readiness is answered on any host")
+	assert.Equal(t, http.StatusNotFound, do(http.MethodGet, "www.itchgrep.com", "/wp-login.php").Code, "a scanner on the www name is still a probe")
+}

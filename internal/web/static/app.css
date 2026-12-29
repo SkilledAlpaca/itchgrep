@@ -3086,6 +3086,63 @@ html.js .filter-row > .range-form:not(.is-open) {
   }
 }
 
+/* -------------------------------------------------------------- all tags  */
+
+/* The All Tags page: a row of letter jumps, then one section per letter. The
+ * lists are the tag block's own grid (.tag-grid), so they hold five columns on
+ * a wide window, three on a tablet, and two on a phone, however many tags
+ * there are. */
+.tagindex-page {
+  padding-top: 0.25rem;
+}
+
+.tagindex-jumps ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0 0 1.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.tagindex-jumps a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0 0.5rem;
+  font-weight: 800;
+  color: var(--link);
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.tagindex-jumps a:focus-visible {
+  text-decoration: underline;
+  border-color: var(--accent);
+}
+
+@media (hover: hover) {
+  .tagindex-jumps a:hover {
+    text-decoration: underline;
+    border-color: var(--accent);
+  }
+}
+
+.tagindex-group h2 {
+  margin: 1rem 0 0.25rem;
+  padding-bottom: 0.125rem;
+  font-size: 1.375rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.tagindex-group .tag-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2.6rem;
+}
+
 /* ------------------------------------------------------------ saved undo  */
 
 .undo-live {

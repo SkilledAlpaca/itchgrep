@@ -193,9 +193,14 @@ func popularHead(tags []models.Tag) []models.Tag {
 // facetHref is where a tag link in the block goes. On the bare front page that
 // is the tag's own page, /tag/{slug}: crawlers get one clean, canonical,
 // followable path per tag, and everything else stays a nofollow query string.
-// app.js turns a click on either into the same in-place swap.
-func facetHref(f Filters, slug string) string {
-	if f.Bare() {
+// The related tags of a /tag/{slug} page are the other exception: their plain
+// href is the related tag's own page, which is where a new tab or a visitor
+// without scripting should land, and a crawler gets a followable path from one
+// tag to the next. Only the href differs. The htmx attributes still carry the
+// narrowed filters, so selecting one in the page swaps the results in place
+// exactly as before, and app.js turns a click on either into that same swap.
+func facetHref(f Filters, slug string, tagPage bool) string {
+	if f.Bare() || tagPage {
 		return "/tag/" + url.PathEscape(slug)
 	}
 	return f.WithTag(slug).ShareURL()
@@ -718,7 +723,7 @@ func rowClass(f Filters, slug string) string {
 // tagPick is the main control of a row: it shows the tag, or stops showing or
 // hiding it when it already does. At the cap it is a button that says why
 // nothing happens, because a link would lead to the page it is on.
-templ tagPick(f Filters, tag models.Tag, head bool) {
+templ tagPick(f Filters, tag models.Tag, head bool, tagPage bool) {
 	{{ name := TagName(tag.Slug) }}
 	if f.HasTag(tag.Slug) {
 		@filterLink("tag-pick", f.WithoutTag(tag.Slug).ShareURL(), f.WithoutTag(tag.Slug), activeAttrs) {
@@ -735,7 +740,7 @@ templ tagPick(f Filters, tag models.Tag, head bool) {
 			<span class="visually-hidden">{ " (hidden, select to show instead)" }</span>
 		}
 	} else if head {
-		@filterLink("tag-pick", facetHref(f, tag.Slug), f.WithTag(tag.Slug), nil) {
+		@filterLink("tag-pick", facetHref(f, tag.Slug, tagPage), f.WithTag(tag.Slug), nil) {
 			@tagLabel(name, tag.Count)
 		}
 	} else {
@@ -775,9 +780,9 @@ templ tagHide(f Filters, tag models.Tag) {
 
 // tagRow is one row of a tag list. The head rows carry no Hide control: the
 // block shows it only when opened, and then its rows come from TagRows.
-templ tagRow(f Filters, tag models.Tag, head bool) {
+templ tagRow(f Filters, tag models.Tag, head bool, tagPage bool) {
 	<li class={ rowClass(f, tag.Slug) } data-slug={ tag.Slug } data-n={ strconv.FormatInt(tag.Count, 10) }>
-		@tagPick(f, tag, head)
+		@tagPick(f, tag, head, tagPage)
 		if !head {
 			@tagHide(f, tag)
 		}
@@ -789,7 +794,7 @@ templ tagRow(f Filters, tag models.Tag, head bool) {
 // sorts.
 templ TagRows(f Filters, tags []models.Tag) {
 	for _, tag := range tags {
-		@tagRow(f, tag, false)
+		@tagRow(f, tag, false, false)
 	}
 }
 
@@ -823,6 +828,7 @@ templ TagBlock(f Filters, r Results) {
 					<button type="button" data-order="count" aria-pressed="true">Most used</button>
 					<button type="button" data-order="az" aria-pressed="false">A to Z</button>
 				</div>
+				<a class="tags-more" href="/tags">Tags A to Z</a>
 				<a class="tags-more no-app" href={ templ.SafeURL(allTagsHref(f, r)) } rel="nofollow">
 					if f.AllTags {
 						Show fewer tags
@@ -863,7 +869,7 @@ templ TagBlock(f Filters, r Results) {
 				<div class="tags-scroll" data-tags-scroll>
 					<ul class="tag-grid" data-list="popular" aria-labelledby="tags-heading" hidden?={ f.AllTags && len(r.AllTags) > 0 } { poolAttrs(f, r)... }>
 						for _, tag := range popularHead(r.Tags) {
-							@tagRow(f, tag, true)
+							@tagRow(f, tag, true, r.TagPage != "")
 						}
 					</ul>
 					if f.AllTags && len(r.AllTags) > 0 {

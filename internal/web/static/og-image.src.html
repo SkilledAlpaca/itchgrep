@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<!--
+  Source of og-image.png, the link-preview image (Open Graph and Twitter
+  cards). It uses only the site's own drawing, colors, and font stacks: the
+  wordmark from app.css, the G and caret of FaviconSVG (templates/icons.go), and
+  the FleeceForge header tokens from vendor/fleeceforge-chrome/ff-tokens.css.
+  It names no counts or dates, so it never goes stale.
+
+  To redraw it, render at exactly 1200 by 630 with a headless browser and
+  keep the PNG under 300 KB:
+
+    firefox --headless --no-remote --profile "$(mktemp -d)" \
+      --window-size 1200,630 --screenshot og-image.png file://$PWD/og-image.src.html
+
+  This file is not embedded or served; only the PNG is (see static.go).
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>itchgrep link preview</title>
+<style>
+  :root {
+    --hhead: #1f1612;
+    --hsurface: #3a2c24;
+    --hline: #4a3a2f;
+    --hink: #f7ecdc;
+    --htag: #e9dccb;
+    --hpeach: #ffb27a;
+    --slab: Rockwell, "Roboto Slab", "Zilla Slab", "DejaVu Serif", Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+  body {
+    position: relative;
+    background: var(--hhead);
+    color: var(--hink);
+    font-family: var(--sans);
+  }
+  .rule {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 14px;
+    background: var(--hpeach);
+  }
+  .lockup {
+    position: absolute;
+    left: 88px; top: 96px;
+    width: 760px;
+  }
+  .wordmark {
+    display: flex;
+    align-items: baseline;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 132px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+    color: var(--hink);
+  }
+  .wordmark .grep { color: var(--hpeach); }
+  .wordmark .caret {
+    width: 0.36em; height: 0.7em;
+    margin-left: 0.3em;
+    background: var(--hpeach);
+  }
+  h1 {
+    margin: 40px 0 0;
+    font-family: var(--slab);
+    font-size: 58px;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.005em;
+    color: var(--hink);
+  }
+  .sub {
+    margin: 26px 0 0;
+    padding-left: 18px;
+    border-left: 5px solid var(--hpeach);
+    font-size: 30px;
+    line-height: 1.35;
+    color: var(--htag);
+  }
+  .tile {
+    position: absolute;
+    right: 88px; top: 96px;
+    width: 232px; height: 232px;
+  }
+  .url {
+    position: absolute;
+    left: 88px; bottom: 52px;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 30px;
+    font-weight: 700;
+    color: var(--hpeach);
+  }
+</style>
+</head>
+<body>
+  <div class="lockup">
+    <div class="wordmark"><span>ITCH</span><span class="grep">GREP</span><span class="caret"></span></div>
+    <h1>Search itch.io Games and Game Assets</h1>
+    <p class="sub">By title, author, description, and tag</p>
+  </div>
+  <svg class="tile" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#3a2c24"/><path d="M18.4 11.5A7 7 0 1 0 18.4 20.5V16H14" fill="none" stroke="#ffb27a" stroke-width="3" stroke-linecap="square"/><rect x="22.5" y="15" width="5" height="8" fill="#ffb27a"/></svg>
+  <div class="url">itchgrep.com</div>
+  <div class="rule"></div>
+</body>
+</html>

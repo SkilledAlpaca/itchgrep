@@ -354,7 +354,7 @@ func (h *handler) HandleNotFound(w http.ResponseWriter, r *http.Request) {
 	setHTML(w)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNotFound)
-	shell := templates.Shell{Age: h.freshness(), Build: h.build, NotFound: true}
+	shell := templates.Shell{Age: h.freshness(), Build: h.build, NotFound: true, Meta: templates.NoIndexMeta()}
 	templates.Layout("Not Found — itchgrep", shell, templates.Error404()).Render(r.Context(), w)
 }
 
@@ -419,7 +419,11 @@ func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 		// LayoutHead, not Layout: this is the one page a feed for the current
 		// filters makes sense on, so it carries the auto-discovery link every
 		// other page has no reason to.
-		page1 = templates.LayoutHead(templates.PageTitle(filters, results.LikeTitle), templates.FeedLink(filters, results.LikeTitle), h.searchShell(filters), templates.Index(filters, results))
+		shell := h.searchShell(filters)
+		if filters.Bare() && page == 1 && r.URL.RawQuery == "" && len(notes.Lines) == 0 {
+			shell.Meta = templates.Meta{Description: templates.HomeDescription, Canonical: templates.BaseURL + "/", JSONLD: templates.HomeJSONLD()}
+		}
+		page1 = templates.LayoutHead(templates.PageTitle(filters, results.LikeTitle), templates.FeedLink(filters, results.LikeTitle), shell, templates.Index(filters, results))
 		if filters.AllTags {
 			heavy, err = h.renderUnderSlot(r.Context(), page1)
 		}
@@ -477,8 +481,20 @@ func (h *handler) badPage(w http.ResponseWriter, r *http.Request, firstPage stri
 
 // shell is the page frame for every route that is not a result list. current
 // is the nav item the page belongs to, or "" for a page that is not in the nav.
+//
+// The frame says noindex until a handler says otherwise (see indexable), so a
+// page that is new, or that failed, is never offered to a search engine by
+// default.
 func (h *handler) shell(current templates.Page) templates.Shell {
-	return templates.Shell{Age: h.freshness(), Coverage: h.coverage(), Current: current, Build: h.build}
+	return templates.Shell{Age: h.freshness(), Coverage: h.coverage(), Current: current, Build: h.build, Meta: templates.NoIndexMeta()}
+}
+
+// indexable is the frame of a page that search engines may index, with its own
+// description and its canonical address.
+func (h *handler) indexable(current templates.Page, path, description string) templates.Shell {
+	s := h.shell(current)
+	s.Meta = templates.PageMeta(path, description)
+	return s
 }
 
 // searchShell is the page frame for the routes built around a result list.
@@ -489,6 +505,7 @@ func (h *handler) shell(current templates.Page) templates.Shell {
 func (h *handler) searchShell(f templates.Filters) templates.Shell {
 	s := h.shell(templates.PageSearch)
 	s.Search = true
+	s.Meta = templates.NoIndexMeta()
 	s.Home = f.Bare()
 	if s.Home {
 		s.Heading = "Search itch.io"
@@ -831,7 +848,7 @@ func (h *handler) HandleNew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.cacheable(w, stamp)
-	templates.Layout("New — itchgrep", h.shell(templates.PageNew), templates.ArrivalsPage(found.Assets, found.Dataset.Rates)).Render(r.Context(), w)
+	templates.Layout("New — itchgrep", h.indexable(templates.PageNew, "/new", templates.NewDescription), templates.ArrivalsPage(found.Assets, found.Dataset.Rates)).Render(r.Context(), w)
 }
 
 // HandleFeed serves /feed: an Atom document for the current filters.
@@ -1134,7 +1151,7 @@ func (h *handler) HandleAbout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.cacheable(w, stamp)
-	templates.Layout("About — itchgrep", h.shell(templates.PageAbout), templates.About(h.freshness(), h.coverage())).Render(r.Context(), w)
+	templates.Layout("About — itchgrep", h.indexable(templates.PageAbout, "/about", templates.AboutDescription), templates.About(h.freshness(), h.coverage())).Render(r.Context(), w)
 }
 
 // HandlePrivacy serves /privacy, the privacy policy.
@@ -1145,7 +1162,7 @@ func (h *handler) HandlePrivacy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.cacheable(w, stamp)
-	templates.Layout("Privacy Policy — itchgrep", h.shell(templates.PagePrivacy), templates.Privacy()).Render(r.Context(), w)
+	templates.Layout("Privacy Policy — itchgrep", h.indexable(templates.PagePrivacy, "/privacy", templates.PrivacyDescription), templates.Privacy()).Render(r.Context(), w)
 }
 
 // HandleSaved serves /saved: the masthead around an empty grid that app.js
@@ -1160,7 +1177,9 @@ func (h *handler) HandleSaved(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.cacheable(w, stamp)
-	templates.Layout("Saved — itchgrep", h.shell(templates.PageSaved), templates.SavedPage()).Render(r.Context(), w)
+	shell := h.shell(templates.PageSaved)
+	shell.Meta.Description = templates.SavedDescription
+	templates.Layout("Saved — itchgrep", shell, templates.SavedPage()).Render(r.Context(), w)
 }
 
 // HandleStats serves the public traffic page. It renders inside the
@@ -1170,7 +1189,7 @@ func (h *handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 	setHTML(w)
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", statsMaxAge))
 	traffic := templates.NewTraffic(h.metrics.Snapshot(), time.Now())
-	templates.Layout("Stats — itchgrep", h.shell(templates.PageStats), templates.StatsPage(traffic, h.history(), h.coverage(), h.freshness())).Render(r.Context(), w)
+	templates.Layout("Stats — itchgrep", h.indexable(templates.PageStats, "/stats", templates.StatsDescription), templates.StatsPage(traffic, h.history(), h.coverage(), h.freshness())).Render(r.Context(), w)
 }
 
 // retryAfterSeconds is how long a client is told to wait before asking again

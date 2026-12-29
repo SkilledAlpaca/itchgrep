@@ -333,6 +333,16 @@ type Tag struct {
 	Updated time.Time `json:",omitzero"`
 }
 
+// TagListing is how many loaded listings carry a tag, in all and per catalog.
+// Unlike Tag it is counted from the dataset being served, so a page can state
+// it as a fact about what the visitor will find there.
+type TagListing struct {
+	Slug   string
+	Total  int64
+	Assets int64
+	Games  int64
+}
+
 // IndexedAsset is a smaller version of Asset, used for indexing.
 //
 // Three of its fields duplicate information already present in the others.

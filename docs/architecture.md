@@ -2,7 +2,7 @@
 
 itchgrep is one Go module that builds two programs (Go calls a compiled program a *binary*):
 
-- **`webserver`** — the public-facing program. It serves the search page at itchgrep.com, answers searches, and renders every other page (`/about`, `/privacy`, `/stats`, `/new`, `/feed`, `/tag/{slug}`, `/saved`). It never contacts itch.io itself.
+- **`webserver`** — the public-facing program. It serves the search page at itchgrep.com, answers searches, and renders every other page (`/about`, `/privacy`, `/stats`, `/new`, `/feed`, `/tags`, `/tag/{slug}`, `/saved`, `/llms.txt`). It never contacts itch.io itself.
 - **`dataservice`** — the crawler. On a schedule (or on demand), it walks itch.io's asset catalog, builds a new search index, and publishes it. It has no public pages of its own.
 
 The two programs share one directory on disk (the *data directory*, see [Data lifecycle](#data-lifecycle) below) and nothing else. `dataservice` writes there; `webserver` reads from there. Neither talks to the other over the network in normal operation.
@@ -61,6 +61,18 @@ data/              default DATA_DIR for a local `go run`; gitignored
 
 For the Go language conventions used throughout `internal/` and `pkg/`, see [languages/go.md](languages/go.md). For how to build and run any of this locally, see [getting-started.md](getting-started.md).
 
+## What search engines and link previews see
+
+Every page's `<head>` is built from `Shell.Meta` (`internal/web/templates/meta.go`). The default is `noindex` with no canonical link, so a new page stays out of search results until its handler calls `h.indexable(...)` (`internal/web/handlers.go`). Page titles and descriptions live in `internal/web/templates/seotext.go`.
+
+- **Indexable:** the bare front page, `/new`, `/about`, `/privacy`, `/stats`, `/tags`, and each tag page that lists at least `MinIndexedListings` (20) listings. Each carries a description, a canonical link, Open Graph and Twitter `summary_large_image` tags, and, on the front page and tag pages, a JSON-LD block built with `encoding/json`.
+- **`noindex`:** `/saved`, every search result page (any query), the 404, 429, and not-ready pages. A tag page below the limit, or with a query string such as `?page=2`, says `noindex, follow` and has no canonical link.
+- **`/tags`** lists every tag at or above the limit, grouped by first letter, as plain links.
+- **`/sitemap.xml`** holds the fixed pages, `/tags`, and the same tags `/tags` lists, up to 50,000 addresses. `lastmod` is the data time and appears only on pages that come from the data. The listing counts come from the loaded data, not the tag universe, so the sitemap, `/tags`, and each tag page agree.
+- **`/llms.txt`** is plain Markdown in the llmstxt.org shape. It states no counts or dates, so it never goes stale.
+- **Preview image:** `internal/web/static/og-image.png` (1200 by 630), rendered from `og-image.src.html` in the same folder with headless Firefox. The source file is not served. The page links the fingerprinted name.
+- **`robots.txt`** is unchanged; see `internal/web/robots.go`.
+
 ## How a search request flows
 
 A visitor's browser never reaches the `webserver` program directly. Cloudflare sits in front of the site, and a program called `cloudflared` (Cloudflare Tunnel) forwards traffic from Cloudflare to the `webserver` container without opening any inbound port on the host. See [infrastructure](infrastructure.md) for how the tunnel itself is set up.
@@ -72,9 +84,10 @@ Inside `webserver`, a request passes through a fixed chain of middleware (`cmd/w
 1. **`middleware.Recoverer`** (from the chi router library) — catches a panic anywhere below and still answers something, rather than dropping the connection.
 2. **`web.SecurityHeaders`** (`internal/web/secheaders.go`) — sets a Content-Security-Policy and a few other headers on every response.
 3. **`web.ProbeFilter`** (`internal/web/probes.go`) — recognizes the shape of a commodity vulnerability scanner (paths like `/wp-admin`, `/.env`, anything ending `.php`) and answers with a bare 404 before the request reaches routing or the access log. It still charges the client one token from the shared per-client rate limiter, so a scanner sweep and real requests from the same client draw on one budget.
-4. **`web.RequestLogger`** (`internal/web/logmiddleware.go`) — writes one JSON log line per request that reaches this point.
-5. **`web.Compress`** (`internal/web/compress.go`) — gzips text responses (HTML, CSS, JS, JSON, XML, SVG, plain text) for clients that send `Accept-Encoding: gzip`, using chi's compression middleware at level 5, and adds `Vary: Accept-Encoding`. It never touches images, a request with a `Range` header, HEAD, or a 304. It sits just inside the logger so the log's `bytes` is the size sent. A results page of about 60 KB gzips to about 10 KB in 0.3 ms, and the 2.1 MB `/results/tags` body to about 138 KB in 7 ms; level 6 saves about 2 percent more for 15 to 30 percent more time, and level 1 takes about half the time at 15 to 20 percent larger.
-6. For every route except `/healthz` and `/readyz` — every page, `/results`, `/static/*`, `robots.txt`, `sitemap.xml`, `opensearch.xml`, `favicon.ico`, `security.txt`, and the 404 page — a per-client rate limiter (`internal/web/ratelimit.go`).
+4. **`web.CanonicalHost`** (`internal/web/canonicalhost.go`) — answers `301` to `https://itchgrep.com` with the same path and query for a `GET` or `HEAD` whose `Host` is `www.itchgrep.com` (port and case ignored). The target host is fixed, so the redirect cannot be steered elsewhere. `/healthz` and `/readyz` are never redirected. It runs before the logger, so redirects are not counted in `/stats`.
+5. **`web.RequestLogger`** (`internal/web/logmiddleware.go`) — writes one JSON log line per request that reaches this point.
+6. **`web.Compress`** (`internal/web/compress.go`) — gzips text responses (HTML, CSS, JS, JSON, XML, SVG, plain text) for clients that send `Accept-Encoding: gzip`, using chi's compression middleware at level 5, and adds `Vary: Accept-Encoding`. It never touches images, a request with a `Range` header, HEAD, or a 304. It sits just inside the logger so the log's `bytes` is the size sent. A results page of about 60 KB gzips to about 10 KB in 0.3 ms, and the 2.1 MB `/results/tags` body to about 138 KB in 7 ms; level 6 saves about 2 percent more for 15 to 30 percent more time, and level 1 takes about half the time at 15 to 20 percent larger.
+7. For every route except `/healthz` and `/readyz` — every page, `/results`, `/static/*`, `robots.txt`, `sitemap.xml`, `llms.txt`, `opensearch.xml`, `favicon.ico`, `security.txt`, and the 404 page — a per-client rate limiter (`internal/web/ratelimit.go`).
 
 From there, a handler in `internal/web/handlers.go` (or `tag.go` for `/tag/{slug}`) parses the query string into a `templates.Filters` value, calls `cache.Find` (`internal/cache/search.go`), and renders the result through `internal/web/templates`.
 

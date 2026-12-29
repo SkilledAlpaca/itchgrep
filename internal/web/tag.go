@@ -3,6 +3,7 @@ package web
 import (
 	"itchgrep/internal/web/templates"
 	"net/http"
+	"strings"
 
 	"github.com/a-h/templ"
 	"github.com/go-chi/chi/v5"
@@ -58,7 +59,6 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	canonical := templates.BaseURL + "/tag/" + slug
 	release, err := h.heavy.acquire(r.Context(), filters.AllTags)
 	defer release()
 	var results templates.Results
@@ -72,8 +72,19 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		// equivalent /?tags= query-string form.
 		results.FirstPageURL = "/tag/" + slug
 		results.TagPage = slug
-		tagPage = templates.LayoutHead(templates.PageTitle(filters, ""), templates.CanonicalLink(canonical), h.tagShell(filters, slug),
-			templates.Index(filters, results))
+		shell := h.tagShell(filters, slug)
+		title := templates.TagPageTitle(slug, results)
+		description := templates.TagPageDescription(slug, results)
+		if indexableTag(results, r.URL.RawQuery) {
+			shell.Meta = templates.Meta{
+				Description: description,
+				Canonical:   templates.BaseURL + "/tag/" + slug,
+				JSONLD:      templates.TagJSONLD(slug, templates.TagName(slug), strings.TrimSuffix(title, " — itchgrep"), description),
+			}
+		} else {
+			shell.Meta = templates.Meta{Description: description, Robots: templates.RobotsNoIndexFollow}
+		}
+		tagPage = templates.LayoutHead(title, nil, shell, templates.Index(filters, results))
 		if filters.AllTags {
 			heavy, err = h.renderUnderSlot(r.Context(), tagPage)
 		}
@@ -82,7 +93,7 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		logFailure("Error rendering /tag/"+slug, err)
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(failStatus(w, err))
-		templates.LayoutHead(templates.PageTitle(filters, ""), templates.CanonicalLink(canonical), h.problemShell(h.tagShell(filters, slug)),
+		templates.LayoutHead(templates.PageTitle(filters, ""), nil, h.problemShell(h.tagShell(filters, slug)),
 			h.indexProblem(filters, err)).Render(r.Context(), w)
 		return
 	}
@@ -93,6 +104,17 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tagPage.Render(r.Context(), w)
+}
+
+// indexableTag reports whether a tag page is one to offer search engines: the
+// plain /tag/{slug} address, with at least templates.MinIndexedListings
+// listings in the loaded data. Below it the page still works but says
+// noindex, follow, and a query string (a later page, the full tag list) is the
+// same page seen another way, which the canonical address already covers.
+// The count is the one the page itself states, so the sitemap, the All Tags
+// page and this page agree on which tags count.
+func indexableTag(results templates.Results, rawQuery string) bool {
+	return rawQuery == "" && results.Total >= templates.MinIndexedListings
 }
 
 // tagShell is the search frame for /tag/{slug}. The page names its tag in a

@@ -67,11 +67,11 @@ func TestResolve(t *testing.T) {
 }
 
 func TestEmbeddedFilesAreOnlyTheServedAssets(t *testing.T) {
-	for _, name := range []string{"app.css", "app.js", "width.js", "htmx.min.js", "apple-touch-icon.png"} {
+	for _, name := range []string{"app.css", "app.js", "width.js", "htmx.min.js", "apple-touch-icon.png", "og-image.png"} {
 		assert.Len(t, Hash(name), hashLen, name)
 	}
-	// The five site files, the nine vendored kit files and the kit manifest.
-	assert.Len(t, hashes, 5+len(chromeFiles)+1, "no Go source or VENDOR.md may be embedded")
+	// The six site files, the nine vendored kit files and the kit manifest.
+	assert.Len(t, hashes, 6+len(chromeFiles)+1, "no Go source or VENDOR.md may be embedded")
 }
 
 // TestAppJSDefinesEveryFunctionItsListenersCall guards against an edit that

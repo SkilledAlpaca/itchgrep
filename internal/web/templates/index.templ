@@ -39,16 +39,6 @@ templ FeedLink(f Filters, likeTitle string) {
 	<link rel="alternate" type="application/atom+xml" title={ feedTitle(f, likeTitle) } href={ f.FeedURL() }/>
 }
 
-// CanonicalLink states the one address a page should be indexed under, for
-// content reachable more than one way - today just /tag/{slug}, which the
-// index page also serves at /?tags={slug} for anyone who arrives by clicking
-// a filter chip rather than a crawler-facing link. Absolute, unlike every
-// other internal link this package writes, because a canonical link is a
-// statement about the resource's identity, not a relative navigation.
-templ CanonicalLink(url string) {
-	<link rel="canonical" href={ url }/>
-}
-
 // navAttrs marks the nav item for the current page. Exactly one item carries
 // aria-current="page" on a page that is in the nav, and none on one that is not.
 func navAttrs(shell Shell, p Page) templ.Attributes {
@@ -177,9 +167,9 @@ templ SearchBar(f Filters) {
 templ TagHead(r Results) {
 	<div id="tag-head" class="tag-head">
 		if r.TagPage != "" {
-			<p class="tag-kicker">Tag</p>
+			<p class="tag-kicker"><a href="/tags">All Tags</a></p>
 			<h1 class="tag-title">{ TagName(r.TagPage) }</h1>
-			<p class="tag-lede">{ resultSummary(Filters{}, r) } tagged { TagName(r.TagPage) }, most popular first</p>
+			<p class="tag-lede">{ TagPageLede(r.TagPage, r) }</p>
 		}
 	</div>
 }

@@ -289,7 +289,7 @@ func tooManyRequests(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(r.Header.Get("Accept"), "text/html"):
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusTooManyRequests)
-		templates.Layout("Too Many Requests — itchgrep", templates.Shell{Build: BuildID()}, templates.TooManyRequests()).Render(r.Context(), w)
+		templates.Layout("Too Many Requests — itchgrep", templates.Shell{Build: BuildID(), Meta: templates.NoIndexMeta()}, templates.TooManyRequests()).Render(r.Context(), w)
 	default:
 		http.Error(w, "Too many requests", http.StatusTooManyRequests)
 	}

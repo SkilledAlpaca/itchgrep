@@ -64,8 +64,6 @@ func TestTagPageRendersFilteredResults(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	body := w.Body.String()
 	assert.Contains(t, body, "Pixel Tileset")
-	assert.Contains(t, body, `<link rel="canonical"`)
-	assert.Contains(t, body, `href="https://itchgrep.com/tag/pixel-art"`)
 	assert.Contains(t, body, `<input type="hidden" name="tags" value="pixel-art">`,
 		"the tag must read as an applied filter, not just live in the path")
 }
@@ -78,7 +76,7 @@ func TestTagPageIsValidAndEmptyForATagNoAssetCarries(t *testing.T) {
 	w := get(t, r, "/tag/unreleased")
 
 	assert.Equal(t, http.StatusOK, w.Code, "a known tag with nothing matching it today is not a 404")
-	assert.Contains(t, w.Body.String(), "0 assets")
+	assert.Contains(t, w.Body.String(), "No listings tagged Unreleased")
 }
 
 func TestUnknownTagIs404(t *testing.T) {

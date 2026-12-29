@@ -52,6 +52,8 @@ var liveRoutes = map[string]bool{
 	"/privacy":        true,
 	"/stats":          true,
 	"/new":            true,
+	"/tags":           true,
+	"/llms.txt":       true,
 	"/feed":           true,
 	"/saved":          true,
 	"/sitemap.xml":    true,

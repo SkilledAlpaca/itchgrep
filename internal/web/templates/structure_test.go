@@ -136,7 +136,7 @@ func TestRegionAloneHasNoTitleOrOutOfBandNode(t *testing.T) {
 }
 
 func TestPageTitleDescribesEveryFilter(t *testing.T) {
-	assert.Equal(t, "itchgrep", PageTitle(Filters{}, ""))
+	assert.Equal(t, HomeTitle, PageTitle(Filters{}, ""))
 	assert.Equal(t, "knight — itchgrep", PageTitle(Filters{Query: "knight"}, ""))
 	assert.Equal(t, "Pixel art, by LimeZu, without 3D — itchgrep",
 		PageTitle(Filters{}.WithTag("pixel-art").WithNotTag("3d").WithAuthor("LimeZu"), ""))
@@ -145,7 +145,7 @@ func TestPageTitleDescribesEveryFilter(t *testing.T) {
 	assert.Equal(t, "Similar to game 42 — itchgrep", PageTitle(Filters{Like: "42"}, ""),
 		"an unknown source still changes the page, so it still shows")
 	// Sort and currency are reading aids, not a different result set.
-	assert.Equal(t, "itchgrep", PageTitle(Filters{Sort: models.SortTitle, Currency: "EUR"}, ""))
+	assert.Equal(t, HomeTitle, PageTitle(Filters{Sort: models.SortTitle, Currency: "EUR"}, ""))
 }
 
 func TestCardTitleIsAHeadingInsideTheLink(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 )
 
 func TestPageTitlesNameTheSiteInLowercase(t *testing.T) {
-	assert.Equal(t, "itchgrep", PageTitle(Filters{}, ""))
+	assert.Equal(t, "itchgrep — Search itch.io Games and Game Assets", PageTitle(Filters{}, ""))
 	assert.Equal(t, "pixel art — itchgrep", PageTitle(Filters{Query: "pixel art"}, ""))
 	assert.NotContains(t, NewOpenSearch().ShortName, "ITCH")
 	assert.Equal(t, "itchgrep — New Assets", feedTitle(Filters{}, ""))
