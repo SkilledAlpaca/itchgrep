@@ -48,6 +48,12 @@ type engine struct {
 	// load: the tab counts of every view the filters leave whole.
 	games, assets int64
 
+	// explicit is whether listing i carries a models.ExplicitTags tag, decided at
+	// load from the tags already here, and nExplicit is how many do. See
+	// explicit.go.
+	explicit  []bool
+	nExplicit int
+
 	// Tags are interned: tagSlugs[id] is the slug, tagIDs the reverse. The
 	// vocabulary is about four thousand, and each asset's ids are one run of
 	// tagList delimited by tagOff (tagOff[i]:tagOff[i+1]), sorted and without
@@ -112,6 +118,7 @@ func buildEngine(data []models.Asset, rates money.Rates) *engine {
 		usd:       make([]float64, n),
 		free:      make([]bool, n),
 		kind:      make([]string, n),
+		explicit:  make([]bool, n),
 		tagIDs:    make(map[string]uint32, 1024),
 		tagOff:    make([]int32, n+1),
 		authorOf:  make([]uint32, n),
@@ -132,6 +139,9 @@ func buildEngine(data []models.Asset, rates money.Rates) *engine {
 			e.games++
 		} else {
 			e.assets++
+		}
+		if e.explicit[i] = a.Explicit(); e.explicit[i] {
+			e.nExplicit++
 		}
 		recency[i] = a.RecencyRank()
 		e.firstSeen[i] = a.FirstSeenUnix()
@@ -231,16 +241,20 @@ type engineFilter struct {
 	lo, hi    float64
 	kind      string
 	minFirst  int64
+	// hide leaves explicit listings out. It is the last test of matches, and the
+	// passes that report how many were left out use matchesBase instead.
+	hide bool
 }
 
 // pure reports whether nothing but MinFirstSeen narrows the catalog, which
-// makes the matches a prefix of an ordering and the pass unnecessary.
+// makes the matches a prefix of an ordering and the pass unnecessary. Hiding
+// explicit listings narrows it, so a hiding request makes the pass.
 func (f *engineFilter) pure() bool {
-	return len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng && f.kind == ""
+	return len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng && f.kind == "" && !f.hide
 }
 
 func (e *engine) filterFor(opts SearchOptions, sim *simList) *engineFilter {
-	f := &engineFilter{sim: sim, price: opts.Price, kind: opts.resolvedKind(), minFirst: opts.MinFirstSeen, rng: opts.hasRange, lo: opts.usdLo, hi: opts.usdHi}
+	f := &engineFilter{sim: sim, price: opts.Price, kind: opts.resolvedKind(), minFirst: opts.MinFirstSeen, rng: opts.hasRange, lo: opts.usdLo, hi: opts.usdHi, hide: opts.HideExplicit}
 	for _, t := range opts.Tags {
 		id, ok := e.tagIDs[t]
 		if !ok {
@@ -282,10 +296,17 @@ func (f *engineFilter) kindOnly() bool {
 	return !f.none && f.minFirst == 0 && len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng
 }
 
-// matches reports whether asset i passes every filter. The conditions are
-// ordered cheapest and most selective first; they are all conjuncts, so the
-// order changes nothing but the time.
+// matches reports whether asset i passes every filter, the explicit one
+// included.
 func (e *engine) matches(f *engineFilter, i int) bool {
+	return e.matchesBase(f, i) && !(f.hide && e.explicit[i])
+}
+
+// matchesBase is matches without the explicit filter: whether asset i would be
+// a match if explicit listings were shown, which is what the count of hidden
+// listings is a count of. The conditions are ordered cheapest and most selective
+// first; they are all conjuncts, so the order changes nothing but the time.
+func (e *engine) matchesBase(f *engineFilter, i int) bool {
 	if f.minFirst > 0 && e.firstSeen[i] < f.minFirst {
 		return false
 	}
@@ -386,7 +407,7 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 	// made once.
 	key := engineKey(opts, start, size)
 	if ent := v.hits.peek(key); ent != nil {
-		return Results{Total: ent.total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, Tags: ent.tags, Assets: v.assetsAt(ent.pos), Catalogs: ent.catalogs()}, true, nil
+		return Results{Total: ent.total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, Tags: ent.tags, Assets: v.assetsAt(ent.pos), Catalogs: ent.catalogs(), ExplicitMatches: ent.explicit}, true, nil
 	}
 
 	var sim *simList
@@ -417,7 +438,7 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 		case f.none:
 			cat = &Catalogs{}
 		case f.kindOnly():
-			cat = &Catalogs{Assets: e.assets, Games: e.games}
+			cat = v.catalogCounts(opts.HideExplicit)
 		default:
 			countKinds = true
 		}
@@ -427,6 +448,40 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 		open := *f
 		open.kind = ""
 		pass = &open
+	}
+
+	// admit decides whether asset i is one of the matches, and keeps the figures
+	// the pass counts beside them. An explicit listing the request hides is left
+	// out of the tab counts, the total, and the tags; it is counted as hidden
+	// when it is in the catalog the request asked for. One that is shown is
+	// counted as explicit, so the page can say how many of its results are. The
+	// filters are the same for both, so the two counts are of the same matches.
+	var explicitN int64
+	admit := func(i int) bool {
+		if !e.matchesBase(pass, i) {
+			return false
+		}
+		x := e.explicit[i]
+		if x && pass.hide {
+			if f.kind == "" || e.kind[i] == f.kind {
+				explicitN++
+			}
+			return false
+		}
+		if countKinds {
+			if e.kind[i] == models.KindGames {
+				gamesN++
+			} else {
+				assetsN++
+			}
+			if f.kind != "" && e.kind[i] != f.kind {
+				return false
+			}
+		}
+		if x {
+			explicitN++
+		}
+		return true
 	}
 
 	switch {
@@ -442,18 +497,8 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 		}
 		for _, p := range f.sim.byPos {
 			i := int(p)
-			if !e.matches(pass, i) {
+			if !admit(i) {
 				continue
-			}
-			if countKinds {
-				if e.kind[i] == models.KindGames {
-					gamesN++
-				} else {
-					assetsN++
-				}
-				if f.kind != "" && e.kind[i] != f.kind {
-					continue
-				}
 			}
 			matched = append(matched, p)
 			if wantTags {
@@ -472,27 +517,25 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 		// that excludes a tag no asset carries: its sidebar is still ranked, and
 		// that needs the pass below.)
 		total = int64(e.n)
+		explicitN = int64(e.nExplicit)
 	case f.pure() && opts.resolvedSort() == models.SortNew && !wantTags && !opts.WantCatalogs:
 		// A prefix of the newest-first ordering, and no sidebar to fill in.
 		total = int64(sort.Search(e.n, func(k int) bool { return e.firstSeen[order[k]] < opts.MinFirstSeen }))
+		if e.nExplicit > 0 {
+			for k := int64(0); k < total; k++ {
+				if e.explicit[order[k]] {
+					explicitN++
+				}
+			}
+		}
 	default:
 		bits := make([]uint64, (e.n+63)/64)
 		if wantTags {
 			counts = make([]int32, len(e.tagSlugs))
 		}
 		for i := 0; i < e.n; i++ {
-			if !e.matches(pass, i) {
+			if !admit(i) {
 				continue
-			}
-			if countKinds {
-				if e.kind[i] == models.KindGames {
-					gamesN++
-				} else {
-					assetsN++
-				}
-				if f.kind != "" && e.kind[i] != f.kind {
-					continue
-				}
 			}
 			bits[i>>6] |= 1 << (uint(i) & 63)
 			total++
@@ -541,17 +584,17 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 	if countKinds {
 		cat = &Catalogs{Assets: assetsN, Games: gamesN}
 	}
-	res = Results{Total: total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, Assets: v.assetsAt(page), Catalogs: cat}
+	res = Results{Total: total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, Assets: v.assetsAt(page), Catalogs: cat, ExplicitMatches: explicitN}
 
 	switch {
 	case !wantTags:
 	case !byLift:
-		res.Tags = v.tagCounts
+		res.Tags = v.defaultTags(opts.HideExplicit)
 	default:
 		res.Tags = v.rankLift(e.countTags(counts), opts, total)
 	}
 	if len(page) <= maxEngineHit {
-		ent := &hitEntry{pos: page, total: total, tags: res.Tags}
+		ent := &hitEntry{pos: page, total: total, tags: res.Tags, explicit: explicitN}
 		ent.cat.Store(cat)
 		v.hits.put(key, ent)
 	}

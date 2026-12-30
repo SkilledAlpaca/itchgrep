@@ -130,6 +130,9 @@ templ LayoutHead(title string, head templ.Component, shell Shell, content templ.
 			if shell.Meta.Robots != "" {
 				<meta name="robots" content={ shell.Meta.Robots }/>
 			}
+			if shell.Meta.Adult {
+				<meta name="rating" content="adult"/>
+			}
 			<meta name="color-scheme" content="light dark"/>
 			<meta name="theme-color" content={ themeColorLight } media="(prefers-color-scheme: light)" data-theme-for="light"/>
 			<meta name="theme-color" content={ themeColorDark } media="(prefers-color-scheme: dark)" data-theme-for="dark"/>
@@ -142,7 +145,10 @@ templ LayoutHead(title string, head templ.Component, shell Shell, content templ.
 			<title>
 				{ title }
 			</title>
-			<link rel="icon" type="image/svg+xml" href={ templ.SafeURL(FaviconHref) }/>
+			// An address, not a data: URI: search engines fetch the icon by
+			// address and cannot use an inline one.
+			<link rel="icon" type="image/svg+xml" href={ FaviconPath }/>
+			<link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png"/>
 			<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"/>
 			// The kit's theme script runs blocking, ahead of the stylesheets and
 			// before first paint, so a saved light or dark choice is on <html>

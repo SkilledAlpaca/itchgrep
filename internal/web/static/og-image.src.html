@@ -2,8 +2,8 @@
 <!--
   Source of og-image.png, the link-preview image (Open Graph and Twitter
   cards). It uses only the site's own drawing, colors, and font stacks: the
-  wordmark from app.css, the G and caret of FaviconSVG (templates/icons.go), and
-  the FleeceForge header tokens from vendor/fleeceforge-chrome/ff-tokens.css.
+  wordmark from app.css, the full logo (logo.svg, the file the header shows),
+  and the FleeceForge header tokens from vendor/fleeceforge-chrome/ff-tokens.css.
   It names no counts or dates, so it never goes stale.
 
   To redraw it, render at exactly 1200 by 630 with a headless browser and
@@ -12,7 +12,8 @@
     firefox --headless --no-remote --profile "$(mktemp -d)" \
       --window-size 1200,630 --screenshot og-image.png file://$PWD/og-image.src.html
 
-  This file is not embedded or served; only the PNG is (see static.go).
+  The logo is read from logo.svg beside this file. This file is not embedded or
+  served; only the PNG is (see static.go).
 -->
 <html lang="en">
 <head>
@@ -46,13 +47,22 @@
   .lockup {
     position: absolute;
     left: 88px; top: 96px;
-    width: 760px;
+    width: 1024px;
+  }
+  .brandline {
+    display: flex;
+    align-items: center;
+    gap: 32px;
+  }
+  .brandline img {
+    width: 156px; height: 156px;
+    flex: none;
   }
   .wordmark {
     display: flex;
     align-items: baseline;
     font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-    font-size: 132px;
+    font-size: 118px;
     font-weight: 800;
     letter-spacing: -0.02em;
     line-height: 1.1;
@@ -81,11 +91,6 @@
     line-height: 1.35;
     color: var(--htag);
   }
-  .tile {
-    position: absolute;
-    right: 88px; top: 96px;
-    width: 232px; height: 232px;
-  }
   .url {
     position: absolute;
     left: 88px; bottom: 52px;
@@ -98,11 +103,13 @@
 </head>
 <body>
   <div class="lockup">
-    <div class="wordmark"><span>ITCH</span><span class="grep">GREP</span><span class="caret"></span></div>
+    <div class="brandline">
+      <img src="logo.svg" alt="">
+      <div class="wordmark"><span>ITCH</span><span class="grep">GREP</span><span class="caret"></span></div>
+    </div>
     <h1>Search itch.io Games and Game Assets</h1>
     <p class="sub">By title, author, description, and tag</p>
   </div>
-  <svg class="tile" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#3a2c24"/><path d="M18.4 11.5A7 7 0 1 0 18.4 20.5V16H14" fill="none" stroke="#ffb27a" stroke-width="3" stroke-linecap="square"/><rect x="22.5" y="15" width="5" height="8" fill="#ffb27a"/></svg>
   <div class="url">itchgrep.com</div>
   <div class="rule"></div>
 </body>

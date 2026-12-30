@@ -84,7 +84,10 @@ func assertShell(t *testing.T, name, body string) {
 	assert.Contains(t, body, `name="theme-color" content="#1f1612" media="(prefers-color-scheme: light)"`, name)
 	assert.Contains(t, body, `name="theme-color" content="#130f0d" media="(prefers-color-scheme: dark)"`, name)
 	assert.Contains(t, body, `<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">`, name)
-	assert.Contains(t, body, `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,`, name)
+	assert.Contains(t, body, `<link rel="icon" type="image/svg+xml" href="/favicon.svg">`, name)
+	assert.Contains(t, body, `<link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png">`, name)
+	assert.NotContains(t, body, `href="data:`, name+": no inline icon")
+	assert.Regexp(t, `<img class="brand-logo" src="/static/logo\.[0-9a-f]{12}\.svg" alt="" width="44" height="44">`, body, name)
 
 	// The skip link is the first thing in the body, and <main id="main"> exists
 	// exactly once so the 404 and every other page can be skipped to.
@@ -249,7 +252,8 @@ func TestAppleTouchIconIsServed(t *testing.T) {
 	HandleAppleTouchIcon(w, httptest.NewRequest(http.MethodGet, "/apple-touch-icon.png", nil))
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "image/png", w.Header().Get("Content-Type"))
-	assert.Equal(t, "public, max-age=86400", w.Header().Get("Cache-Control"))
+	assert.Equal(t, iconMaxAge, w.Header().Get("Cache-Control"))
+	assert.NotEmpty(t, w.Header().Get("ETag"), "a validator")
 	b := w.Body.Bytes()
 	require.Greater(t, len(b), 24)
 	assert.Equal(t, []byte("\x89PNG\r\n\x1a\n"), b[:8])
@@ -260,10 +264,13 @@ func TestAppleTouchIconIsServed(t *testing.T) {
 	assert.Equal(t, 180, height)
 }
 
-func TestFaviconIsTheWordmarkNotTheOldTerminalGlyph(t *testing.T) {
-	assert.Contains(t, faviconSVG, "#ffb27a", "the FleeceForge peach")
-	assert.NotContains(t, faviconSVG, "#7ee787", "the old green")
-	assert.NotContains(t, faviconSVG, "&gt;", "the old > glyph")
+func TestFaviconIsTheSimplifiedSearchLens(t *testing.T) {
+	assert.Contains(t, faviconSVG, `viewBox="0 0 440 440"`)
+	assert.Contains(t, faviconSVG, "#e8793f", "the lens handle and the caret")
+	assert.Contains(t, faviconSVG, "#2b1510", "the dark outline")
+	assert.NotContains(t, faviconSVG, "#1f1612", "the old square")
+	assert.NotContains(t, faviconSVG, "#ffb27a", "the full logo's ring, which small sizes drop")
+	assert.NotContains(t, faviconSVG, `viewBox="0 0 32 32"`, "the old G drawing")
 }
 
 func TestStaticServesTheVendoredKitThroughHashedPaths(t *testing.T) {

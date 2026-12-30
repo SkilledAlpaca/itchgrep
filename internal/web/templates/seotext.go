@@ -16,7 +16,14 @@ const (
 )
 
 // TagsTitle and TagsDescription are the All Tags page's.
-const TagsTitle = "All Tags — itchgrep"
+const TagsTitle = "All itch.io Tags, A to Z — itchgrep"
+
+// The page titles that name what the page holds. The visible headings do not
+// change.
+const (
+	NewTitle   = "New itch.io Game Assets — itchgrep"
+	StatsTitle = "itch.io Index Stats — itchgrep"
+)
 
 func TagsDescription() string {
 	return "Every tag with at least " + strconv.Itoa(MinIndexedListings) + " listings in the itchgrep index, from A to Z, with the number of itch.io games and game assets under each."
@@ -89,6 +96,9 @@ func TagPageTitle(slug string, r Results) string {
 func TagPageDescription(slug string, r Results) string {
 	k := kindsOf(r)
 	name := TagName(slug)
+	if allExplicitHidden(r) {
+		return "Every listing tagged " + name + " in the itchgrep index is explicit and hidden by default."
+	}
 	if k.total == 0 {
 		return "No listings tagged " + name + " are in the itchgrep index right now."
 	}
@@ -104,6 +114,9 @@ func TagPageDescription(slug string, r Results) string {
 func TagPageLede(slug string, r Results) string {
 	k := kindsOf(r)
 	name := TagName(slug)
+	if allExplicitHidden(r) {
+		return "Every listing tagged " + name + " is explicit and hidden."
+	}
 	if k.total == 0 {
 		return "No listings tagged " + name + " are in the index right now."
 	}

@@ -90,6 +90,7 @@ func newLoadedCacheFromAssets(t *testing.T, pageSize int64, assets []models.Asse
 		c.cur.dataMap[a.GameId] = i
 	}
 	c.cur.eng = buildEngine(data, storedRates)
+	c.cur.vis = buildVisible(data, c.cur.eng)
 	c.cur.docs, err = buildDocMap(index, data, c.cur.dataMap, c.cur.eng, true, true)
 	require.NoError(t, err)
 	c.cur.tagCatalog = tagHistogram(data)

@@ -506,6 +506,7 @@ func (h *handler) searchShell(f templates.Filters) templates.Shell {
 	s := h.shell(templates.PageSearch)
 	s.Search = true
 	s.Meta = templates.NoIndexMeta()
+	s.Meta.Adult = f.Explicit || f.RequiresExplicit()
 	s.Home = f.Bare()
 	if s.Home {
 		s.Heading = "Search itch.io"
@@ -657,6 +658,10 @@ func (h *handler) cacheableFor(w http.ResponseWriter, stamp time.Time, page int6
 func (h *handler) HandleResultsTags(w http.ResponseWriter, r *http.Request) {
 	setHTML(w)
 	h.stampBuild(w)
+	// The tags the list leaves out while explicit listings are hidden, so the
+	// finder does not call "#nsfw" unknown. Here and not in the page: a page that
+	// hides explicit listings should not carry these words for a crawler to read.
+	w.Header().Set("X-Itchgrep-Explicit-Tags", strings.Join(models.ExplicitTags, " "))
 	stamp, done := h.begin(w, r)
 	if done {
 		return
@@ -725,6 +730,11 @@ func (h *handler) parseSearch(r *http.Request) (templates.Filters, searchNotes) 
 		return filters, searchNotes{}
 	}
 	filters, notes, _ := applyHashTags(filters, h.vocabularyFor())
+	// "#nsfw" typed makes an explicit tag a required one, after the choice was
+	// read: the page shows them anyway and its address has no parameter to say so.
+	if filters.RequiresExplicit() {
+		filters.Explicit = false
+	}
 	return filters, notes
 }
 
@@ -743,6 +753,9 @@ func searchOptions(filters templates.Filters, page int64) cache.SearchOptions {
 		Sort:        filters.Sort,
 		Like:        filters.Like,
 		Page:        page,
+		// Hidden unless asked for. The cache decides when that cannot hold (an
+		// explicit required tag or source), so the choice is all the web layer says.
+		HideExplicit: !filters.Explicit,
 	}
 }
 
@@ -800,6 +813,10 @@ func (h *handler) find(ctx context.Context, filters templates.Filters, page int6
 		LikeTitle:       found.LikeTitle,
 		LikeNoTags:      found.LikeNoTags,
 		AnyWordFallback: found.AnyWordFallback,
+
+		ExplicitMatches: found.ExplicitMatches,
+		ExplicitHidden:  found.ExplicitHidden,
+		ExplicitForced:  found.ExplicitForced,
 	}, nil
 }
 
@@ -825,7 +842,54 @@ func (h *handler) HandleNew(w http.ResponseWriter, r *http.Request) {
 	if done {
 		return
 	}
-	found, err := h.cache.FindContext(r.Context(), cache.SearchOptions{
+	show := r.URL.Query().Get(templates.ExplicitParam) == templates.ExplicitShow
+	newest := func(hide bool) cache.SearchOptions { return newOptions(hide) }
+	found, err := h.cache.FindContext(r.Context(), newest(!show))
+	if err == nil && !show && found.ExplicitMatches > 0 {
+		// The newest 72 with them in is what the page would hold if shown, and
+		// the line counts the explicit ones among those, not every match.
+		var all cache.Results
+		if all, err = h.cache.FindContext(r.Context(), newest(false)); err == nil {
+			found.ExplicitMatches = explicitAmong(all.Assets)
+		}
+	} else if err == nil && show {
+		found.ExplicitMatches = explicitAmong(found.Assets)
+	}
+	if err != nil {
+		logFailure("Error rendering /new", err)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(failStatus(w, err))
+		templates.Layout(templates.NewTitle, h.shell(templates.PageNew), templates.ArrivalsPage(nil, h.cache.Rates(), templates.NewExplicit{}, false)).Render(r.Context(), w)
+		return
+	}
+
+	h.cacheable(w, stamp)
+	shell := h.indexable(templates.PageNew, "/new", templates.NewDescription)
+	shell.Meta.JSONLD = templates.BreadcrumbJSONLD("/new", "New Assets")
+	if show {
+		// A page of explicit listings by choice: like every page with a query
+		// string, not one to index, and rated adult.
+		shell.Meta = templates.Meta{Robots: templates.RobotsNoIndex, Adult: true}
+	}
+	ex := templates.NewExplicit{Matches: found.ExplicitMatches, Hidden: found.ExplicitHidden, Show: show}
+	templates.Layout(templates.NewTitle, shell, templates.ArrivalsPage(found.Assets, found.Dataset.Rates, ex, show)).Render(r.Context(), w)
+}
+
+// explicitAmong is how many of the listings are explicit.
+func explicitAmong(assets []models.Asset) int64 {
+	var n int64
+	for _, a := range assets {
+		if a.Explicit() {
+			n++
+		}
+	}
+	return n
+}
+
+// newOptions is the query /new asks, hiding explicit listings or not.
+func newOptions(hide bool) cache.SearchOptions {
+	return cache.SearchOptions{
+		HideExplicit: hide,
 		MinFirstSeen: 1,
 		// Assets only: games enter and leave a popularity-bounded sample, so
 		// their FirstSeen means nothing. The crawl leaves it zero, and this
@@ -838,17 +902,7 @@ func (h *handler) HandleNew(w http.ResponseWriter, r *http.Request) {
 		// so the facet bleve would otherwise compute over the whole match
 		// set is work with no reader.
 		NoFacets: true,
-	})
-	if err != nil {
-		logFailure("Error rendering /new", err)
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(failStatus(w, err))
-		templates.Layout("New — itchgrep", h.shell(templates.PageNew), templates.ArrivalsPage(nil, h.cache.Rates())).Render(r.Context(), w)
-		return
 	}
-
-	h.cacheable(w, stamp)
-	templates.Layout("New — itchgrep", h.indexable(templates.PageNew, "/new", templates.NewDescription), templates.ArrivalsPage(found.Assets, found.Dataset.Rates)).Render(r.Context(), w)
 }
 
 // HandleFeed serves /feed: an Atom document for the current filters.
@@ -862,9 +916,12 @@ func (h *handler) HandleFeed(w http.ResponseWriter, r *http.Request) {
 	filters := parseFilters(r, h.cache.Rates())
 
 	// The same document for every request with these filters until the next
-	// publish, and feed readers poll, so it is built once per generation.
+	// publish, and feed readers poll, so it is built once per generation. The
+	// key is the feed's address, which carries explicit=show, so the two kinds of
+	// feed never share a body.
 	body, err := h.bodies.get(r.Context(), h.bodyGeneration(), "feed\x00"+filters.FeedURL(), func(ctx context.Context) ([]byte, error) {
 		found, err := h.cache.FindContext(ctx, cache.SearchOptions{
+			HideExplicit: !filters.Explicit,
 			Query:        filters.Query,
 			Tags:         filters.Tags,
 			ExcludeTags:  filters.NotTags,
@@ -1016,6 +1073,11 @@ not:
 	// The no-script "More tags" link. Display only; see Filters.AllTags.
 	f.AllTags = q.Get(templates.MoreTagsParam) == "1"
 
+	// Only the one value counts; anything else is the default, hidden. Dropped
+	// when a required tag is explicit, because that page shows them anyway and its
+	// address has no parameter to say so.
+	f.Explicit = q.Get(templates.ExplicitParam) == templates.ExplicitShow && !f.RequiresExplicit()
+
 	return f
 }
 
@@ -1151,7 +1213,9 @@ func (h *handler) HandleAbout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.cacheable(w, stamp)
-	templates.Layout("About — itchgrep", h.indexable(templates.PageAbout, "/about", templates.AboutDescription), templates.About(h.freshness(), h.coverage())).Render(r.Context(), w)
+	shell := h.shell(templates.PageAbout)
+	shell.Meta = templates.PageMetaWithTrail("/about", templates.AboutDescription, "About itchgrep")
+	templates.Layout("About — itchgrep", shell, templates.About(h.freshness(), h.coverage())).Render(r.Context(), w)
 }
 
 // HandlePrivacy serves /privacy, the privacy policy.
@@ -1162,7 +1226,9 @@ func (h *handler) HandlePrivacy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.cacheable(w, stamp)
-	templates.Layout("Privacy Policy — itchgrep", h.indexable(templates.PagePrivacy, "/privacy", templates.PrivacyDescription), templates.Privacy()).Render(r.Context(), w)
+	shell := h.shell(templates.PagePrivacy)
+	shell.Meta = templates.PageMetaWithTrail("/privacy", templates.PrivacyDescription, "Privacy Policy")
+	templates.Layout("Privacy Policy — itchgrep", shell, templates.Privacy()).Render(r.Context(), w)
 }
 
 // HandleSaved serves /saved: the masthead around an empty grid that app.js
@@ -1189,7 +1255,9 @@ func (h *handler) HandleStats(w http.ResponseWriter, r *http.Request) {
 	setHTML(w)
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", statsMaxAge))
 	traffic := templates.NewTraffic(h.metrics.Snapshot(), time.Now())
-	templates.Layout("Stats — itchgrep", h.indexable(templates.PageStats, "/stats", templates.StatsDescription), templates.StatsPage(traffic, h.history(), h.coverage(), h.freshness())).Render(r.Context(), w)
+	shell := h.shell(templates.PageStats)
+	shell.Meta = templates.PageMetaWithTrail("/stats", templates.StatsDescription, "Stats")
+	templates.Layout(templates.StatsTitle, shell, templates.StatsPage(traffic, h.history(), h.coverage(), h.freshness())).Render(r.Context(), w)
 }
 
 // retryAfterSeconds is how long a client is told to wait before asking again

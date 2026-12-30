@@ -43,6 +43,9 @@ type hitEntry struct {
 	// anyWord marks a result set from the any-word fallback, so every page
 	// of it reports the same thing.
 	anyWord bool
+	// explicit is how many of the matches are explicit: hidden ones when the
+	// request hides them, ones among the results when it does not.
+	explicit int64
 	// cat is the tab counts of the same search (see Catalogs): set when a
 	// request asked for them, and kept with the hits so a repeat costs nothing.
 	// Two requests may fill it at once, with the same answer.
@@ -118,6 +121,10 @@ func hitKey(opts SearchOptions) string {
 	field(opts.resolvedKind())
 	field(opts.Like)
 	field(strconv.FormatInt(opts.MinFirstSeen, 10))
+	// The two modes answer differently from the same words: a list that hides
+	// explicit listings must never be served to one that shows them, or the other
+	// way round. Read after degraded, so it is the mode actually in force.
+	field(strconv.FormatBool(opts.HideExplicit))
 	// Order within a list is not meaningful to the search, and a differently
 	// ordered URL must not be a second entry.
 	field(joinSorted(opts.Tags))

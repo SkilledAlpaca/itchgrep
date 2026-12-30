@@ -60,6 +60,9 @@ func chicagoProblem(text string) string {
 	if t == "" {
 		return ""
 	}
+	// "A to Z" names the range of letters, and the "A" is a letter, not an
+	// article; it keeps its capital after a comma.
+	t = strings.ReplaceAll(t, "A to Z", "Alphabetical")
 	words := strings.Fields(t)
 	var bad []string
 	for i, raw := range words {
@@ -209,8 +212,8 @@ func designPages(t *testing.T) map[string]string {
 		"privacy":       render(t, Layout("Privacy Policy — itchgrep", designShell(Shell{Current: PagePrivacy}), Privacy())),
 		"stats":         render(t, Layout("Stats — itchgrep", designShell(Shell{Current: PageStats}), stats)),
 		"stats empty":   render(t, Layout("Stats — itchgrep", Shell{Current: PageStats}, statsEmpty)),
-		"new":           render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(arrivals, designResults().Rates))),
-		"new empty":     render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(nil, designResults().Rates))),
+		"new":           render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(arrivals, designResults().Rates, NewExplicit{}, false))),
+		"new empty":     render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(nil, designResults().Rates, NewExplicit{}, false))),
 		"saved":         render(t, Layout("Saved — itchgrep", designShell(Shell{Current: PageSaved}), SavedPage())),
 		"all tags":      render(t, Layout(TagsTitle, designShell(Shell{Current: PageTags, Meta: PageMeta("/tags", TagsDescription())}), TagIndex(GroupTags(designTagListings), len(designTagListings)))),
 		"all tags none": render(t, Layout(TagsTitle, designShell(Shell{Current: PageTags}), TagIndex(nil, 0))),

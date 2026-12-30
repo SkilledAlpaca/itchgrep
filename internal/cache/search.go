@@ -107,6 +107,19 @@ type SearchOptions struct {
 	MinPrice, MaxPrice string
 	Currency           string
 
+	// HideExplicit leaves out the listings that carry an explicit tag (see
+	// models.ExplicitTags), and everything that counts them: the total, the tab
+	// counts, the tags. The zero value hides nothing, so a caller that never heard
+	// of the filter gets the answer it always did; the web layer turns it on by
+	// default. It is switched off for a request that names an explicit tag or
+	// follows an explicit listing (see hideFor), and for a dataset with nothing
+	// explicit in it.
+	HideExplicit bool
+
+	// forced is set by degraded when a required explicit tag, or an explicit
+	// similarity source, shows them, whichever way the request asked.
+	forced bool
+
 	// usdLo and usdHi are the range in dollars, filled by degraded from the
 	// loaded snapshot of exchange rates; hasRange is whether there is one.
 	// Every query path reads these and nothing else, so the in-memory engine and
@@ -150,6 +163,18 @@ type Results struct {
 	// has both catalogs; nil otherwise. It counts in the same mode as the
 	// results (AnyWordFallback), from the same dataset.
 	Catalogs *Catalogs
+
+	// ExplicitMatches is how many of the matches are explicit listings: the ones
+	// left out when ExplicitHidden is set, the ones among the results when it is
+	// not. It counts the matches of the request's own catalog under all its other
+	// filters, so "N hidden" and the total add up to what showing them would give.
+	ExplicitMatches int64
+	// ExplicitHidden is set when explicit listings were left out of this answer.
+	ExplicitHidden bool
+	// ExplicitForced is set when the request asked to hide explicit listings and
+	// did not get to, because it requires an explicit tag or follows an explicit
+	// listing.
+	ExplicitForced bool
 
 	// Dataset describes the dataset this answer was computed from. A page that
 	// shows more than the assets (their prices converted at the loaded rates, the
@@ -306,6 +331,7 @@ func (v *view) degraded(opts SearchOptions) SearchOptions {
 	if opts.Kind == models.KindAssets && !v.hasKind {
 		opts.Kind = ""
 	}
+	opts.HideExplicit, opts.forced = v.hideFor(opts)
 	return opts
 }
 
@@ -341,7 +367,7 @@ func (c *Cache) TagCountsContext(ctx context.Context, opts SearchOptions) ([]mod
 
 	var counts map[string]int64
 	if !opts.filtered() {
-		counts = v.tagCatalog
+		counts = v.tagHistogramFor(opts.HideExplicit)
 	} else {
 		var like *simList
 		if opts.Like != "" {
@@ -381,11 +407,11 @@ func (v *view) facetAll(ctx context.Context, opts SearchOptions, like *simList) 
 		if anyWord && !canFallBack(opts) {
 			break
 		}
-		got, err := v.collect(ctx, buildQueryMode(opts, like, anyWord), opts.resolvedSort(), like, 0, true, nil)
+		got, err := v.collect(ctx, buildQueryMode(opts, like, anyWord), opts.resolvedSort(), like, 0, true, nil, opts.HideExplicit)
 		if err != nil {
 			return nil, err
 		}
-		if got.total == 0 && !anyWord && canFallBack(opts) {
+		if got.total == 0 && got.explicit == 0 && !anyWord && canFallBack(opts) {
 			continue
 		}
 		return v.eng.countMap(got.counts), nil
@@ -429,7 +455,13 @@ func (v *view) withExcluded(tags []models.Tag, opts SearchOptions) []models.Tag 
 	}
 	for _, slug := range opts.ExcludeTags {
 		if _, ok := have[slug]; !ok {
-			tags = append(tags, models.Tag{Slug: slug, Count: v.catalogFor(opts)[slug]})
+			// An explicit tag is counted in full: hiding takes its listings out of
+			// every count but its own, which would read 0 beside a working link.
+			o := opts
+			if models.IsExplicitTag(slug) {
+				o.HideExplicit = false
+			}
+			tags = append(tags, models.Tag{Slug: slug, Count: v.catalogFor(o)[slug]})
 		}
 	}
 	byTotals := opts.kindOnly() && opts.resolvedKind() == models.KindGames
@@ -483,10 +515,20 @@ func (v *view) find(ctx context.Context, opts SearchOptions) (Results, error) {
 	// Tabs are only drawn for a dataset with both catalogs.
 	opts.WantCatalogs = opts.WantCatalogs && v.hasKind && v.hasGames
 
+	res, err := v.findDegraded(ctx, opts)
+	if err == nil {
+		res.ExplicitHidden = opts.HideExplicit
+		res.ExplicitForced = opts.forced
+	}
+	return res, err
+}
+
+// findDegraded is find for options degraded has already seen.
+func (v *view) findDegraded(ctx context.Context, opts SearchOptions) (Results, error) {
 	if !opts.filtered() && opts.resolvedSort() == models.SortPopular {
-		res, err := v.browse(opts.Page)
+		res, err := v.browse(opts.Page, opts.HideExplicit)
 		if err == nil && opts.WantCatalogs && v.eng != nil {
-			res.Catalogs = &Catalogs{Assets: v.eng.assets, Games: v.eng.games}
+			res.Catalogs = v.catalogCounts(opts.HideExplicit)
 		}
 		return res, err
 	}
@@ -499,11 +541,27 @@ func (v *view) find(ctx context.Context, opts SearchOptions) (Results, error) {
 // browse serves the unfiltered listing straight from the popularity-sorted
 // slice built at refresh time. No index involved: this is the front page and
 // every scroll of it, and a match-all query against bleve would be work done
-// solely to arrive back at the order the slice is already in.
-func (v *view) browse(page int64) (Results, error) {
+// solely to arrive back at the order the slice is already in. With hide set the
+// list is the one worked out at load without the explicit listings (see
+// visible), which is as cheap.
+func (v *view) browse(page int64, hide bool) (Results, error) {
 	if v.data == nil {
 		return Results{}, ErrNotReady
 	}
+
+	total := int64(len(v.data))
+	var explicit int64
+	if v.eng != nil {
+		explicit = int64(v.eng.nExplicit)
+	}
+	var vis *visible
+	if hide {
+		vis = v.vis
+		if vis != nil {
+			total = int64(len(vis.pos))
+		}
+	}
+	tags := v.defaultTags(hide)
 
 	start := (page - 1) * v.pageSize
 	// start < 0 covers a page number large enough to overflow this
@@ -511,23 +569,25 @@ func (v *view) browse(page int64) (Results, error) {
 	// request ever reaches here (see maxPage), but this guard is what keeps a
 	// negative start from reaching the slice below and panicking, for any
 	// caller that did not go through pageParam.
-	if start < 0 || start >= int64(len(v.data)) {
+	if start < 0 || start >= total {
 		// Out of range: an empty page (not an error) is how infinite scroll on
 		// the client knows to stop requesting further pages.
-		return Results{Total: int64(len(v.data)), Tags: v.tagCounts}, nil
+		return Results{Total: total, Tags: tags, ExplicitMatches: explicit}, nil
 	}
 	end := start + v.pageSize
-	if end < start || end > int64(len(v.data)) {
+	if end < start || end > total {
 		// end < start is the same overflow, one multiplication later: start
 		// was small enough to pass the guard above, but adding pageSize wrapped
 		// past int64's range.
-		end = int64(len(v.data))
+		end = total
 	}
-	return Results{
-		Assets: v.data[start:end],
-		Total:  int64(len(v.data)),
-		Tags:   v.tagCounts,
-	}, nil
+	res := Results{Total: total, Tags: tags, ExplicitMatches: explicit}
+	if vis != nil {
+		res.Assets = v.assetsAt(vis.pos[start:end])
+	} else {
+		res.Assets = v.data[start:end]
+	}
+	return res, nil
 }
 
 // searchIndexContext answers a request against the search index, through the
@@ -597,14 +657,14 @@ func (v *view) searchIndexContext(ctx context.Context, opts SearchOptions, useHi
 			if err != nil {
 				return nil, err
 			}
-			ent := &hitEntry{pos: ans.pos, total: ans.total, tags: ans.tags, anyWord: ans.anyWord}
+			ent := &hitEntry{pos: ans.pos, total: ans.total, tags: ans.tags, anyWord: ans.anyWord, explicit: ans.explicit}
 			ent.cat.Store(ans.cat)
 			return ent, nil
 		})
 		if err != nil {
 			return Results{}, err
 		}
-		results := Results{Total: entry.total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: entry.anyWord, IndexAnswered: true}
+		results := Results{Total: entry.total, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: entry.anyWord, IndexAnswered: true, ExplicitMatches: entry.explicit}
 		if opts.WantCatalogs && entry.total > 0 {
 			// An entry filled by a request that did not ask for the counts (a
 			// load-more page, or a deep link) gets them now, and keeps them.
@@ -636,7 +696,7 @@ func (v *view) searchIndexContext(ctx context.Context, opts SearchOptions, useHi
 	if err != nil {
 		return Results{}, err
 	}
-	results := Results{Total: ans.total, Tags: ans.tags, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: ans.anyWord, IndexAnswered: true, Catalogs: ans.cat}
+	results := Results{Total: ans.total, Tags: ans.tags, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: ans.anyWord, IndexAnswered: true, Catalogs: ans.cat, ExplicitMatches: ans.explicit}
 	for _, p := range ans.pos {
 		results.Assets = append(results.Assets, v.data[p])
 	}
@@ -686,6 +746,8 @@ type indexAnswer struct {
 	// dropped is the number of matches with no asset behind them, which a pass
 	// that counts catalogs cannot place in one.
 	dropped int
+	// explicit is how many matches are explicit (see collected.explicit).
+	explicit int64
 }
 
 // queryIndex runs opts against the search index for hits [from, from+size) and,
@@ -725,11 +787,15 @@ func (v *view) queryIndex(ctx context.Context, opts SearchOptions, like *simList
 // any-word one. With split set, each is a pass that counts the catalogs.
 func (v *view) queryWords(ctx context.Context, opts SearchOptions, like *simList, from, size int, facets, split bool) (indexAnswer, error) {
 	ans, err := v.runQuery(ctx, opts, like, from, size, facets, false, split)
-	if err != nil || ans.total > 0 || !canFallBack(opts) {
+	// Hidden explicit matches are matches: the any-word fallback is for a search
+	// nothing satisfies, and a search that only explicit listings satisfy is
+	// answered as that, or the page would say "all matches are explicit" about
+	// the wrong set.
+	if err != nil || ans.total > 0 || ans.explicit > 0 || !canFallBack(opts) {
 		return ans, err
 	}
 	ans, err = v.runQuery(ctx, opts, like, from, size, facets, true, split)
-	ans.anyWord = err == nil && ans.total > 0
+	ans.anyWord = err == nil && (ans.total > 0 || ans.explicit > 0)
 	return ans, err
 }
 
@@ -742,7 +808,7 @@ func (v *view) countCatalogs(ctx context.Context, opts SearchOptions, like *simL
 	count := func(kind string) (int64, error) {
 		other := opts
 		other.Kind = kind
-		return v.countMatches(ctx, buildQueryMode(other, like, anyWord))
+		return v.countMatches(ctx, buildQueryMode(other, like, anyWord), opts.HideExplicit)
 	}
 	switch opts.resolvedKind() {
 	case models.KindAssets:
@@ -783,12 +849,12 @@ func (v *view) runQuery(ctx context.Context, opts SearchOptions, like *simList, 
 		cs = &catalogSplit{only: opts.resolvedKind()}
 		q.Kind = ""
 	}
-	got, err := v.collect(ctx, buildQueryMode(q, like, anyWord), opts.resolvedSort(), like, from+size, facets, cs)
+	got, err := v.collect(ctx, buildQueryMode(q, like, anyWord), opts.resolvedSort(), like, from+size, facets, cs, opts.HideExplicit)
 	if err != nil {
 		return indexAnswer{}, err
 	}
 
-	ans := indexAnswer{total: got.total, pos: []int32{}, dropped: got.dropped}
+	ans := indexAnswer{total: got.total, pos: []int32{}, dropped: got.dropped, explicit: got.explicit}
 	if cs != nil && got.dropped == 0 {
 		ans.cat = &Catalogs{Assets: cs.assets, Games: cs.games}
 	}
@@ -1136,12 +1202,16 @@ const rankedWanted = 40
 // catalogFor is the tag histogram a request is ranked against: its own
 // catalog's when it names one, the whole dataset's otherwise.
 func (v *view) catalogFor(opts SearchOptions) map[string]int64 {
+	kinds, all := v.kindCatalog, v.tagCatalog
+	if opts.HideExplicit && v.vis != nil {
+		kinds, all = v.vis.kindCatalog, v.vis.tagCatalog
+	}
 	if kind := opts.resolvedKind(); kind != "" {
-		if hist, ok := v.kindCatalog[kind]; ok {
+		if hist, ok := kinds[kind]; ok {
 			return hist
 		}
 	}
-	return v.tagCatalog
+	return all
 }
 
 // kindOnly reports whether a catalog is all that narrows the request: the tab's

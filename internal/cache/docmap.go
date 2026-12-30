@@ -43,6 +43,12 @@ type docMap struct {
 	// counted in the total and never shown.
 	pos []int32
 
+	// explicit is a bit per document number, set when the asset behind it is
+	// explicit: the compact table a count of hidden matches reads, one word per 64
+	// documents instead of two dependent loads per match. Nil when nothing is
+	// explicit.
+	explicit []uint64
+
 	// rank[k][p] is where asset p stands among all assets in ordering k, counting
 	// ties the way the index counts them: by the ordering's key, then InvPopularity,
 	// then document number (the order the index met the documents in). A smaller
@@ -142,6 +148,14 @@ func buildDocMap(idx bleve.Index, data []models.Asset, dataMap map[string]int, e
 
 	if err := dm.verify(idx, data, dataMap, docs); err != nil {
 		return nil, err
+	}
+	if e != nil && e.nExplicit > 0 {
+		dm.explicit = make([]uint64, (len(dm.pos)+63)/64)
+		for n, p := range dm.pos {
+			if p >= 0 && e.explicit[p] {
+				dm.explicit[n>>6] |= 1 << (uint(n) & 63)
+			}
+		}
 	}
 	logging.Info("Mapped %d documents onto %d assets in %v", docs, len(data), time.Since(start).Round(time.Millisecond))
 	return dm, nil
@@ -274,6 +288,10 @@ type collected struct {
 	counts []int32
 	// dropped is the number of matches with no asset behind them.
 	dropped int
+	// explicit is how many matches are explicit listings, of the catalog the pass
+	// is for: the ones left out when it hides them, the ones counted in total when
+	// it does not.
+	explicit int64
 }
 
 // catalogSplit is how a pass over the matches of a text search counts the
@@ -306,12 +324,17 @@ func rankKind(sortKey string) int {
 // each tag. The index only finds and scores the matches; the rest comes from
 // memory (see docMap). A catalogSplit also counts the matches of each catalog.
 //
+// With hide set, an explicit match is left out of the total, the tab counts, the
+// tags, and the hits, and counted in collected.explicit instead; the same pass
+// counts it, so a search is not made twice to say how many were hidden. Without
+// hide, explicit matches are ranked like any other and counted there too.
+//
 // The matches are handed to a collector of this function's own rather than
 // bleve's top-n collector, through the same document match handler hook
 // bleve's collector calls for each match. That collector reads the sort keys
 // and tags of every match from the index (a doc value read per match, the cost
 // this avoids) and has no use for them here.
-func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like *simList, k int, wantTags bool, split *catalogSplit) (collected, error) {
+func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like *simList, k int, wantTags bool, split *catalogSplit, hide bool) (collected, error) {
 	e, dm := v.eng, v.docs
 	rank := dm.rank[rankKind(sortKey)]
 	// The likeness is a ranking of the similarity list alone, so it is read from
@@ -344,7 +367,14 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 				out.dropped++
 				return nil
 			}
+			x := e.explicit[p]
 			if split != nil {
+				if x && hide {
+					if split.only == "" || e.kind[p] == split.only {
+						out.explicit++
+					}
+					return nil
+				}
 				if e.kind[p] == models.KindGames {
 					split.games++
 				} else {
@@ -354,6 +384,12 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 					return nil
 				}
 				out.total++
+			} else if x && hide {
+				out.explicit++
+				return nil
+			}
+			if x {
+				out.explicit++
 			}
 			if wantTags {
 				for _, t := range e.tagList[e.tagOff[p]:e.tagOff[p+1]] {
@@ -385,7 +421,11 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 		return collected{}, err
 	}
 	if split == nil {
+		// Hidden matches are in the index's total and not in the answer.
 		out.total = int64(res.Total)
+		if hide {
+			out.total -= out.explicit
+		}
 	}
 	out.pos = make([]int32, len(top.h))
 	for i := len(out.pos) - 1; i >= 0; i-- {
@@ -397,11 +437,28 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 // countMatches is how many documents match q, and nothing else: no ranking, no
 // hits, no tags. The matches are handed to a handler that drops them, so the
 // index only walks its postings.
-func (v *view) countMatches(ctx context.Context, q query.Query) (int64, error) {
+func (v *view) countMatches(ctx context.Context, q query.Query, hide bool) (int64, error) {
+	var hidden int64
+	dm := v.docs
 	maker := search.MakeDocumentMatchHandler(func(sc *search.SearchContext) (search.DocumentMatchHandler, bool, error) {
 		return func(d *search.DocumentMatch) error {
-			if d != nil {
+			if d == nil {
+				return nil
+			}
+			if !hide || len(dm.explicit) == 0 {
 				sc.DocumentMatchPool.Put(d)
+				return nil
+			}
+			n, err := docNumber(d.IndexInternalID)
+			sc.DocumentMatchPool.Put(d)
+			if err != nil {
+				return err
+			}
+			if n >= uint64(len(dm.pos)) {
+				return errNoDocument
+			}
+			if dm.explicit[n>>6]>>(n&63)&1 != 0 {
+				hidden++
 			}
 			return nil
 		}, false, nil
@@ -410,7 +467,7 @@ func (v *view) countMatches(ctx context.Context, q query.Query) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return int64(res.Total), nil
+	return int64(res.Total) - hidden, nil
 }
 
 // countMapped is how many assets have a document.

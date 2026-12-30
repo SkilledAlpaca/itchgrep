@@ -46,10 +46,13 @@ func groupArrivals(assets []models.Asset) []arrivalGroup {
 // refreshed games would make it false. Games never appear here and nothing on
 // the page depends on them, so a publish that changed only games changes
 // nothing about it.
-templ ArrivalsPage(assets []models.Asset, rates money.Rates) {
+templ ArrivalsPage(assets []models.Asset, rates money.Rates, ex NewExplicit, show bool) {
 	<div class="prose">
 		<h1 class="page-title">New Assets</h1>
-		if len(assets) == 0 {
+		if ex.AllHidden(len(assets)) {
+			<p>{ explicitAllHidden(ex.Matches) }</p>
+			<p><a class="btn" href={ templ.SafeURL(NewPathExplicit) } rel="nofollow">Show explicit listings</a></p>
+		} else if len(assets) == 0 {
 			<p>
 				itchgrep started recording when an asset first appears with
 				this release, so nothing has been marked as new yet. The
@@ -60,6 +63,14 @@ templ ArrivalsPage(assets []models.Asset, rates money.Rates) {
 				Grouped by the update that first found them. The date is when
 				itchgrep first saw an asset, not when it was published on
 				itch.io. This page lists assets only, not games.
+			</p>
+		}
+		if line := ex.Line(); line != "" && len(assets) > 0 {
+			<p class="results-explicit" data-explicit-note>
+				<span class="explicit-text">{ line }</span>
+				if label, href := ex.Link(); label != "" {
+					<a class="explicit-link" href={ templ.SafeURL(href) } rel="nofollow">{ label }<span class="visually-hidden">{ " explicit listings" }</span></a>
+				}
 			</p>
 		}
 	</div>
@@ -76,7 +87,7 @@ templ ArrivalsPage(assets []models.Asset, rates money.Rates) {
 					<div class="asset-list-wrap">
 						<div class="asset-grid">
 							for _, asset := range group.Assets {
-								@AssetCard(Filters{}, asset, rates)
+								@AssetCard(Filters{Explicit: show}, asset, rates)
 							}
 						</div>
 					</div>

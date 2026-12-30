@@ -1,5 +1,7 @@
 <!-- LTeX: language=en-US -->
 
+<img src="internal/web/static/logo.svg" alt="itchgrep logo" width="120">
+
 # itchgrep
 
 Search itch.io's games and game assets by any word in the title, author, description, or tags. The live site is at [itchgrep.com](https://itchgrep.com/).
@@ -30,6 +32,7 @@ The images follow your system's light or dark setting. The site has its own ligh
 - **Games and assets.** Search both, or use the All, Assets, and Games tabs to pick one. Each tab shows how many results it holds for your current search and filters. If a tab shows 0, opening it can still list looser matches that have only some of your words. Games are a smaller selection that leans toward popular ones, so a game you can't find may still be on itch.io.
 - **Text search.** One search matches titles, authors, descriptions, and tags. Small typos are fine, and quotation marks match an exact phrase.
 - **Hashtag search.** Type `#` to find a tag, and `-#` to hide one. `knight #low poly -#horror` searches for "knight" in listings tagged "low poly" and hides listings tagged "horror". You can combine up to four shown and four hidden tags.
+- **Explicit listings.** Listings with an explicit tag (adult, nsfw, porn, hentai, sex, erotic, futa, or futanari) are hidden by default, and every count leaves them out. The line under the results offers a Show link, and `explicit=show` in the address does the same. A search for one of those tags shows its listings without asking.
 - **Price.** Filter by Free, Paid, Under $5, Under $20, or a custom range with your own minimum and maximum.
 - **Currencies.** Show prices as listed, or converted to another currency with European Central Bank reference rates. A converted price is marked as approximate and carries the date of its rate.
 - **Similar.** Each listing in the search results has a Similar link that opens the listings most like it. Sharing more tags ranks higher, and rare tags count for more than common ones.

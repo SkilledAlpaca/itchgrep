@@ -60,6 +60,7 @@ var liveRoutes = map[string]bool{
 	"/opensearch.xml": true,
 	"/robots.txt":     true,
 	"/favicon.ico":    true,
+	"/favicon.svg":    true,
 	"/healthz":        true,
 	"/readyz":         true,
 }

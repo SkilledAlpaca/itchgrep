@@ -76,7 +76,7 @@ func TestErrorPagesPointBackToSearch(t *testing.T) {
 }
 
 func TestNewPageNamesAssetsOnlyAndNeverACrawlTime(t *testing.T) {
-	html := render(t, ArrivalsPage([]models.Asset{{GameId: "1", Title: "A", FirstSeen: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}}, sampleResults().Rates))
+	html := render(t, ArrivalsPage([]models.Asset{{GameId: "1", Title: "A", FirstSeen: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}}, sampleResults().Rates, NewExplicit{}, false))
 	assert.Contains(t, html, "lists assets only, not games")
 	assert.NotContains(t, html, "latest crawl")
 	assert.NotContains(t, html, "ago")

@@ -63,6 +63,13 @@ type Filters struct {
 	// converted page is shareable and cacheable like any other.
 	Currency string
 
+	// Explicit asks for explicit listings to be shown (?explicit=show). Without
+	// it they are hidden, which is the default and so is not in any address. It
+	// is not a narrowing filter: it changes which listings count, not which of
+	// them a visitor has chosen to look at, so it is left out of Narrowed and Any,
+	// and kept by Cleared, LikeOnly, WithLike, and ChipsCleared.
+	Explicit bool
+
 	// AllTags asks the full page to list every sidebar tag instead of the head
 	// (the no-script "More tags" link). Display only: it changes no result, so it
 	// is not part of Values, ShareURL or FragmentURL - only PageURL, the form a
@@ -173,12 +180,35 @@ func (f Filters) Values() url.Values {
 	if f.Currency != "" {
 		v.Set("cur", f.Currency)
 	}
+	// Redundant when a required tag is explicit: that page shows them anyway, and
+	// the one address for it has no parameter to say so.
+	if f.Explicit && !f.RequiresExplicit() {
+		v.Set(ExplicitParam, ExplicitShow)
+	}
 	// The default ordering depends on whether anything was searched for, so it
 	// is only worth encoding when it differs from what the server would pick.
 	if f.Sort != "" && f.Sort != f.defaultSort() {
 		v.Set("sort", f.Sort)
 	}
 	return v
+}
+
+// ExplicitParam and ExplicitShow are the one query parameter of the explicit
+// filter and its one value. Hiding is the default and has no parameter.
+const (
+	ExplicitParam = "explicit"
+	ExplicitShow  = "show"
+)
+
+// RequiresExplicit reports whether a required tag is one of the explicit tags,
+// which shows explicit listings whatever else was asked.
+func (f Filters) RequiresExplicit() bool { return models.HasExplicitTag(f.Tags) }
+
+// WithExplicit returns these filters showing explicit listings, or hiding them.
+func (f Filters) WithExplicit(show bool) Filters {
+	next := f
+	next.Explicit = show
+	return next
 }
 
 func (f Filters) defaultSort() string {
@@ -343,14 +373,14 @@ func (f Filters) WithAuthor(author string) Filters {
 // also say "autopoke"), and keeps the price and the currency. The visitor can
 // narrow the new list afterward. The order starts as the likeness.
 func (f Filters) WithLike(gameId, kind string) Filters {
-	return Filters{Like: gameId, Kind: kind, Price: f.Price, Min: f.Min, Max: f.Max, Currency: f.Currency}
+	return Filters{Like: gameId, Kind: kind, Price: f.Price, Min: f.Min, Max: f.Max, Currency: f.Currency, Explicit: f.Explicit}
 }
 
 // LikeOnly is the similarity list with nothing added to it: the same source and
 // catalog, and the currency, without the words, tags, creator, or price a visitor
 // narrowed it by. For the way back from a list narrowed to nothing.
 func (f Filters) LikeOnly() Filters {
-	return Filters{Like: f.Like, Kind: f.Kind, Currency: f.Currency}
+	return Filters{Like: f.Like, Kind: f.Kind, Currency: f.Currency, Explicit: f.Explicit}
 }
 
 // LikeNarrowed reports whether anything narrows a similarity list further: a
@@ -439,7 +469,7 @@ func (f Filters) WithSort(sort string) Filters {
 // "clear everything": a person clicking "clear filters" next to their own query
 // means the tags, not the search they just typed.
 func (f Filters) Cleared() Filters {
-	next := Filters{Query: f.Query, Sort: f.Sort, Currency: f.Currency}
+	next := Filters{Query: f.Query, Sort: f.Sort, Currency: f.Currency, Explicit: f.Explicit}
 	if next.Sort == models.SortSimilar {
 		next.Sort = ""
 	}

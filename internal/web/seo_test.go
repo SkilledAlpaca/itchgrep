@@ -417,7 +417,7 @@ func TestTagsPageListsEveryTagAtOrAboveTheLimitGroupedByLetter(t *testing.T) {
 	assert.Contains(t, body, "4 tags have at least 20 listings.")
 	assert.Equal(t, 1, strings.Count(body, "<h1"))
 	assert.NotContains(t, body, "hx-get", "plain links, nothing that needs a script")
-	assert.Equal(t, "All Tags — itchgrep", first(reTitle, body))
+	assert.Equal(t, "All itch.io Tags, A to Z — itchgrep", first(reTitle, body))
 }
 
 func TestEveryLinkOnTheTagsPageReturns200(t *testing.T) {

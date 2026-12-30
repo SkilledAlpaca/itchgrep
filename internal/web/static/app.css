@@ -181,10 +181,24 @@ select {
 }
 
 .site-head .brand {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
   border-radius: 0.5rem;
+}
+
+/* The logo is in the home link but drawn over the wrapper's left edge,
+ * centered on the wordmark and the date line together, so it spans both and
+ * takes no height of its own: the band is as tall as before. The wrapper makes
+ * room for it, and the date line starts where the wordmark does. */
+.site-head .brand-logo {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  display: block;
+  width: 2.75rem;
+  height: 2.75rem;
+  transform: translateY(-50%);
 }
 
 .site-head .brand-text {
@@ -196,12 +210,15 @@ select {
  * logo never moves between pages and the band is the same height on all of
  * them. */
 .brand-wrap {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  justify-content: center;
   min-width: 0;
   max-width: 100%;
   min-height: 2.9rem;
+  padding-left: 3.25rem;
 }
 
 /* The kit gives the link a flex basis on phones, meant for the row; here the
@@ -299,9 +316,15 @@ select {
     font-size: min(1.5rem, 9.5vw);
   }
 
+  .site-head .brand-logo {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+
   .brand-wrap {
     flex: 1 1 12rem;
     min-height: 2.625rem;
+    padding-left: 3rem;
   }
 
   .site-head .nav a[aria-current="page"]::after {
@@ -814,9 +837,65 @@ main.ff-notfound {
   color: var(--ink);
 }
 
+/* The count and what the explicit filter is doing, on one line. The heading's
+ * own margin moves to the bar, so the line over the cards is as tall as before
+ * with or without the note. */
+.results-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1.25rem;
+  margin: 0.25rem 0 0.875rem;
+}
+
+.results-bar .results-heading {
+  margin: 0;
+}
+
+.results-explicit {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  color: var(--ink-soft);
+}
+
+.explicit-text {
+  margin-right: 0.5rem;
+}
+
+/* The link is the same words, accent colored, with a 44px target made from
+ * padding that a negative margin takes back, so the line stays compact. */
+.explicit-link {
+  display: inline-block;
+  padding: 0.75rem 0.5rem;
+  margin: -0.75rem -0.5rem;
+  font-weight: 600;
+  color: var(--link);
+  border-radius: 0.5rem;
+  text-decoration: none;
+}
+
+.explicit-link:focus-visible {
+  text-decoration: underline;
+}
+
+@media (hover: hover) {
+  .explicit-link:hover {
+    text-decoration: underline;
+  }
+}
+
 .results-for {
   font-weight: 400;
   color: var(--ink-soft);
+}
+
+/* In the flex results bar it takes a line of its own under the count and the
+ * explicit note, with no pull on the heading it used to tuck under. */
+.results-bar .result-note {
+  flex: 0 0 100%;
+  order: 3;
+  margin: 0.25rem 0 0;
 }
 
 .result-note {

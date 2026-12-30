@@ -211,6 +211,9 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 		// cached at the edge for a day so they stop reaching the 404 page.
 		r.Get("/favicon.ico", web.HandleFavicon)
 		r.Head("/favicon.ico", web.HandleFavicon)
+		// The address every page links as its icon.
+		r.Get("/favicon.svg", web.HandleFavicon)
+		r.Head("/favicon.svg", web.HandleFavicon)
 		r.Get("/apple-touch-icon.png", web.HandleAppleTouchIcon)
 		r.Head("/apple-touch-icon.png", web.HandleAppleTouchIcon)
 		r.Get("/.well-known/security.txt", web.HandleSecurityTxt)

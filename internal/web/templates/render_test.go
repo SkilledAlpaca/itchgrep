@@ -321,7 +321,7 @@ func TestArrivalsPageRendersCardsNewestFirst(t *testing.T) {
 	assets := []models.Asset{
 		{GameId: "1", Title: "Freshly Arrived", Link: "https://a.itch.io/f", FirstSeen: time.Date(2026, 8, 27, 3, 0, 0, 0, time.UTC)},
 	}
-	html := render(t, ArrivalsPage(assets, money.Fallback()))
+	html := render(t, ArrivalsPage(assets, money.Fallback(), NewExplicit{}, false))
 
 	assert.Contains(t, html, "New Assets")
 	assert.NotContains(t, html, "this week", "the list spans crawls, so it does not claim a week")
@@ -335,7 +335,7 @@ func TestArrivalsPageExplainsAnEmptyIndex(t *testing.T) {
 	// An index built before this feature shipped has nothing stamped yet. That
 	// has to read as "wait for the next crawl", not as a page that looks
 	// broken or forgot to render its results.
-	html := render(t, ArrivalsPage(nil, money.Fallback()))
+	html := render(t, ArrivalsPage(nil, money.Fallback(), NewExplicit{}, false))
 
 	assert.Contains(t, html, "next weekly crawl")
 	assert.NotContains(t, html, `id="asset-list"`)
@@ -492,7 +492,7 @@ func TestArrivalsCardsAreNotLiveHtmxLinks(t *testing.T) {
 	// /new has no #results-region, so a card link left under htmx dies with
 	// htmx:targetError and navigates nowhere. The wrapper must disable htmx for
 	// every card, and the links must still carry a real href to fall back on.
-	html := render(t, ArrivalsPage(sampleResults().Assets, money.Fallback()))
+	html := render(t, ArrivalsPage(sampleResults().Assets, money.Fallback(), NewExplicit{}, false))
 
 	assert.Contains(t, html, `<div id="asset-list" hx-disable>`)
 	assert.Contains(t, html, `href="/?author=ana"`)

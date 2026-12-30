@@ -295,7 +295,7 @@ func TestEveryPageCarriesTheIndexLineOnceAboveTheDisclaimerText(t *testing.T) {
 		"empty":   ResultsRegion(Filters{Query: "zzqx"}, Results{Page: 1}),
 		"about":   About(shellWithIndex(PageAbout).Age, shellWithIndex(PageAbout).Coverage),
 		"saved":   SavedPage(),
-		"new":     ArrivalsPage(nil, sampleResults().Rates),
+		"new":     ArrivalsPage(nil, sampleResults().Rates, NewExplicit{}, false),
 	} {
 		current := PageSearch
 		switch name {

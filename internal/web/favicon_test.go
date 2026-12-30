@@ -16,8 +16,11 @@ func TestHandleFavicon(t *testing.T) {
 	if got := rec.Header().Get("Content-Type"); got != "image/svg+xml" {
 		t.Errorf("Content-Type = %q, want image/svg+xml", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=86400" {
-		t.Errorf("Cache-Control = %q, want public, max-age=86400", got)
+	if got := rec.Header().Get("Cache-Control"); got != iconMaxAge {
+		t.Errorf("Cache-Control = %q, want %q", got, iconMaxAge)
+	}
+	if rec.Header().Get("ETag") == "" {
+		t.Error("no ETag: a long cache time needs a validator")
 	}
 	if !strings.HasPrefix(rec.Body.String(), "<svg ") {
 		t.Errorf("body does not start with <svg: %q", rec.Body.String())

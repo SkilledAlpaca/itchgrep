@@ -267,7 +267,11 @@ templ NoResults(f Filters, r Results) {
 		} else {
 			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } match these filters.</h2>
 		}
-		if f.Like != "" {
+		if allExplicitHidden(r) {
+			// The advice that follows is about spelling and filters, and neither is
+			// the trouble: the matches are there and hidden.
+			@explicitEmpty(f, r)
+		} else if f.Like != "" {
 			// The notice above says it all.
 		} else if f.Narrowed() {
 			<p>Every filter narrows the results. Try removing one.</p>
@@ -278,10 +282,25 @@ templ NoResults(f Filters, r Results) {
 			<p>There is nothing to show yet.</p>
 		}
 		<p class="notice-actions">
-			<a class="btn" href="/">Browse { noResultsNoun(f, r) }</a>
-			<a class="btn alt" href="/new">See new arrivals</a>
+			// With the explicit listings shown by choice, the way out keeps the
+			// choice. When they are the only matches, "Show explicit listings" is
+			// the one filled button and this one steps back to the outline.
+			<a class={ "btn", templ.KV("alt", allExplicitHidden(r)) } href={ templ.SafeURL(browseHref(f)) }>Browse { noResultsNoun(f, r) }</a>
+			<a class="btn alt" href={ templ.SafeURL(newHref(f)) }>See new arrivals</a>
 		</p>
 	</div>
+}
+
+// explicitEmpty is what an empty page says when every match is explicit and
+// hidden: how many, and the button that shows them. A button in look, a filter
+// link underneath, so it works without scripting.
+templ explicitEmpty(f Filters, r Results) {
+	<p>{ explicitAllHiddenFor(r) }</p>
+	<p>
+		@filterLink("btn", f.WithExplicit(true).ShareURL(), f.WithExplicit(true), nil) {
+			Show explicit listings
+		}
+	</p>
 }
 
 // noSimilar is the heading and explanation of an empty similarity list. It names
@@ -296,6 +315,8 @@ templ noSimilar(f Filters, r Results) {
 		case r.LikeTitle == "":
 			<h2 id="results" tabindex="-1">There is no listing to compare with.</h2>
 			<p>The link names a listing that is not in this index.</p>
+		case allExplicitHidden(r):
+			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } similar to { displayTitle(r.LikeTitle) }{ explicitLikeNarrowing(f) }.</h2>
 		case f.LikeNarrowed():
 			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } similar to { displayTitle(r.LikeTitle) } match{ likeNarrowing(f) }.</h2>
 			<p>Everything you add narrows the list of close matches further. Try removing one.</p>

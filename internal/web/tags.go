@@ -60,5 +60,7 @@ func (h *handler) HandleTags(w http.ResponseWriter, r *http.Request) {
 		_, err := out.Write(body)
 		return err
 	})
-	templates.Layout(templates.TagsTitle, h.indexable(templates.PageTags, "/tags", templates.TagsDescription()), shared).Render(r.Context(), w)
+	shell := h.indexable(templates.PageTags, "/tags", templates.TagsDescription())
+	shell.Meta.JSONLD = templates.TagsJSONLD(templates.TagsTitle, templates.TagsDescription())
+	templates.Layout(templates.TagsTitle, shell, shared).Render(r.Context(), w)
 }

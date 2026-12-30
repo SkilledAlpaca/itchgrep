@@ -91,6 +91,10 @@ type dataset struct {
 	// takes its matches from the index and everything else from eng (see docMap).
 	docs *docMap
 
+	// vis is the default view without the explicit listings, worked out at load;
+	// nil when no listing is explicit (see visible).
+	vis *visible
+
 	// hits remembers the answers to recent searches (see hitCache) so that paging
 	// through one costs a slice, not another pass over the data. It belongs to
 	// this dataset, so an answer can never outlive the data it was computed from.
@@ -823,6 +827,7 @@ func (c *Cache) doRefresh() error {
 		index:           newIndex,
 		eng:             newEngine,
 		docs:            newDocs,
+		vis:             buildVisible(newData, newEngine),
 		hits:            newHitCache(hitCacheSize),
 		sims:            newHitCache(simCacheSize),
 		indexInfo:       info,

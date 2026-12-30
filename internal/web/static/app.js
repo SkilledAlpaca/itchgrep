@@ -1296,6 +1296,7 @@ function loadTagRows(done) {
 		var theirs = res.headers.get('X-Itchgrep-Build');
 		var ours = pageBuild();
 		if (!res.ok || (theirs && ours && theirs !== ours)) throw new Error('tag list unavailable');
+		mine.explicit = res.headers.get('X-Itchgrep-Explicit-Tags') || '';
 		return res.text();
 	}).then(function (html) {
 		settle(parseTagRows(html));
@@ -1354,6 +1355,22 @@ function matchRows(rows, body) {
 		}
 	}
 	return starts.concat(inside);
+}
+
+// The explicit tags are left out of the list while their listings are hidden, but
+// typing one as "#nsfw" searches for it all the same. The words come with the tag
+// list (a header of its response, from models.ExplicitTags), not from a copy here.
+function isExplicitTagWord(body) {
+	var list = tagData.explicit || '';
+	var key = tagKey(body);
+	if (key === '' || list === '') return false;
+	return list.split(' ').some(function (slug) { return tagKey(slug) === key; });
+}
+
+// What is said, shown and announced, when no listed tag matches what was typed.
+function noMatchText(body) {
+	if (isExplicitTagWord(body)) return 'Press Enter to search for this tag.';
+	return 'No tag matches \u201c' + body + '\u201d.';
 }
 
 // The server says "No tag is called ..." under a search it could not honor. While
@@ -1488,7 +1505,7 @@ function renderTags() {
 		fillLiveOnce(live, 'find|' + matches.map(function (r) { return r.slug; }).join('\n'), rows, matches, false);
 		live.hidden = matches.length === 0;
 		none.hidden = matches.length !== 0;
-		none.textContent = matches.length === 0 ? 'No tag matches \u201c' + tagUI.token.body.trim() + '\u201d.' : '';
+		none.textContent = matches.length === 0 ? noMatchText(tagUI.token.body.trim()) : '';
 		setUnknownNote(block, matches.length === 0);
 		return;
 	}
@@ -1557,7 +1574,7 @@ function announceMatches() {
 	if (!matches) return;
 	var body = tagUI.token.body.trim();
 	if (matches.length === 0) {
-		say('No tag matches \u201c' + body + '\u201d.');
+		say(noMatchText(body));
 		return;
 	}
 	var shown = Math.min(matches.length, TAGS_FOUND_MAX);

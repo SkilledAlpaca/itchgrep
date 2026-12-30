@@ -68,10 +68,15 @@ func PoolAttr(f Filters, tags []models.Tag) string {
 
 // PoolKey names the tab a pool belongs to, so app.js keeps one draw per tab.
 func PoolKey(f Filters) string {
-	if f.Kind == "" {
-		return "all"
+	key := f.Kind
+	if key == "" {
+		key = "all"
 	}
-	return f.Kind
+	// The two modes draw from different tags, so each keeps its own draw.
+	if f.Explicit {
+		key += "+explicit"
+	}
+	return key
 }
 
 // scriptName is the name app.js builds from a slug when none is sent.

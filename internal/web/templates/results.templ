@@ -90,6 +90,16 @@ type Results struct {
 	// cache.Results.Catalogs). Nil when the tabs have no counts to show, and
 	// then they are drawn without.
 	Catalogs *CatalogCounts
+
+	// ExplicitMatches is how many of the matches are explicit listings: the ones
+	// left out when ExplicitHidden is set, the ones among the results otherwise
+	// (see cache.Results.ExplicitMatches).
+	ExplicitMatches int64
+	// ExplicitHidden is set when explicit listings were left out of these results.
+	ExplicitHidden bool
+	// ExplicitForced is set when the request asked to hide them and a required
+	// explicit tag, or an explicit similarity source, showed them anyway.
+	ExplicitForced bool
 }
 
 // CatalogCounts is the count beside each catalog tab. All is the two together.
@@ -164,7 +174,11 @@ func allTagsHref(f Filters, r Results) string {
 	f.AllTags = !f.AllTags
 	if r.FirstPageURL != "" {
 		if f.AllTags {
-			return r.FirstPageURL + "?" + MoreTagsParam + "=1"
+			sep := "?"
+			if strings.Contains(r.FirstPageURL, "?") {
+				sep = "&"
+			}
+			return r.FirstPageURL + sep + MoreTagsParam + "=1"
 		}
 		return r.FirstPageURL
 	}
@@ -201,7 +215,14 @@ func popularHead(tags []models.Tag) []models.Tag {
 // exactly as before, and app.js turns a click on either into that same swap.
 func facetHref(f Filters, slug string, tagPage bool) string {
 	if f.Bare() || tagPage {
-		return "/tag/" + url.PathEscape(slug)
+		href := "/tag/" + url.PathEscape(slug)
+		if f.Explicit && !models.IsExplicitTag(slug) {
+			// The visitor asked for explicit listings; the tag's own page would
+			// hide them again. Not the page worth indexing, so a query string and
+			// nofollow (see filterRel).
+			href += "?" + ExplicitParam + "=" + ExplicitShow
+		}
+		return href
 	}
 	return f.WithTag(slug).ShareURL()
 }
@@ -268,8 +289,11 @@ func resultStatus(f Filters, r Results) string {
 	if sentence := filterSentence(f, r.LikeTitle); sentence != "" {
 		status += " " + sentence
 	}
-	if r.AnyWordFallback {
+	if r.AnyWordFallback && r.Total > 0 {
 		status = addSentence(status, anyWordNote)
+	}
+	if sentence := explicitSentence(f, r); sentence != "" {
+		status = addSentence(status, sentence)
 	}
 	if f.AtTagLimit() {
 		status = addSentence(status, "Tag limit reached.")
@@ -313,7 +337,7 @@ templ filterLink(class string, href string, next Filters, attrs templ.Attributes
 // other. The exception is a /tag/ path, which is the clean, sitemap-listed page
 // crawlers are meant to follow.
 func filterRel(href string) templ.Attributes {
-	if strings.HasPrefix(href, "/tag/") {
+	if strings.HasPrefix(href, "/tag/") && !strings.Contains(href, "?") {
 		return nil
 	}
 	return templ.Attributes{"rel": "nofollow"}
@@ -579,6 +603,9 @@ const (
 templ hiddenFields(f Filters, set fieldSet) {
 	if set != fieldsForSearch && f.Query != "" {
 		<input type="hidden" name="q" value={ f.Query }/>
+	}
+	if f.Explicit && !f.RequiresExplicit() {
+		<input type="hidden" name={ ExplicitParam } value={ ExplicitShow }/>
 	}
 	for _, tag := range f.Tags {
 		<input type="hidden" name="tags" value={ tag }/>
@@ -943,6 +970,25 @@ templ ResultsHeading(f Filters, r Results) {
 	}
 }
 
+// ExplicitNote is the line beside the results count that says what the explicit
+// filter is doing, and the link that changes it. It is a sibling of the heading,
+// not part of it, so it stays visible on the front page, where the heading is
+// visually hidden. The link is a filter link like the others (nofollow, htmx,
+// works without scripting); "explicit listings" is in its name for a screen
+// reader, and the visible word is the start of that name.
+templ ExplicitNote(f Filters, r Results) {
+	if line := explicitLine(f, r); line != "" {
+		<p class="results-explicit" data-explicit-note>
+			<span class="explicit-text">{ line }</span>
+			if label, next := explicitSwitch(f, r); label != "" {
+				@filterLink("explicit-link", next.ShareURL(), next, nil) {
+					{ label }<span class="visually-hidden">{ " explicit listings" }</span>
+				}
+			}
+		</p>
+	}
+}
+
 // ResultsRegion is everything below the search box: the tags, the one row of
 // filters, the heading, and the first page of results. It is what every filter
 // link swaps, because changing a filter changes all of it - the tag counts are
@@ -955,7 +1001,10 @@ templ ResultsRegion(f Filters, r Results) {
 		@TagBlock(f, r)
 		if r.Total > 0 {
 			@FilterRow(f, r)
-			@ResultsHeading(f, r)
+			<div class="results-bar">
+				@ResultsHeading(f, r)
+				@ExplicitNote(f, r)
+			</div>
 		}
 		<div class="asset-list-wrap">
 			<div id="asset-list" class="asset-grid">

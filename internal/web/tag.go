@@ -2,6 +2,7 @@ package web
 
 import (
 	"itchgrep/internal/web/templates"
+	"itchgrep/pkg/models"
 	"net/http"
 	"strings"
 
@@ -47,7 +48,20 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filters := templates.Filters{Tags: []string{slug}, AllTags: r.URL.Query().Get(templates.MoreTagsParam) == "1"}
+	// An explicit tag's page shows its listings whatever is asked, so the choice
+	// only means something on the others (see Filters.Explicit); on those it is
+	// dropped from the address, as it is from a search that requires one.
+	if q := r.URL.Query(); q.Has(templates.ExplicitParam) && models.IsExplicitTag(slug) {
+		q.Del(templates.ExplicitParam)
+		target := "/tag/" + slug
+		if len(q) > 0 {
+			target += "?" + q.Encode()
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+		return
+	}
+	show := r.URL.Query().Get(templates.ExplicitParam) == templates.ExplicitShow && !models.IsExplicitTag(slug)
+	filters := templates.Filters{Tags: []string{slug}, AllTags: r.URL.Query().Get(templates.MoreTagsParam) == "1", Explicit: show}
 	page, ok := pageParam(r, h.cache.PageSize())
 	if !ok {
 		h.badPage(w, r, "/tag/"+slug)
@@ -71,18 +85,26 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		// Past the last page, "back to the first page" is this tag page, not the
 		// equivalent /?tags= query-string form.
 		results.FirstPageURL = "/tag/" + slug
+		if show {
+			results.FirstPageURL += "?" + templates.ExplicitParam + "=" + templates.ExplicitShow
+		}
 		results.TagPage = slug
 		shell := h.tagShell(filters, slug)
 		title := templates.TagPageTitle(slug, results)
 		description := templates.TagPageDescription(slug, results)
+		// Rated adult for the explicit tags' own pages and for a page that shows
+		// explicit listings by choice; the preview image is the site's own either
+		// way, and no listing cover is ever put in the page's head.
+		adult := models.IsExplicitTag(slug) || show
 		if indexableTag(results, r.URL.RawQuery) {
 			shell.Meta = templates.Meta{
 				Description: description,
 				Canonical:   templates.BaseURL + "/tag/" + slug,
 				JSONLD:      templates.TagJSONLD(slug, templates.TagName(slug), strings.TrimSuffix(title, " — itchgrep"), description),
+				Adult:       adult,
 			}
 		} else {
-			shell.Meta = templates.Meta{Description: description, Robots: templates.RobotsNoIndexFollow}
+			shell.Meta = templates.Meta{Description: description, Robots: templates.RobotsNoIndexFollow, Adult: adult}
 		}
 		tagPage = templates.LayoutHead(title, nil, shell, templates.Index(filters, results))
 		if filters.AllTags {

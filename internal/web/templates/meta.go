@@ -57,6 +57,12 @@ type Meta struct {
 
 	// JSONLD is the page's structured data, already encoded (see JSONLD).
 	JSONLD string
+
+	// Adult adds the adult content rating (<meta name="rating" content="adult">),
+	// which safe-search filters read. It is set on the explicit tag pages, on any
+	// page that requires an explicit tag, and on any page showing explicit
+	// listings by choice, and nowhere else.
+	Adult bool
 }
 
 func (m Meta) text() string {
@@ -119,6 +125,9 @@ func HomeJSONLD() string {
 	node["@context"] = "https://schema.org"
 	node["description"] = HomeDescription
 	node["inLanguage"] = "en"
+	// The other names the site goes by, and who runs it, which the footer says.
+	node["alternateName"] = "itchgrep.com"
+	node["publisher"] = map[string]any{"@type": "Organization", "name": "FleeceForge", "url": "https://fleeceforge.com"}
 	doc, err := JSONLD(node)
 	if err != nil {
 		return ""
@@ -156,4 +165,59 @@ func TagJSONLD(slug, name, pageName, description string) string {
 		return ""
 	}
 	return doc
+}
+
+// breadcrumb is the trail of a page one step below the front page: the site's
+// name, which is the wordmark in the header, then the page's own, which is its
+// visible heading. Only names the page shows.
+func breadcrumb(path, name string) map[string]any {
+	crumb := func(pos int, label, url string) map[string]any {
+		return map[string]any{"@type": "ListItem", "position": pos, "name": label, "item": url}
+	}
+	return map[string]any{
+		"@type": "BreadcrumbList",
+		"itemListElement": []any{
+			crumb(1, siteName, BaseURL+"/"),
+			crumb(2, name, BaseURL+path),
+		},
+	}
+}
+
+// BreadcrumbJSONLD is the structured data of a text page: its trail from the
+// front page. name is the page's visible heading.
+func BreadcrumbJSONLD(path, name string) string {
+	doc := breadcrumb(path, name)
+	doc["@context"] = "https://schema.org"
+	out, err := JSONLD(doc)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// TagsJSONLD is the structured data of the All Tags page: a collection, with
+// its trail. The title is the page's own and the description the one in its
+// meta tag.
+func TagsJSONLD(title, description string) string {
+	out, err := JSONLD(map[string]any{
+		"@context":    "https://schema.org",
+		"@type":       "CollectionPage",
+		"name":        title,
+		"url":         BaseURL + "/tags",
+		"description": description,
+		"inLanguage":  "en",
+		"isPartOf":    siteNode(),
+		"breadcrumb":  breadcrumb("/tags", "All Tags"),
+	})
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// PageMetaWithTrail is PageMeta with the page's breadcrumb data.
+func PageMetaWithTrail(path, description, name string) Meta {
+	m := PageMeta(path, description)
+	m.JSONLD = BreadcrumbJSONLD(path, name)
+	return m
 }

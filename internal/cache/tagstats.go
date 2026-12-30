@@ -38,24 +38,36 @@ func gameTotalsOf(universe []models.Tag) map[string]int64 {
 // TagListings is every tag the loaded listings carry that has at least min of
 // them, with its count in all and per catalog, in slug order. It reads the
 // histograms built at load, so it costs a pass over the tags and no search.
+//
+// The counts are what the tag's own page shows a visitor who has not asked for
+// explicit listings: an ordinary tag counts the listings that are not explicit,
+// and an explicit tag, whose page shows every listing it has, counts all of them.
+// So the sitemap, the All Tags page, and the page itself agree on a tag's count
+// and on whether it reaches min.
 func (c *Cache) TagListings(min int64) []models.TagListing {
 	d := c.current()
 	out := make([]models.TagListing, 0, len(d.tagCatalog))
-	for slug, total := range d.tagCatalog {
-		if total < min {
+	for slug := range d.tagCatalog {
+		l := d.listing(slug)
+		if l.Total < min {
 			continue
 		}
-		out = append(out, d.listing(slug, total))
+		out = append(out, l)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
 	return out
 }
 
-func (d *dataset) listing(slug string, total int64) models.TagListing {
+// listing is the count of one tag as its own page states it (see TagListings).
+func (d *dataset) listing(slug string) models.TagListing {
+	all, kinds := d.tagCatalog, d.kindCatalog
+	if d.vis != nil && !models.IsExplicitTag(slug) {
+		all, kinds = d.vis.tagCatalog, d.vis.kindCatalog
+	}
 	return models.TagListing{
 		Slug:   slug,
-		Total:  total,
-		Assets: d.kindCatalog[models.KindAssets][slug],
-		Games:  d.kindCatalog[models.KindGames][slug],
+		Total:  all[slug],
+		Assets: kinds[models.KindAssets][slug],
+		Games:  kinds[models.KindGames][slug],
 	}
 }

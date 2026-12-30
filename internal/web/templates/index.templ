@@ -60,6 +60,9 @@ templ Header(shell Shell) {
 		<div class="wrap">
 			<div class="brand-wrap">
 				<a class="brand" href="/">
+					// Decorative: the link's name is the wordmark and "home". The size
+					// is in the markup, so nothing moves as the file loads.
+					<img class="brand-logo" src={ Asset("logo.svg") } alt="" width="44" height="44"/>
 					<span class="brand-text">
 						<span class="wordmark"><span>ITCH</span><span class="mark-grep">GREP</span><span class="caret" aria-hidden="true"></span></span>
 					</span>
