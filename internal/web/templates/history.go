@@ -165,11 +165,18 @@ func (r HistoryRow) GamesMissing() string {
 	return "not recorded"
 }
 
-// Notes is the detail table's last column: a run resumed from a checkpoint, and
-// a games phase that did not replace the games, since the games column itself
-// shows the number alone.
+// Notes is the detail table's last column: a light update and its part, a run
+// resumed from a checkpoint, and a games phase that did not replace the games,
+// since the games column itself shows the number alone.
 func (r HistoryRow) Notes() string {
 	var notes []string
+	if r.rec.Mode == models.CrawlModeLight {
+		note := "light update"
+		if r.rec.Parts > 0 {
+			note = fmt.Sprintf("light update, part %d of %d", r.rec.Part+1, r.rec.Parts)
+		}
+		notes = append(notes, note)
+	}
 	if r.rec.Resumed {
 		notes = append(notes, "resumed from checkpoint")
 	}

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"itchgrep/internal/logging"
+	"itchgrep/internal/spool"
 	"itchgrep/internal/storage"
 
 	"github.com/blevesearch/bleve/v2"
@@ -62,7 +64,10 @@ func selfHealIndexFormat() error {
 		// could not repair that on the spot, left a marker, and so did a webserver
 		// that could not open the index: the index opens fine here but is not
 		// what is served.
-		return repairMarkedIndex(0)
+		if err := repairMarkedIndex(0); err != nil {
+			return err
+		}
+		return checkListingsAtStart()
 	}
 
 	logging.Info("Published index is unusable (%s); rebuilding as scorch from assets.json - this takes minutes, the webserver keeps serving the old data meanwhile", reason)
@@ -102,6 +107,7 @@ var indexRepairNotBefore time.Time
 func watchIndexMarker(ctx context.Context) {
 	for sleepOrDone(ctx, indexMarkerCheckEvery) {
 		repairMarkedIndexIfDue()
+		checkListingsIfDue()
 	}
 }
 
@@ -119,10 +125,40 @@ func repairMarkedIndexIfDue() {
 		return
 	}
 	defer scrapeInProgress.Store(false)
-	if err := repairMarkedIndex(indexRepairLockWait); err != nil {
+	switch err := repairMarkedIndex(indexRepairLockWait); {
+	case errors.Is(err, spool.ErrNoSpace):
+		indexRepairNotBefore = time.Now().Add(noSpaceRetryAfter)
+		logNoSpaceRefusal("index repair", err)
+	case err != nil:
 		indexRepairNotBefore = time.Now().Add(indexRepairRetryAfter)
 		logging.Error("The scheduled index repair failed, trying again in %s: %v", indexRepairRetryAfter, err)
 	}
+}
+
+// noSpaceRetryAfter is how long a scheduled repair that the disk refused is left
+// alone. A refusal is cheap and does not count as an attempt, so it only waits
+// for room to appear.
+var noSpaceRetryAfter = 30 * time.Minute
+
+// noSpaceLogEvery is how often a scheduled repair repeats the same refusal in
+// the log: one line when it starts, then one every few hours while it lasts.
+const noSpaceLogEvery = 6 * time.Hour
+
+var (
+	noSpaceLogMu   sync.Mutex
+	noSpaceLogLast = map[string]time.Time{}
+)
+
+// logNoSpaceRefusal logs a repair that was refused for lack of disk space, as a
+// warning, at most once every noSpaceLogEvery for each kind of repair.
+func logNoSpaceRefusal(what string, err error) {
+	noSpaceLogMu.Lock()
+	defer noSpaceLogMu.Unlock()
+	if last, ok := noSpaceLogLast[what]; ok && time.Since(last) < noSpaceLogEvery {
+		return
+	}
+	noSpaceLogLast[what] = time.Now()
+	logging.Warning("The scheduled %s was refused for lack of disk space and does not count as an attempt; trying again in %s, and saying so again in %s if it lasts: %v", what, noSpaceRetryAfter, noSpaceLogEvery, err)
 }
 
 // repairMarkedIndex rebuilds the index from the published assets.json when a
@@ -169,15 +205,16 @@ func repairMarkedIndex(wait time.Duration) error {
 	}
 
 	logging.Info("The index and assets.json may disagree, or the webserver could not open the index (%s marker); rebuilding the index from assets.json - this takes minutes, the webserver keeps serving the old data meanwhile", storage.IndexStaleFileName)
-	if err := rebuildPublished(false); err != nil {
+	if err := rebuildFromPublished(false, true); err != nil {
+		if errors.Is(err, spool.ErrNoSpace) {
+			// Refused before anything was built or published: the disk is the
+			// problem and not the repair, so the try does not count, and the marker
+			// stays for when there is room.
+			if uerr := storage.UndoIndexStaleAttempt(); uerr != nil {
+				logging.Warning("Could not take back the repair attempt in the %s marker: %v", storage.IndexStaleFileName, uerr)
+			}
+		}
 		return fmt.Errorf("rebuildPublished: %w", err)
-	}
-	assets, err := storage.GetAssets()
-	if err != nil {
-		return fmt.Errorf("storage.GetAssets: %w", err)
-	}
-	if err := storage.PutAssets(assets); err != nil {
-		return fmt.Errorf("storage.PutAssets: %w", err)
 	}
 	clearIndexStaleMarker()
 	logging.Info("Index repair complete")
@@ -301,10 +338,36 @@ var publishRebuiltIndex = storage.PublishIndex
 // right before the index is published, the first write, and the caller clears it
 // after the last. A rebuild that publishes the index alone writes nothing that
 // can disagree with assets.json, so it leaves none.
-func rebuildPublished(markStale bool) error {
-	assets, err := storage.GetAssets()
+func rebuildPublished(markStale bool) error { return rebuildFromPublished(markStale, false) }
+
+// rebuildFromPublished is rebuildPublished that can also write assets.json again
+// as it was read (rewrite), from the same spool file, so that the published list
+// is read from assets.json once and held in the temporary folder, not in memory
+// (ADR 0015). The index goes first and assets.json last, as in every publish.
+func rebuildFromPublished(markStale, rewrite bool) error {
+	run, err := storage.NewSpoolRun()
 	if err != nil {
+		return err
+	}
+	defer run.Close()
+	if err := checkSpoolSpace("the index rebuild", false); err != nil {
+		return err
+	}
+	list, err := newListWriter(run, "list.assets")
+	if err != nil {
+		return err
+	}
+	defer list.abort()
+	if err := storage.StreamAssets(list.add); err != nil {
 		return fmt.Errorf("storage.GetAssets: %w", err)
+	}
+	built, err := list.finish()
+	if err != nil {
+		return err
+	}
+	defer built.Close()
+	if err := checkBuildSpace(built, "the index rebuild"); err != nil {
+		return err
 	}
 
 	// A missing rates file only happens on an index published before rates
@@ -313,9 +376,14 @@ func rebuildPublished(markStale bool) error {
 	// internal/cache, which makes the same trade for the same reason.
 	rates := storedRates()
 
-	indexed, err := storage.BuildIndex(assets, rates)
+	indexed, err := buildIndex(built, rates)
 	if err != nil {
 		return fmt.Errorf("storage.BuildIndex: %w", err)
+	}
+	if rewrite {
+		if err := checkAssetsSpace(built, "the index rebuild"); err != nil {
+			return err
+		}
 	}
 
 	logging.Info("Publishing rebuilt index to %s", storage.IndexPath())
@@ -328,10 +396,15 @@ func rebuildPublished(markStale bool) error {
 		}
 		return fmt.Errorf("storage.PublishIndex: %w", err)
 	}
-	// assets.json is not rewritten: it is exactly what was just read back out
-	// and reindexed, so touching it again would only cost a write for no
+	// assets.json is not rewritten unless asked: it is exactly what was just read
+	// back out and reindexed, so touching it again would only cost a write for no
 	// change in content.
 	logging.Info("Rebuilt and published a scorch index for %d assets from existing data", indexed)
+	if rewrite {
+		if err := storage.PutAssetsFrom(built); err != nil {
+			return fmt.Errorf("storage.PutAssets: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -355,15 +428,8 @@ func rebuildIndexOffline() error {
 		return fmt.Errorf("storage.LockPublish: %w", err)
 	}
 	defer unlock()
-	if err := rebuildPublished(true); err != nil {
+	if err := rebuildFromPublished(true, true); err != nil {
 		return err
-	}
-	assets, err := storage.GetAssets()
-	if err != nil {
-		return fmt.Errorf("storage.GetAssets: %w", err)
-	}
-	if err := storage.PutAssets(assets); err != nil {
-		return fmt.Errorf("storage.PutAssets: %w", err)
 	}
 	clearIndexStaleMarker()
 	return nil

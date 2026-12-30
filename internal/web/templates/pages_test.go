@@ -24,7 +24,7 @@ func TestAboutIsShortAndCurrent(t *testing.T) {
 	for _, stale := range []string{"7,200", "sidebar", "every game and asset", "most popular games", "conforms to", "Disclaimer"} {
 		assert.NotContains(t, html, stale)
 	}
-	assert.Contains(t, html, "smaller selection that leans toward popular ones")
+	assert.Contains(t, html, "Games are still being added")
 	assert.Contains(t, html, "games and game assets")
 	assert.Less(t, len(strings.Fields(stripTags(html))), 420, "About stays a short page")
 

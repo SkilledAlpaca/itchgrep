@@ -3,6 +3,8 @@ package web
 import (
 	"net/http"
 	"sync/atomic"
+
+	"itchgrep/internal/cache"
 )
 
 // draining is set when the process has been asked to stop and is still serving
@@ -65,6 +67,20 @@ func (h *handler) HandleReadyz(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("no data"))
 		return
 	}
+	// How the data was loaded, for an operator: the body stays "ready" for the
+	// monitors that match it, and a refused update never makes the answer a 503,
+	// since the data being served is still good.
+	setStatusHeaders(w, h.cache.Status())
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("ready"))
+}
+
+// setStatusHeaders shows how the data was loaded and whether the newest publish
+// was refused (see cache.Status).
+func setStatusHeaders(w http.ResponseWriter, st cache.Status) {
+	w.Header().Set("X-Listings-Source", st.Source)
+	if st.Refused != "" {
+		w.Header().Set("X-Update-Refused", "yes")
+		w.Header().Set("X-Update-Refused-Reason", st.Refused)
+	}
 }

@@ -199,8 +199,8 @@ func TestTheMappingHoldsForEveryDocumentOfAnIndexOfManySegments(t *testing.T) {
 		want[h.ID] = true
 	}
 	for _, p := range got.pos {
-		assert.True(t, want[d.data[p].GameId], "%s", d.data[p].GameId)
-		delete(want, d.data[p].GameId)
+		assert.True(t, want[d.src.ID(int(p))], "%s", d.src.ID(int(p)))
+		delete(want, d.src.ID(int(p)))
 	}
 	assert.Empty(t, want, "no document is left without a position")
 }
@@ -208,22 +208,22 @@ func TestTheMappingHoldsForEveryDocumentOfAnIndexOfManySegments(t *testing.T) {
 func TestAMappingThatDisagreesWithTheIndexIsRefused(t *testing.T) {
 	c := newLoadedCache(t, 36)
 	d := c.current()
-	require.NoError(t, d.docs.verify(d.index, d.data, d.dataMap, len(d.data)), "the real mapping passes")
+	require.NoError(t, d.docs.verify(d.index, d.src, d.src.Len()), "the real mapping passes")
 
 	swapped := &docMap{pos: append([]int32(nil), d.docs.pos...)}
 	swapped.pos[0], swapped.pos[1] = swapped.pos[1], swapped.pos[0]
-	err := swapped.verify(d.index, d.data, d.dataMap, len(d.data))
+	err := swapped.verify(d.index, d.src, d.src.Len())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "in the index but the mapping says")
 
 	short := &docMap{pos: d.docs.pos[:2]}
-	assert.Error(t, short.verify(d.index, d.data, d.dataMap, len(d.data)), "numbers past the mapping")
+	assert.Error(t, short.verify(d.index, d.src, d.src.Len()), "numbers past the mapping")
 
 	dropped := &docMap{pos: append([]int32(nil), d.docs.pos...)}
 	dropped.pos[0] = -1
-	assert.ErrorContains(t, dropped.verify(d.index, d.data, d.dataMap, len(d.data)), "mapping dropped it", "a document with an asset must not be dropped")
+	assert.ErrorContains(t, dropped.verify(d.index, d.src, d.src.Len()), "mapping dropped it", "a document with an asset must not be dropped")
 
-	assert.ErrorContains(t, d.docs.verify(d.index, d.data, d.dataMap, len(d.data)+1), "saw", "a document the hook never reported")
+	assert.ErrorContains(t, d.docs.verify(d.index, d.src, d.src.Len()+1), "saw", "a document the hook never reported")
 }
 
 // lyingCount is an index that reports more documents than it holds.

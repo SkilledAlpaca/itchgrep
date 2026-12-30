@@ -7,6 +7,7 @@
 package logging
 
 import (
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -125,4 +126,19 @@ func Fatal(format string, v ...any) {
 	caller := callerInfo()
 	logInstance.fatalLogger.Printf("%s: "+format, append([]interface{}{caller}, v...)...)
 	os.Exit(1)
+}
+
+// SetOutput sends every level to w, and returns a function that puts stdout
+// back. It is for a test that needs to see what was logged; call it before
+// the goroutines under test start, as it is not synchronized with logging.
+func SetOutput(w io.Writer) (restore func()) {
+	assertInstanceExists()
+	old := logInstance
+	logInstance.debugLogger = log.New(w, "DEBG: ", 0)
+	logInstance.infoLogger = log.New(w, "INFO: ", 0)
+	logInstance.warningLogger = log.New(w, "WARN: ", 0)
+	logInstance.errorLogger = log.New(w, "ERRO: ", 0)
+	logInstance.fatalLogger = log.New(w, "FATL: ", 0)
+	logInstance.eventLogger = log.New(w, "", 0)
+	return func() { logInstance = old }
 }

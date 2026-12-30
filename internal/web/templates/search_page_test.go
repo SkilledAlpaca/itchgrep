@@ -111,6 +111,14 @@ func TestNoResultsKeepsOnlyTheHeadingAndAnEmptyState(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(html, "<h2"))
 }
 
+func TestLoadMoreCountsFromThePageSizeNotFromTheRecordsThatCameBack(t *testing.T) {
+	r := sampleResults()
+	r.Total = 100
+	r.HasMore = true
+	r.PageSize = 36
+	assert.Contains(t, render(t, AssetPage(Filters{}, r)), "Showing 36 of 100", "two records came back, 34 were left out as damaged")
+}
+
 func TestNoResultsWithFiltersKeepsTheAndExplanation(t *testing.T) {
 	html := render(t, ResultsRegion(Filters{Query: "x", Tags: []string{"a", "b"}}, Results{Page: 1}))
 	assert.Contains(t, html, "Every filter narrows the results")

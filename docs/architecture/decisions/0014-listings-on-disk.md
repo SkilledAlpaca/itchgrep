@@ -1,0 +1,59 @@
+# 0014: The listings' text stays on disk, in listings.dat
+
+Status: Accepted (implemented)
+
+## Context
+
+The webserver held every listing in memory: titles, descriptions, links, thumbnails and tags, in a list of structs decoded from `assets.json`. At 2.2 million listings that list was most of the process, and a data swap held two of them (the old one until its last request ended, and the new one while it loaded). Part A of the full catalog scan work (streaming the file, storing repeated strings once, collecting more often during a swap) took the swap peak from 8.2 GB to about 5 GB at that size, but the text is still there twice.
+
+Nothing about a request needs the text of more than a page. A search with no text query is answered from small per-listing numbers (the engine, `internal/cache/engine.go`), a text query by the search index, and in both cases the listings are read only for the 36 that are shown. No request path scans the text of all the listings. What reads it at load is `buildEngine`, for the title ordering and the author ids.
+
+## Decision
+
+`storage.BuildIndex` also writes `listings.dat` into the staging index directory (`internal/listings`). The index and the listings are published by the one rename, so they cannot come from different publishes, and an open file stays readable after the directory is replaced, as the index does.
+
+The file holds, in popularity order with ties in `assets.json` order (a listing's position is its number everywhere, so the webserver does not sort):
+
+- a header with the format version, the count, and the place, length and CRC-32 of every section, itself checksummed;
+- one fixed-width column per value the engine needs: the numeric id, popularity, recency rank, first seen, price in dollars as the index stores it, free and game flags, the title's rank among all titles, a hash of the author, and the tag ids with their offsets and the tag vocabulary;
+- the ids in order, to look an id up by binary search instead of holding a map of strings;
+- the offsets of the records, and the records: each listing as the JSON `assets.json` holds, behind its own CRC-32.
+
+The webserver keeps the columns it reads on a request (the first-seen times, prices, flags, tag lists and author hashes, the orderings built from them, the ids) and reads a listing's record with `ReadAt` when a page shows it. It does not map the file: a file damaged under a running process then fails the read that meets it, with an error, and not the process with a signal.
+
+Both ways of loading make the engine the same way. `listings.Compute` derives the columns from a list of assets (when there is no `listings.dat`) and the file holds the same columns written down; `engineFromColumns` is the only code that builds the engine from them. A parity test (`internal/cache/listings_test.go`) loads one published dataset both ways and compares every column, every ordering, the document map, and the answers to several thousand requests: all sorts, catalogs, price bands, tags and exclusions, authors, a first-seen floor, similar lists and text queries, page by page, field by field.
+
+A missing, damaged, truncated or newer-format `listings.dat`, or one whose count differs from the index's document count, is logged once and the dataset loads from `assets.json` as before, so data published by an earlier build still loads. The columns are checked at load; a record that fails its checksum fails the request that shows it, with a logged error, and no other. A list the format cannot hold (an id that is not a plain decimal number, an id twice, two authors with one hash) is published without the file.
+
+`assets.json` stays the source of truth and its modification time still tells the webserver to reload. When only `assets.json` changes (the index directory is the one already open), the dataset keeps the listings it has: the file was published with that index, and `assets.json` is rewritten around it only for tags it already carries.
+
+## Consequences
+
+- Memory per listing at rest falls from the listing's text plus about 150 bytes of columns to the columns alone, and a swap holds two sets of columns, not two sets of text. Measured with 2,175,834 generated listings (about 1.1 GB of `assets.json`), the same load script and the same three swaps under load, in a container with an 8 GB limit:
+  | | Before Part A | Part A | This decision |
+  | --- | --- | --- | --- |
+  | Peak total at start-up and rest | 5,236 MB | 1,982 MB | 1,020 MB |
+  | Anonymous memory at rest | 4,400 MB | 1,714 MB | 344 MB |
+  | Peak total over three swaps under load | 8,192 MB (the limit) | 5,098 MB | 2,069 MB |
+  | Peak anonymous over three swaps | 6,458 MB | 4,082 MB | 980 MB |
+  | Time to ready | 30 s | 56 s | 12 s |
+  | Load p50, p95 | 24 ms, 635 ms | 24 ms, 721 ms | 24 ms, 659 ms |
+
+  With a 3 GB limit and `GOMEMLIMIT` of 2,400 MiB the same three swaps under load peak at 1,813 MB with no errors. The page cache is the part of the total that the system can reclaim, and it holds the index and `listings.dat` as they are read.
+- The title ordering and the author filter no longer need the text at load: the file stores the title's rank, and an author is a keyed 64-bit hash of the folded name (HMAC-SHA-256 cut to 64 bits). The key is 16 random bytes made for each file and kept in its header (the webserver's in-memory load makes its own), and the webserver hashes the author in the URL with the file's key. The first version used unkeyed FNV-1a, and two printable names (`5dhukzzwu10td` and `3tzrcpgv4xx0c`) were found that share a hash, which would have switched the file off for the whole site by posting one listing. With a key chosen at build time nobody can pick names that collide; if the builder meets a collision by bad luck (about one in ten million at two million authors) it makes another key and tries again, up to five times, and only then publishes without the file.
+- `BuildIndex` now prepares its copy of the list as `PutAssets` does (genre tags, then the page readings) so that `listings.dat` holds what `assets.json` holds. A game with 29 or more tags may now get its genre tag in the index when it did not before, which makes the index and `assets.json` agree at that boundary.
+- The tag histograms of a dataset loaded from the file count each tag once per listing, as the engine does. They differ from the in-memory load's only for a listing that repeats a tag, which the published lists do not hold.
+- `listings.dat` is about as large as `assets.json` (1.2 GB at 2.2 million listings) and is a second copy on disk, rewritten with every index build. It is regenerable: `dataservice rebuild-index` makes it from `assets.json`.
+- A request that shows a page reads 36 records from the file instead of copying 36 structs, a few hundred microseconds with the page cache warm.
+- Publishing from a stream of listings, so that the dataservice does not hold the whole list either, is a separate step (Part D of the low memory spec) and not part of this decision.
+
+## Changes after review
+
+- **Which build a file belongs to.** `BuildIndex` makes a random build id and writes it into the index (`SetInternal`, the key `storage.BuildIDKey`) and into the `listings.dat` header, and also into `listings.build` beside the file with the listing count. The webserver opens the file, opens the index, compares the ids (and the count), and loads from `assets.json` when they differ or when the index has no id. A count alone could not tell a file restored from a backup or left by another build from the right one. The directory is looked at again after both opens, and a refresh that finds the index directory was replaced in between starts over (up to three tries), so a publish that lands between the two opens does not pair the old file with the new index.
+- **One damaged record is not a damaged page.** A record that fails its checksum, is cut short or is not a listing is left out of the page, the rest of the page is served, and the loss is logged at ERROR at most once a minute with the number left out since. The total on the page is unchanged. A failure that is not about one record (a closed file, a disk read error) still fails the request. The data service's check (below) is what repairs the file.
+- **No fallback to `assets.json` at large sizes while something is served.** Reading `assets.json` into memory costs about five times its size, and beside the dataset being served that took a swap at 2.2 million listings over a 3 GB limit. When a dataset is being served, the new publish has no usable `listings.dat` and `assets.json` is larger than `largeFallbackBytes` (300 MB, about 500 thousand listings), the refresh stops, the old data keeps serving, and an ERROR is logged once with the instruction to run `rebuild-index`. It is tried again when `assets.json`, the index or `listings.dat` change. With nothing loaded (start-up) the fallback is allowed at any size, since there is nothing to protect, and small datasets fall back as before. `/readyz` stays 200 and shows `X-Listings-Source: file` or `memory`, and `X-Update-Refused: yes` with the reason when an update was refused.
+- **The data service checks and repairs the file.** At start and every six hours it reads `listings.dat` end to end as a stream (`listings.Check`: every section's checksum, the structure `Open` requires, every record's checksum, holding only ids and offsets, about 63 MB of process memory at 2.2 million listings) and compares its build id and count with `listings.build`, which it can read while the webserver holds the index locked. A missing, damaged or mismatched file, including the missing file of a data directory from before this feature, is rebuilt through the same path as the stale-marker repair (index first, `assets.json` rewritten last so a running webserver reloads). A list the format cannot hold is recorded as such in `listings.build` and is not damage. The look holds neither the crawl guard nor the publish lock; the guard is taken for a rebuild only, and a game details stage that stepped aside is started again afterward. The rebuild is the stale-marker repair's path (marker, index, `assets.json` rewritten last, marker cleared). Each attempt is written to `listings-repair` on disk before the rebuild starts, so one that fails or is killed counts across restarts: after three attempts for the same `assets.json` the check leaves the file alone until `assets.json` changes or a day has passed, and a rebuild that finishes and still leaves an unusable file uses them up at once. The webserver also leaves the `index-stale` marker when its `listings.dat` is damaged or is not its index's, which covers an old `listings.dat` and `listings.build` restored together over a newer index (they agree with each other, so only the webserver can tell); the compose file mounts the data directory read-write for it. A refusal for a list the format cannot hold says that `rebuild-index` does not help.
+- **Restoring `assets.json` by hand.** `assets.json` is still the source of truth, but the index and `listings.dat` are built from it together. Copying an older or newer `assets.json` over a running stack leaves the index and `listings.dat` describing the old one, and the data service has no way to know. Run `rebuild-index` afterward (`docs/disaster-recovery.md`).
+- **Format version 2.** The header gained the author key and the build id, so version 1 files (never published beyond testing) are read as an older format and rebuilt.
+- A search from a listing whose record is damaged (`?like=`) answers as for an id that is not there, and the "Showing X of Y" count and the Load more button are worked out from the page size and the total, not from how many records a page came back with.
+- A tag a listing repeats counts once for that listing in both loads, so the sidebar is the same either way (the previous consequence above, about the histograms, no longer has an exception).

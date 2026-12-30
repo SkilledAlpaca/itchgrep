@@ -42,11 +42,11 @@ func catalogOracle(t *testing.T, c *Cache, opts SearchOptions, anyWord bool) Cat
 	opts.Page, opts.Limit = 1, 0
 	var like *simList
 	if opts.Like != "" {
-		idx, ok := v.dataMap[opts.Like]
+		idx, ok := v.src.Pos(opts.Like)
 		if !ok {
 			return Catalogs{}
 		}
-		like = referenceSimilar(v.data, idx)
+		like = referenceSimilar(v.allAssets(), idx)
 	}
 	count := func(kind string) int64 {
 		o := opts

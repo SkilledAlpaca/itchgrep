@@ -61,7 +61,7 @@ func realShape() (assets []models.Asset, universe []models.Tag) {
 }
 
 func (c *Cache) loadTagStats(universe []models.Tag) {
-	c.cur.kindCatalog = kindHistograms(c.cur.data)
+	c.cur.kindCatalog = kindHistograms(c.cur.allAssets())
 	c.cur.gameTotals = gameTotalsOf(universe)
 }
 

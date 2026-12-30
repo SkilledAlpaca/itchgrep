@@ -347,6 +347,17 @@ resume behavior above.
 (`checkpointInterval` in `cmd/dataservice/main.go`) — verified directly
 against that constant, not assumed.
 
+## A light run fails, keeps retrying, or removes too much
+
+These apply when `LIGHT_CRAWL=true` ([ADR 0016](architecture/decisions/0016-light-weekly-crawl.md)); the log lines are in [observability.md](observability.md).
+
+- **`the root view held N ids, under 90%`, or the newest view:** itch.io returned thin or blocked pages. The run published nothing, deleted its checkpoint and backs off as a full crawl does. Check `SCRAPE_RPS` and the 429 count in the log; the next try reads the views again.
+- **`a catalog scan holds the catalog`:** a `catalog-scan` is running. The run is postponed, not failed, and starts at the next 15-minute check after the scan ends. Stop the scan only if the light run is urgent.
+- **`refusing to publish` with `under 95% of the ... published`:** too many assets were nominated and removal is on. Read the `nominated` lines, and set `LIGHT_CRAWL_REMOVE=false` until they look right.
+- **A restart in the middle:** `checkpoint-light.json` in the data directory holds the run, and a restart within `CHECKPOINT_MAX_AGE` finishes it. A checkpoint of another part, or of a different `LIGHT_CRAWL_WEEKS`, is ignored. A leftover file from a run you abandoned can be deleted by hand while no crawl runs; it is also deleted by any full crawl and, at startup, when `LIGHT_CRAWL` is off.
+- **`Weekly check:` warnings, or a `Daily read` that is never complete:** the daily features ([ADR 0018](architecture/decisions/0018-daily-new-listings.md)) are described in [observability.md](observability.md#daily-reads-and-the-weekly-check-in-the-crawler-log). Set `DAILY_NEW=false` to turn them off while keeping the light crawl; deleting `daily.json` only makes the next daily read start without marks.
+- **Back to the full crawl:** set `LIGHT_CRAWL=false`, restart the dataservice and trigger a full crawl (`POST /trigger-fetch`, with no `mode`). The full crawl rebuilds everything a light run left as published, including tags, ranks and removed listings.
+
 ## Disk filling up
 
 **On disk, under `DATA_PATH`:** `index.bleve/` (the published search

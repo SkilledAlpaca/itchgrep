@@ -420,7 +420,7 @@ func TestAFailedAssetsWriteRestoresTheIndexFromThePublishedData(t *testing.T) {
 	seedPublished(t, nil, gameEntries("g", 4))
 	orig := putAssets
 	t.Cleanup(func() { putAssets = orig })
-	putAssets = func([]models.Asset) error { return fmt.Errorf("disk full") }
+	putAssets = func(storage.AssetSource) error { return fmt.Errorf("disk full") }
 
 	require.NoError(t, fetchAndStoreAssets())
 
@@ -441,7 +441,7 @@ func TestWhenTheRepairFailsTooTheNextStartRepairsTheIndex(t *testing.T) {
 	seedPublished(t, nil, gameEntries("g", 4))
 	origPut, origRebuild := putAssets, rebuildIndex
 	t.Cleanup(func() { putAssets, rebuildIndex = origPut, origRebuild })
-	putAssets = func([]models.Asset) error { return fmt.Errorf("disk full") }
+	putAssets = func(storage.AssetSource) error { return fmt.Errorf("disk full") }
 	rebuildIndex = func() error { return fmt.Errorf("still full") }
 
 	require.NoError(t, fetchAndStoreAssets())

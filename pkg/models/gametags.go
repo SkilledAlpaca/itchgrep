@@ -164,6 +164,36 @@ func Intern(assets []Asset) map[string]string {
 	return in
 }
 
+// Interner hands back one shared copy of each distinct string it is given. The
+// loader uses it for the fields that repeat across listings (authors, prices,
+// genres, kinds and tags), so a list of two million listings holds each of those
+// values once rather than once per listing. It is only for the duration of a
+// load: the map is dropped afterwards and the listings keep the shared strings.
+type Interner struct{ m map[string]string }
+
+// NewInterner returns an empty Interner.
+func NewInterner() *Interner { return &Interner{m: make(map[string]string, 4096)} }
+
+// String returns the shared copy of s.
+func (in *Interner) String(s string) string {
+	if c, ok := in.m[s]; ok {
+		return c
+	}
+	in.m[s] = s
+	return s
+}
+
+// Asset replaces the repeated strings of a with their shared copies. It writes
+// into a's tag slice, so it is for a listing just decoded, not one other code
+// is reading.
+func (in *Interner) Asset(a *Asset) {
+	a.Author = in.String(a.Author)
+	a.Price = in.String(a.Price)
+	a.Genre = in.String(a.Genre)
+	a.Kind = in.String(a.Kind)
+	internTags(a.Tags, in.m)
+}
+
 func internTags(tags []string, in map[string]string) {
 	for i, t := range tags {
 		if c, ok := in[t]; ok {
@@ -185,63 +215,93 @@ func internTags(tags []string, in map[string]string) {
 // page was read (HasPage) change, and each gets a new tag slice with interned
 // strings: the slice the caller held is never written through.
 func MergeGameTags(assets []Asset, f GameTagFile, vocab map[string]struct{}) {
-	if len(f.Games) == 0 {
+	m := NewGameTagMerger(f, vocab)
+	if m == nil {
 		return
 	}
-	in := make(map[string]string, 4096)
-	shared := make(map[string]int, 4096)
 	for i := range assets {
-		a := &assets[i]
-		if a.KindOrAsset() != KindGames {
-			continue
-		}
-		r, ok := f.Games[a.GameId]
-		if !ok || !r.HasPage() {
-			continue
-		}
-		for _, s := range r.SlugList() {
-			shared[s]++
-		}
+		m.Count(&assets[i])
 	}
 	for i := range assets {
-		a := &assets[i]
-		if a.KindOrAsset() != KindGames {
-			continue
-		}
-		r, ok := f.Games[a.GameId]
-		if !ok || !r.HasPage() {
-			continue
-		}
-		var extra []string
-		for _, s := range r.SlugList() {
-			if !ValidTagSlug(s) || slices.Contains(a.Tags, s) {
-				continue
-			}
-			if _, known := vocab[s]; known || shared[s] >= MinSharedGameTag {
-				extra = append(extra, s)
-			}
-		}
-		room := MaxTagsPerGame - len(a.Tags)
-		if len(extra) > 0 && room > 0 {
-			sort.Slice(extra, func(x, y int) bool {
-				if shared[extra[x]] != shared[extra[y]] {
-					return shared[extra[x]] > shared[extra[y]]
-				}
-				return extra[x] < extra[y]
-			})
-			if len(extra) > room {
-				extra = extra[:room]
-			}
-			tags := make([]string, 0, len(a.Tags)+len(extra))
-			tags = append(tags, a.Tags...)
-			tags = append(tags, extra...)
-			slices.Sort(tags)
-			a.Tags = tags
-		}
-		*a = a.WithGenreTag()
-		own := make([]string, len(a.Tags))
-		copy(own, a.Tags)
-		internTags(own, in)
-		a.Tags = own
+		m.Apply(&assets[i])
 	}
+}
+
+// GameTagMerger is MergeGameTags for a list that is read one listing at a time:
+// every listing goes through Count first, and then, in a second pass, through
+// Apply, which is what MergeGameTags does to each listing once the counts are in.
+// It holds the counts of the slugs, not the listings.
+type GameTagMerger struct {
+	f      GameTagFile
+	vocab  map[string]struct{}
+	in     map[string]string
+	shared map[string]int
+}
+
+// NewGameTagMerger returns the merger for the readings f, or nil when there are
+// none (then no listing changes and neither pass is needed).
+func NewGameTagMerger(f GameTagFile, vocab map[string]struct{}) *GameTagMerger {
+	if len(f.Games) == 0 {
+		return nil
+	}
+	return &GameTagMerger{f: f, vocab: vocab, in: make(map[string]string, 4096), shared: make(map[string]int, 4096)}
+}
+
+// Count is the first pass: it counts the slugs of a game whose page was read.
+func (m *GameTagMerger) Count(a *Asset) {
+	if a.KindOrAsset() != KindGames {
+		return
+	}
+	r, ok := m.f.Games[a.GameId]
+	if !ok || !r.HasPage() {
+		return
+	}
+	for _, s := range r.SlugList() {
+		m.shared[s]++
+	}
+}
+
+// Apply is the second pass: it merges the page's slugs into the tags of a, and
+// gives the game its genre as a tag. A listing that is not a game whose page was
+// read is left as it is.
+func (m *GameTagMerger) Apply(a *Asset) {
+	if a.KindOrAsset() != KindGames {
+		return
+	}
+	r, ok := m.f.Games[a.GameId]
+	if !ok || !r.HasPage() {
+		return
+	}
+	shared := m.shared
+	var extra []string
+	for _, s := range r.SlugList() {
+		if !ValidTagSlug(s) || slices.Contains(a.Tags, s) {
+			continue
+		}
+		if _, known := m.vocab[s]; known || shared[s] >= MinSharedGameTag {
+			extra = append(extra, s)
+		}
+	}
+	room := MaxTagsPerGame - len(a.Tags)
+	if len(extra) > 0 && room > 0 {
+		sort.Slice(extra, func(x, y int) bool {
+			if shared[extra[x]] != shared[extra[y]] {
+				return shared[extra[x]] > shared[extra[y]]
+			}
+			return extra[x] < extra[y]
+		})
+		if len(extra) > room {
+			extra = extra[:room]
+		}
+		tags := make([]string, 0, len(a.Tags)+len(extra))
+		tags = append(tags, a.Tags...)
+		tags = append(tags, extra...)
+		slices.Sort(tags)
+		a.Tags = tags
+	}
+	*a = a.WithGenreTag()
+	own := make([]string, len(a.Tags))
+	copy(own, a.Tags)
+	internTags(own, m.in)
+	a.Tags = own
 }

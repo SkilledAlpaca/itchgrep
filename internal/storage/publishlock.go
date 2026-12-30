@@ -86,6 +86,9 @@ func LockPublish(what string, wait time.Duration) (unlock func(), err error) {
 	if err := os.RemoveAll(StagingIndexPath()); err != nil {
 		logging.Warning("Could not remove a leftover staging index at %s: %v", StagingIndexPath(), err)
 	}
+	// The temporary files of a publish that died are no use to anyone either; a
+	// run that is still going holds its own lock and is left alone.
+	CleanSpool()
 	return func() {
 		f.Truncate(0)
 		f.Close()

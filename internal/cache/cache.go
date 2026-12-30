@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"itchgrep/internal/listings"
 	"itchgrep/internal/logging"
 	"itchgrep/internal/storage"
 	"itchgrep/pkg/models"
@@ -77,11 +78,11 @@ const expiryCheckTTL = 5 * time.Second
 // dataset however many refreshes land meanwhile. The hit cache is the one part
 // that fills in, and it locks itself.
 type dataset struct {
-	// dataMap indexes GameId to its position in data, rather than duplicating
-	// each asset, so the ~97k assets in data are held in memory exactly once.
-	dataMap map[string]int
-	data    []models.Asset
-	index   bleve.Index
+	// src is where the listings are: all of them in memory, or ids in memory and
+	// the text on disk (see listSource). A listing's position in it is its number
+	// in everything else the dataset keeps.
+	src   listSource
+	index bleve.Index
 
 	// eng answers requests with no text query from memory (see engine). Built
 	// from data on every refresh, so the two are always the same dataset.
@@ -255,6 +256,15 @@ type Cache struct {
 	// refresh. Only touched by doRefresh, which runs one at a time.
 	warned map[string]string
 
+	// statusMu guards refused, why the newest data is not being served.
+	statusMu sync.Mutex
+	refused  string
+
+	// damageMu guards the rate limit of the damaged-listing log.
+	damageMu      sync.Mutex
+	damageLogged  time.Time
+	damageSkipped int
+
 	// poisoned are the bolt files an open panicked on. The panic leaves a
 	// descriptor nobody can close, which still holds its lock on the file. A
 	// second read-only open would share that lock and read the same damage again,
@@ -264,6 +274,8 @@ type Cache struct {
 	// markWarned is set once a stale-index marker could not be written, so the
 	// failure is logged once and not for each file that panics.
 	markWarned bool
+	// listingsMarks counts the markers markListingsFault has asked for.
+	listingsMarks int
 }
 
 // NewCache builds an empty Cache with no data loaded yet - callers must call
@@ -284,10 +296,9 @@ func NewCache(pageSize int64) *Cache {
 // emptyDataset is what a Cache holds before its first load and after Close.
 func emptyDataset() *dataset {
 	return &dataset{
-		dataMap: make(map[string]int),
-		users:   new(sync.WaitGroup),
-		hits:    newHitCache(hitCacheSize),
-		sims:    newHitCache(simCacheSize),
+		users: new(sync.WaitGroup),
+		hits:  newHitCache(hitCacheSize),
+		sims:  newHitCache(simCacheSize),
 		// Seeded with the built-in table so that a cache which has not loaded
 		// yet, or one whose data directory holds no rates file, still has a
 		// dated snapshot to convert with rather than a nil map.
@@ -387,15 +398,6 @@ func (c *Cache) HasKind() bool {
 // HasGames reports whether the loaded dataset holds at least one game.
 func (c *Cache) HasGames() bool {
 	return c.current().hasGames
-}
-
-func anyGames(assets []models.Asset) bool {
-	for i := range assets {
-		if assets[i].KindOrAsset() == models.KindGames {
-			return true
-		}
-	}
-	return false
 }
 
 // PageSize is how many assets one page of results holds. Handlers need it to
@@ -580,7 +582,7 @@ func (c *Cache) safeRefresh() (err error) {
 // bolt file inside it. Two refreshes with the same key would fail the same way.
 func refreshKey() string {
 	var b strings.Builder
-	for _, p := range []string{filepath.Join(storage.Dir(), storage.DataFileName), storage.IndexPath(), filepath.Join(storage.IndexPath(), "store", "root.bolt")} {
+	for _, p := range []string{filepath.Join(storage.Dir(), storage.DataFileName), storage.IndexPath(), filepath.Join(storage.IndexPath(), "store", "root.bolt"), filepath.Join(storage.IndexPath(), listings.FileName)} {
 		fi, err := os.Stat(p)
 		if err != nil {
 			fmt.Fprintf(&b, "%s:missing;", p)
@@ -632,6 +634,7 @@ func (c *Cache) Close() error {
 	// request may still be using it: it is closed once nobody is.
 	c.retiring.Wait()
 	old.users.Wait()
+	closeSource(old.src)
 	if old.index == nil {
 		return nil
 	}
@@ -648,37 +651,93 @@ const indexOpenTimeout = "5s"
 // the asset list it answers about are both loaded. It is what /readyz reports.
 func (c *Cache) Ready() bool {
 	d := c.current()
-	return d.index != nil && d.data != nil
+	return d.index != nil && d.loaded()
 }
+
+// refreshGCPercent is the GC percentage in force while a refresh builds a
+// dataset: a collection every time the heap has grown by this share of what
+// survived the last one, against the default 100.
+const refreshGCPercent = 20
 
 // doRefresh performs the actual reload. The multi-MB download and
 // bleve.Open happen without holding cacheLock; the write lock is taken only
 // to swap the pointers in. On any failure the previously-loaded index/data
 // remain untouched and keep serving.
 func (c *Cache) doRefresh() error {
+	// While the new dataset is built the old one is still live, so the heap is
+	// about to double. At the default setting the runtime lets it grow to twice
+	// its live size before it collects, and that slack - garbage nobody needs
+	// but nobody has collected - is what took a swap to the container's limit.
+	// Collecting more often for the length of a refresh trades some background
+	// CPU, during the one minute in a week the heap is changing, for a lower
+	// peak. Put back as the refresh ends, however it ends.
+	defer debug.SetGCPercent(debug.SetGCPercent(refreshGCPercent))
+	if err := refreshStartHook(); err != nil {
+		return err
+	}
+
+	// The dataservice publishes by renaming a new directory over the old one, so
+	// a publish that lands while the index and its listings.dat are being opened
+	// can leave one of them from the old directory and one from the new. That is
+	// noticed after both are open (errReplaced) and the refresh begins again, on
+	// the directory that is there now. A few tries: publishes are minutes apart.
+	for try := 0; ; try++ {
+		err := c.refreshOnce()
+		if errors.Is(err, errReplaced) && try+1 < maxReplacedTries {
+			logging.Info("The index was replaced while it was being opened; starting over")
+			continue
+		}
+		return err
+	}
+}
+
+// refreshStartHook runs at the start of every refresh, with the lowered GC
+// percentage already in force. A variable so that a test can look at the
+// percentage, fail the refresh or make it panic.
+var refreshStartHook = func() error { return nil }
+
+// mapDocuments is buildDocMap, a variable so that a test can make the mapping fail.
+var mapDocuments = buildDocMap
+
+// betweenOpensHook runs after listings.dat is opened and before the index is. A
+// variable so that a test can publish at that moment.
+var betweenOpensHook = func() {}
+
+// maxReplacedTries is how many times a refresh starts over for a replaced index.
+const maxReplacedTries = 3
+
+// errReplaced is what refreshOnce returns when the index directory was replaced
+// between opening its two halves.
+var errReplaced = errors.New("cache: the index directory was replaced while it was being opened")
+
+// ErrFallbackRefused is returned by a refresh that did not load a new dataset
+// because it could only do so from assets.json, which at this size would need
+// more memory than the dataset being served and the new one can share.
+var ErrFallbackRefused = errors.New("cache: not loading a large assets.json beside the dataset being served")
+
+// largeFallbackBytes is the size of assets.json above which a refresh does not
+// read it into memory while another dataset is being served. Read whole, it takes
+// roughly five times its size (the decoded listings with their strings), and
+// beside the dataset in use that is what took a swap at 2.2 million listings
+// (about 1.2 GB of assets.json) over a 3 GB limit. 300 MB is 500 thousand
+// listings, where the two together still fit comfortably. With nothing served
+// there is nothing to protect and any size loads.
+//
+// A variable so that a test can lower it.
+var largeFallbackBytes int64 = 300 << 20
+
+// refreshOnce is one try at doRefresh's work.
+func (c *Cache) refreshOnce() error {
 	// we fetch this here already, since we can just stop if we fail to fetch even this
 	newServerUpdateTime, err := storage.GetAssetsUpdateTime()
 	if err != nil {
 		return fmt.Errorf("storage.GetAssetsUpdateTime: %w", err)
 	}
 
-	// fetch asset data
-	preFetchTime := time.Now()
-	newData, err := storage.GetAssets()
-	if err != nil {
-		return fmt.Errorf("storage.GetAssets: %w", err)
-	}
-	if newData == nil {
-		return errors.New("cache: storage.GetAssets returned no data")
-	}
-	fetchTime := time.Since(preFetchTime)
-	logging.Info("Fetched %d assets in %v", len(newData), fetchTime)
-
 	// Open the published index in place. There is no copy: the dataservice
 	// publishes by renaming a new directory over the old one, so this open
 	// resolves to the new inode while the currently-live index below keeps
 	// serving from the old one, which stays valid until we close it.
-	preFetchTime = time.Now()
 	//
 	// Unless it is the directory already open. An assets.json rewritten
 	// without a new index directory would open the same files a second time,
@@ -693,43 +752,99 @@ func (c *Cache) doRefresh() error {
 	live := c.current()
 	liveIndex, liveInfo := live.index, live.indexInfo
 	reuse := liveIndex != nil && liveInfo != nil && os.SameFile(liveInfo, info) && liveInfo.ModTime().Equal(info.ModTime())
+
+	// The listings come from listings.dat in the index directory when there is a
+	// usable one, and from assets.json when there is not (an index published by
+	// an older build, or a file that is damaged: see openListings). A dataset
+	// that already holds listings.dat of the index being kept has them still:
+	// listings.dat was published with that index, and assets.json is only
+	// rewritten around it for tags it already carries.
+	liveFile, _ := live.src.(*listings.File)
+	keepListings := reuse && liveFile != nil
+	var (
+		file    *listings.File
+		cols    *listings.Columns
+		newData []models.Asset
+	)
+	if !keepListings {
+		file, cols = c.openListings(indexPath)
+		if file != nil {
+			file.OnDamage = c.onDamage
+		}
+	}
+	// What a refresh that stops here must put back: the listings it opened.
+	closeFile := func() {
+		if file != nil {
+			_ = file.Close()
+		}
+	}
+
+	betweenOpensHook()
+	preFetchTime := time.Now()
 	newIndex := liveIndex
 	if reuse {
 		logging.Info("Index %s is the one already open; keeping it", indexPath)
 	} else {
 		newIndex, err = c.openGuarded(indexPath)
 		if err != nil {
+			closeFile()
 			return fmt.Errorf("bleve.OpenUsing %s: %w", indexPath, err)
 		}
-		fetchTime = time.Since(preFetchTime)
-		logging.Info("Opened index %s in %v", indexPath, fetchTime)
+		logging.Info("Opened index %s in %v", indexPath, time.Since(preFetchTime))
 	}
-
-	// sort newData by popularity (smaller numbers first). cmp.Compare rather
-	// than a subtraction cast to int: the difference of two int64s does not fit
-	// an int on a 32-bit build, where it would wrap and scramble the order.
-	//
-	// Stable, so assets with the same InvPopularity (they share a page number)
-	// keep the order assets.json lists them in, which is the order they were
-	// indexed in and so the order bleve breaks the same tie in.
-	slices.SortStableFunc(newData, func(i, j models.Asset) int {
-		return cmp.Compare(i.InvPopularity, j.InvPopularity)
-	})
-
-	// newDataMap indexes GameId to its position in newData, so a lookup is
-	// c.data[c.dataMap[id]] instead of duplicating every asset into the map.
-	newDataMap := make(map[string]int, len(newData))
-	hasRecency := false
-	for i, asset := range newData {
-		newDataMap[asset.GameId] = i
-		if asset.InvRecency > 0 {
-			hasRecency = true
+	closeIndex := func() {
+		if !reuse {
+			_ = newIndex.Close()
 		}
 	}
-
-	// Counted here with the other per-refresh work, outside the write lock.
-	newTagCatalog := tagHistogram(newData)
-	newKindCatalog := kindHistograms(newData)
+	// A publish that replaced the directory between the two opens leaves the
+	// listings from one build and the index from another. Looked at again here,
+	// with both open, so that the refresh can start over on what is there now.
+	if !reuse {
+		if again, err := os.Stat(indexPath); err != nil || !os.SameFile(info, again) {
+			closeFile()
+			closeIndex()
+			return errReplaced
+		}
+	}
+	// The file has to be this index's: the same build, and so the same number
+	// of entries. Anything else, a file restored from a backup or left by another
+	// build, is not read, however well formed it is.
+	if file != nil {
+		if why := listingsMismatch(newIndex, file); why != "" {
+			c.warnOnce(listings.FileName+" match", why, func() {
+				logging.Warning("%s in %s is not this index's: %s; reading assets.json instead", listings.FileName, indexPath, why)
+			})
+			c.markListingsFault(indexPath, "listings.dat is not this index's: "+why)
+			closeFile()
+			file, cols = nil, nil
+		} else {
+			delete(c.warned, listings.FileName+" match")
+		}
+	}
+	if file == nil && !keepListings {
+		if err := c.allowFallback(live); err != nil {
+			closeIndex()
+			return err
+		}
+		var err error
+		if newData, err = loadAssets(); err != nil {
+			closeIndex()
+			return err
+		}
+	}
+	if file == nil && !keepListings {
+		// sort newData by popularity (smaller numbers first). cmp.Compare rather
+		// than a subtraction cast to int: the difference of two int64s does not fit
+		// an int on a 32-bit build, where it would wrap and scramble the order.
+		//
+		// Stable, so assets with the same InvPopularity (they share a page number)
+		// keep the order assets.json lists them in, which is the order they were
+		// indexed in and so the order bleve breaks the same tie in.
+		slices.SortStableFunc(newData, func(i, j models.Asset) int {
+			return cmp.Compare(i.InvPopularity, j.InvPopularity)
+		})
+	}
 
 	// Probed before the swap, and outside the write lock, because it is a search
 	// against the index rather than a field read.
@@ -799,17 +914,53 @@ func (c *Cache) doRefresh() error {
 		newCrawledTime = newServerUpdateTime
 	}
 
-	// Derived from the sorted list and the same rates the index was priced
-	// with, outside the write lock like the rest of the per-refresh work.
-	newEngine := buildEngine(newData, newRates)
-	newDocs, err := buildDocMap(newIndex, newData, newDataMap, newEngine, hasPriceBands, indexHasFirstSeen(newIndex))
-	if err != nil {
-		// A dataset the cache cannot trust is not served. What is loaded keeps
-		// serving, and the index just opened is not kept either.
-		if !reuse {
-			_ = newIndex.Close()
+	// Derived from the listings and the same rates the index was priced with,
+	// outside the write lock like the rest of the per-refresh work.
+	var (
+		newSrc               listSource
+		newEngine            *engine
+		newDocs              *docMap
+		newVis               *visible
+		newTagCatalog        map[string]int64
+		newKindCatalog       map[string]map[string]int64
+		hasRecency, hasGames bool
+	)
+	if keepListings {
+		newSrc, newEngine, newDocs = live.src, live.eng, live.docs
+		newTagCatalog, newKindCatalog = live.tagCatalog, live.kindCatalog
+		newVis = live.vis
+		hasRecency, hasGames = live.hasRecency, live.hasGames
+	} else {
+		if file != nil {
+			newSrc = file
+		} else {
+			newSrc = newMemList(newData)
+			cols = listings.Compute(len(newData), func(i int) *models.Asset { return &newData[i] }, newRates)
 		}
-		return err
+		newEngine = engineFromColumns(cols)
+		var err error
+		newDocs, err = mapDocuments(newIndex, newSrc, cols.Pop, newEngine, hasPriceBands, indexHasFirstSeen(newIndex))
+		if err != nil {
+			// A dataset the cache cannot trust is not served. What is loaded keeps
+			// serving, and the index just opened is not kept either.
+			closeFile()
+			if !reuse {
+				_ = newIndex.Close()
+			}
+			return err
+		}
+		// Counted here with the other per-refresh work, outside the write lock.
+		if file != nil {
+			newTagCatalog, newKindCatalog = newEngine.tagHistogram(), newEngine.kindHistograms()
+		} else {
+			newTagCatalog, newKindCatalog = tagHistogram(newData), kindHistograms(newData)
+		}
+		newVis = buildVisible(newEngine)
+		hasRecency, hasGames = newEngine.ranked, newEngine.games > 0
+		// What the engine did not keep (popularity, recency, titles) goes now,
+		// not when the swap finishes: this is the moment two datasets are
+		// loaded at once.
+		cols = nil
 	}
 
 	// swap the new dataset in, holding the write lock only for the swap itself.
@@ -822,12 +973,11 @@ func (c *Cache) doRefresh() error {
 	}
 	next := &dataset{
 		users:           users,
-		dataMap:         newDataMap,
-		data:            newData,
+		src:             newSrc,
 		index:           newIndex,
 		eng:             newEngine,
 		docs:            newDocs,
-		vis:             buildVisible(newData, newEngine),
+		vis:             newVis,
 		hits:            newHitCache(hitCacheSize),
 		sims:            newHitCache(simCacheSize),
 		indexInfo:       info,
@@ -841,7 +991,7 @@ func (c *Cache) doRefresh() error {
 		tagUniverse:     newTagUniverse,
 		hasPriceBands:   hasPriceBands,
 		hasKind:         hasKind,
-		hasGames:        anyGames(newData),
+		hasGames:        hasGames,
 		dataUpdatedTime: newServerUpdateTime,
 		crawledTime:     newCrawledTime,
 	}
@@ -849,6 +999,7 @@ func (c *Cache) doRefresh() error {
 	old := c.cur
 	c.cur = next
 	c.cacheLock.Unlock()
+	c.setRefused("")
 
 	// The old dataset is torn down once its last request is done. Closing the
 	// index also releases the last reference to the directory the dataservice
@@ -863,6 +1014,64 @@ func (c *Cache) doRefresh() error {
 	return nil
 }
 
+// loadAssets reads the published assets.json, the whole of it into memory.
+func loadAssets() ([]models.Asset, error) {
+	start := time.Now()
+	data, err := storage.GetAssets()
+	if err != nil {
+		return nil, fmt.Errorf("storage.GetAssets: %w", err)
+	}
+	if data == nil {
+		return nil, errors.New("cache: storage.GetAssets returned no data")
+	}
+	logging.Info("Fetched %d assets in %v", len(data), time.Since(start))
+	return data, nil
+}
+
+// openListings opens the listings.dat published inside the index directory, and
+// returns it with the columns it holds. It returns nothing, and the refresh
+// reads assets.json as it always did, when there is none (an index published
+// before listings.dat existed), when it is damaged or cut short, or when it is
+// of a newer format than this build reads. The first is routine and logged
+// quietly; the others are logged once for as long as the same file stays that
+// way, as the metadata files are, since each means the dataservice should
+// publish again.
+func (c *Cache) openListings(indexPath string) (*listings.File, *listings.Columns) {
+	start := time.Now()
+	f, cols, err := listings.Open(filepath.Join(indexPath, listings.FileName))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			logging.Info("No %s in %s; reading assets.json", listings.FileName, indexPath)
+			delete(c.warned, listings.FileName)
+			return nil, nil
+		}
+		if c.warned == nil {
+			c.warned = map[string]string{}
+		}
+		if c.warned[listings.FileName] != err.Error() {
+			c.warned[listings.FileName] = err.Error()
+			logging.Warning("%s in %s cannot be used, reading assets.json instead: %v", listings.FileName, indexPath, err)
+		}
+		if !errors.Is(err, listings.ErrNewerVersion) {
+			c.markListingsFault(indexPath, "listings.dat cannot be used: "+err.Error())
+		}
+		return nil, nil
+	}
+	delete(c.warned, listings.FileName)
+	logging.Info("Read %d listings from %s in %v", f.Len(), listings.FileName, time.Since(start))
+	return f, cols
+}
+
+// closeSource closes a dataset's listings once nothing is reading them.
+func closeSource(src listSource) {
+	if src == nil {
+		return
+	}
+	if err := src.Close(); err != nil {
+		logging.Error("Failed to close the listings: %v", err)
+	}
+}
+
 // retire waits for the last request still using the index of the replaced
 // dataset d and then closes it. Close waits for it.
 func (c *Cache) retire(d *dataset) {
@@ -875,6 +1084,15 @@ func (c *Cache) retire(d *dataset) {
 				logging.Error("Failed to close previous index: %v", err)
 			}
 		}
+		closeSource(d.src)
+		// Nothing refers to the old listings now, but the runtime keeps their
+		// memory for the next collection and hands it back to the system
+		// only gradually. Left alone, each swap starts from a higher
+		// footprint than the last, and the next one is the one that reaches
+		// the container's limit. Dropped here, after the index is closed, so
+		// that one pass returns the listings and the index's memory together.
+		d = nil
+		debug.FreeOSMemory()
 	}()
 }
 
@@ -927,6 +1145,39 @@ func (c *Cache) markUnopenable(path string, fi os.FileInfo, haveFile bool, cause
 	}
 	logging.Warning("Left the %s marker; the dataservice rebuilds the index from assets.json and republishes it", storage.IndexStaleFileName)
 }
+
+// markListingsFault leaves the stale-index marker for the dataservice when the
+// published listings.dat is not usable with its index, so that it rebuilds the
+// pair without waiting for its next look. The case it is for is a listings.dat
+// and listings.build restored together over a newer index: both agree with each
+// other, so the dataservice sees nothing wrong, and only this side can tell. The
+// webserver mounts the data directory read-write (docker-compose.yml), and a
+// failure to write is logged once, as for an index that cannot be opened. A
+// marker names the index file, so a publish that replaces the index outdates it,
+// and a process leaves at most maxListingsMarks of them, so a pair that stays
+// wrong after a rebuild cannot keep the dataservice rebuilding.
+func (c *Cache) markListingsFault(indexPath, why string) {
+	if c.listingsMarks >= maxListingsMarks {
+		return
+	}
+	c.listingsMarks++
+	fi, err := os.Stat(filepath.Join(indexPath, "store", "root.bolt"))
+	if err != nil {
+		fi = nil
+	}
+	if err := markIndexUnopenable(why, fi); err != nil {
+		if !c.markWarned {
+			c.markWarned = true
+			logging.Error("Could not leave the %s marker asking the dataservice to rebuild the index: %v", storage.IndexStaleFileName, err)
+		}
+		return
+	}
+	logging.Warning("Left the %s marker; the dataservice rebuilds the index and listings.dat from assets.json", storage.IndexStaleFileName)
+}
+
+// maxListingsMarks is how many times one process asks for a rebuild because of
+// its listings.dat.
+const maxListingsMarks = 3
 
 // keepOnFault reports whether the previously loaded value of a metadata file
 // should stand in for one that could not be read: true unless the file is gone.
@@ -1053,3 +1304,112 @@ func buildFieldQuery(term string, fuzzyness int, prefixLen int) *query.Disjuncti
 // Both entry points this file used to expose - QueryCache and Page - are now
 // one Find in search.go, because tags, price and ordering apply equally to a
 // search and to a browse.
+
+// listingsMismatch says why f is not the listings of idx, or "" when it is. The
+// build id both carry is what ties them; the count is checked as well, since a
+// file that matches in id and not in count is damaged.
+func listingsMismatch(idx bleve.Index, f *listings.File) string {
+	raw, err := idx.GetInternal(storage.BuildIDKey)
+	if err != nil {
+		return fmt.Sprintf("the index's build id cannot be read: %v", err)
+	}
+	id, ok := listings.ParseBuildID(string(raw))
+	if !ok {
+		return "the index carries no build id (it was built before listings.dat, or by a build that did not write one)"
+	}
+	if id != f.Build() {
+		return "it is from another build than the index"
+	}
+	if docs, err := idx.DocCount(); err != nil || docs != uint64(f.Len()) {
+		return fmt.Sprintf("it holds %d listings and the index %d documents (%v)", f.Len(), docs, err)
+	}
+	return ""
+}
+
+// warnOnce runs log unless the last problem noted under name was this very one,
+// so a file that stays wrong is reported once rather than at every refresh.
+func (c *Cache) warnOnce(name, problem string, log func()) {
+	if c.warned == nil {
+		c.warned = map[string]string{}
+	}
+	if c.warned[name] != problem {
+		c.warned[name] = problem
+		log()
+	}
+}
+
+// allowFallback says whether a refresh may read assets.json into memory, as it
+// has to when there is no usable listings.dat. It may when nothing is being
+// served, at any size, and when the file is small. With a dataset being served
+// and a large assets.json it may not (see largeFallbackBytes): the refresh stops,
+// what is served stays served, and the refusal is logged at ERROR once and shown
+// by Cache.Status. It is tried again when the files change (see refreshKey), and
+// then also when the dataservice publishes a listings.dat that works.
+func (c *Cache) allowFallback(live *dataset) error {
+	if !live.loaded() {
+		return nil
+	}
+	fi, err := os.Stat(filepath.Join(storage.Dir(), storage.DataFileName))
+	if err != nil || fi.Size() <= largeFallbackBytes {
+		return nil
+	}
+	why := fmt.Sprintf("the published index has no usable %s and assets.json is %d MB, too large to read into memory beside the data being served (the limit is %d MB); still serving the previous data. Run rebuild-index in the data service", listings.FileName, fi.Size()>>20, largeFallbackBytes>>20)
+	if _, _, err := storage.ReadListingsBuild(storage.IndexPath()); errors.Is(err, storage.ErrListingsUnsupported) {
+		// The data service published it that way on purpose, so running it again
+		// gives the same answer.
+		why = fmt.Sprintf("the published list has ids that %s cannot hold (an id that is not a plain number, or one listed twice) and assets.json is %d MB, too large to read into memory beside the data being served (the limit is %d MB); still serving the previous data. rebuild-index does not help: the ids in the data have to be fixed", listings.FileName, fi.Size()>>20, largeFallbackBytes>>20)
+	}
+	c.warnOnce("fallback refused", why+fmt.Sprint(fi.ModTime().UnixNano()), func() { logging.Error("Not loading the new data: %s", why) })
+	c.setRefused(why)
+	return fmt.Errorf("%w: %s", ErrFallbackRefused, why)
+}
+
+// Status is how the cache loaded what it serves, for the readiness page.
+type Status struct {
+	// Source is "file" when the listings are read from listings.dat as pages ask,
+	// "memory" when they were loaded from assets.json, and "" when nothing is
+	// loaded.
+	Source string
+	// Refused is why the newest published data is not being served, or "".
+	Refused string
+}
+
+// Status reports the load mode and whether an update was refused.
+func (c *Cache) Status() Status {
+	var s Status
+	switch c.current().src.(type) {
+	case *listings.File:
+		s.Source = "file"
+	case *memList:
+		s.Source = "memory"
+	}
+	c.statusMu.Lock()
+	s.Refused = c.refused
+	c.statusMu.Unlock()
+	return s
+}
+
+func (c *Cache) setRefused(why string) {
+	c.statusMu.Lock()
+	c.refused = why
+	c.statusMu.Unlock()
+}
+
+// damageLogEvery is how often a damaged listing is logged however many are met.
+var damageLogEvery = time.Minute
+
+// onDamage is told by the listings file of a record it left out of a page. One
+// bad record can be on many pages, so the log is limited to one line a minute
+// with the number left out since the last.
+func (c *Cache) onDamage(pos int, err error) {
+	c.damageMu.Lock()
+	c.damageSkipped++
+	if time.Since(c.damageLogged) < damageLogEvery {
+		c.damageMu.Unlock()
+		return
+	}
+	n := c.damageSkipped
+	c.damageSkipped, c.damageLogged = 0, time.Now()
+	c.damageMu.Unlock()
+	logging.Error("Left a damaged listing out of a page (%d since the last report, this one at position %d): %v. The data service's next check rebuilds listings.dat", n, pos, err)
+}

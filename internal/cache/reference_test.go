@@ -28,12 +28,12 @@ func (c *Cache) referenceSearch(opts SearchOptions) (Results, error) {
 	var like *simList
 	likeNoTags := false
 	if opts.Like != "" {
-		idx, ok := v.dataMap[opts.Like]
+		idx, ok := v.src.Pos(opts.Like)
 		if !ok {
 			return Results{}, nil
 		}
-		likeTitle, like = v.data[idx].Title, referenceSimilar(v.data, idx)
-		likeNoTags = len(v.data[idx].Tags) == 0
+		likeTitle, like = v.allAssets()[idx].Title, referenceSimilar(v.allAssets(), idx)
+		likeNoTags = len(v.allAssets()[idx].Tags) == 0
 	}
 	from := (opts.Page - 1) * v.pageSize
 	if from < 0 {
@@ -57,7 +57,7 @@ func (c *Cache) referenceSearch(opts SearchOptions) (Results, error) {
 	}
 	res := Results{Total: ans.total, Tags: ans.tags, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: ans.anyWord, IndexAnswered: true}
 	for _, p := range ans.pos {
-		res.Assets = append(res.Assets, v.data[p])
+		res.Assets = append(res.Assets, v.allAssets()[p])
 	}
 	return res, nil
 }
@@ -98,7 +98,7 @@ func (v *view) referenceQuery(opts SearchOptions, like *simList, from, size int,
 		ans.tags = referenceFacetTags(res.Facets["tags"], opts.Tags)
 	}
 	for _, hit := range res.Hits {
-		if idx, ok := v.dataMap[hit.ID]; ok {
+		if idx, ok := v.src.Pos(hit.ID); ok {
 			ans.pos = append(ans.pos, int32(idx))
 		}
 	}
@@ -174,7 +174,7 @@ func referenceSimilar(data []models.Asset, src int) *simList {
 		}
 		return math.Sqrt(sq)
 	}
-	out := &simList{data: data}
+	out := &simList{src: newMemList(data)}
 	srcTags := map[string]bool{}
 	for _, t := range data[src].Tags {
 		srcTags[t] = true

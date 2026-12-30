@@ -69,6 +69,25 @@ func TestReadyzIsNeverAProbe(t *testing.T) {
 	assert.False(t, isProbe("/readyz"))
 }
 
+func TestReadyzShowsHowTheListingsWereLoaded(t *testing.T) {
+	h := NewHandler(loadedLikeCache(t), 0, nil)
+	w := httptest.NewRecorder()
+	h.HandleReadyz(w, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+
+	assert.Equal(t, "memory", w.Header().Get("X-Listings-Source"), "this cache was published without a listings.dat")
+	assert.Empty(t, w.Header().Get("X-Update-Refused"))
+}
+
+func TestARefusedUpdateIsShownAndNeverFailsTheProbe(t *testing.T) {
+	w := httptest.NewRecorder()
+	setStatusHeaders(w, cache.Status{Source: "file", Refused: "no usable listings.dat"})
+
+	assert.Equal(t, "file", w.Header().Get("X-Listings-Source"))
+	assert.Equal(t, "yes", w.Header().Get("X-Update-Refused"))
+	assert.Equal(t, "no usable listings.dat", w.Header().Get("X-Update-Refused-Reason"))
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
 func TestHandleHealthzAnswers503WhileDraining(t *testing.T) {
 	SetDraining(true)
 	t.Cleanup(func() { SetDraining(false) })

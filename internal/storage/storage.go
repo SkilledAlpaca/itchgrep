@@ -27,19 +27,21 @@
 package storage
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"itchgrep/pkg/models"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"itchgrep/internal/logging"
+	"itchgrep/internal/spool"
 	"itchgrep/pkg/money"
 )
 
@@ -49,8 +51,13 @@ const (
 	DataFileName       = "assets.json"
 	TagsFileName       = "tags.json"
 	CheckpointFileName = "checkpoint.json"
-	RatesFileName      = "rates.json"
-	StatsFileName      = "stats.json"
+	// CheckpointLightFileName is the checkpoint of the light assets phase
+	// (PhaseLight). It is a file of its own, so a light run never overwrites what
+	// the full crawl or the games phase keeps in checkpoint.json, and a build that
+	// does not know the light crawl never finds it.
+	CheckpointLightFileName = "checkpoint-light.json"
+	RatesFileName           = "rates.json"
+	StatsFileName           = "stats.json"
 	// TrafficFileName is deliberately not "stats.json" - that name is already
 	// the crawl-coverage file, and the two mean entirely different things.
 	TrafficFileName = "traffic.json"
@@ -155,6 +162,25 @@ func NoteIndexStaleAttempt() (int, error) {
 		data = append([]byte("marker lost\n"), data...)
 	}
 	return attempts, writeAtomic(IndexStaleFileName, data)
+}
+
+// UndoIndexStaleAttempt takes back the attempt NoteIndexStaleAttempt last
+// recorded, for a repair that was refused before it did anything (the disk had
+// no room), so that the refusal does not use up the attempts and lose the
+// marker. A marker that does not end with an attempt is left as it is.
+func UndoIndexStaleAttempt() error {
+	data, err := os.ReadFile(pathTo(IndexStaleFileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	rest, found := strings.CutSuffix(string(data), indexStaleAttemptLine+"\n")
+	if !found {
+		return nil
+	}
+	return writeAtomic(IndexStaleFileName, []byte(rest))
 }
 
 // indexFilePrefix starts the marker line that names the index file a webserver
@@ -313,6 +339,19 @@ func cleanupOrphanedTempFiles() {
 // writeAtomic writes data to name in Dir() such that a concurrent reader sees
 // either the old contents or the new ones, never a partial write.
 func writeAtomic(name string, data []byte) error {
+	return writeAtomicStream(name, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// writeAtomicStream is writeAtomic for content that is produced piece by
+// piece: fill writes it to w, and the file never exists in memory as one
+// slice. That is what keeps a two-million-listing assets.json from costing a
+// gigabyte of heap on top of the listings themselves while it is written. The
+// rename, the syncs and the cleanup on failure are the same as writeAtomic's,
+// and a fill that fails leaves the old file in place.
+func writeAtomicStream(name string, fill func(w io.Writer) error) error {
 	cleanupOrphanedTempFilesOnce.Do(cleanupOrphanedTempFiles)
 
 	dir := Dir()
@@ -329,7 +368,16 @@ func writeAtomic(name string, data []byte) error {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no-op once the rename below succeeds
 
-	if _, err := tmp.Write(data); err != nil {
+	// Buffered, so a fill that writes many small pieces does not make a system
+	// call for each of them, and synced every spool.SyncStep bytes, so that a
+	// file of a gigabyte never holds more than that many dirty pages (they count
+	// against a container's memory limit until they reach the disk).
+	buf := spool.Wrap(tmp)
+	if err := fill(buf); err != nil {
+		tmp.Close()
+		return fmt.Errorf("Write %s: %w", tmpName, err)
+	}
+	if err := buf.Flush(); err != nil {
 		tmp.Close()
 		return fmt.Errorf("Write %s: %w", tmpName, err)
 	}
@@ -441,10 +489,74 @@ func renameCorruptAside(name string) {
 // way (ApplyGameTags). The list is copied first, so the caller's own is left as
 // it was.
 func PutAssets(assets []models.Asset) error {
-	tagged := slices.Clone(assets)
-	models.AddGenreTags(tagged)
-	ApplyGameTags(tagged)
-	return writeJSON(DataFileName, tagged)
+	if assets == nil {
+		return writeAtomicStream(DataFileName, func(w io.Writer) error { return encodeAssetSlice(w, nil) })
+	}
+	return PutAssetsFrom(SliceSource(assets))
+}
+
+// PutAssetsFrom is PutAssets for a list that is read from a source, one listing
+// at a time, so that the list is not held in memory. The file it writes is the
+// one PutAssets writes for the same listings, byte for byte, and the source
+// is read twice when the games' page readings exist (once to count them) and
+// once otherwise.
+func PutAssetsFrom(src AssetSource) error {
+	prepared, err := Prepare(src)
+	if err != nil {
+		return fmt.Errorf("storage.PutAssets: %w", err)
+	}
+	return writeAtomicStream(DataFileName, func(w io.Writer) error {
+		return encodeAssets(w, prepared)
+	})
+}
+
+// encodeAssetSlice is encodeAssets for a list in memory, where a nil list is
+// "null" and an empty one "[]", as json.Marshal has them.
+func encodeAssetSlice(w io.Writer, assets []models.Asset) error {
+	if assets == nil {
+		_, err := io.WriteString(w, "null")
+		return err
+	}
+	return encodeAssets(w, SliceSource(assets))
+}
+
+// encodeAssets writes the listings of src to w as json.Marshal would write the
+// whole list, byte for byte, but one listing at a time: the encoded file is
+// about a gigabyte at two million listings and is not held in memory. An empty
+// source is "[]", as Marshal has it for an empty list.
+func encodeAssets(w io.Writer, src AssetSource) error {
+	if _, err := io.WriteString(w, "["); err != nil {
+		return err
+	}
+	var b []byte
+	err := src.Each(func(i int, a *models.Asset) error {
+		if i > 0 {
+			if _, err := io.WriteString(w, ","); err != nil {
+				return err
+			}
+		}
+		var err error
+		b, err = appendJSON(b[:0], a)
+		if err != nil {
+			return fmt.Errorf("json.Marshal: %w", err)
+		}
+		_, err = w.Write(b)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, "]")
+	return err
+}
+
+// appendJSON appends what json.Marshal gives for a.
+func appendJSON(b []byte, a *models.Asset) ([]byte, error) {
+	j, err := json.Marshal(a)
+	if err != nil {
+		return b, err
+	}
+	return append(b, j...), nil
 }
 
 // GetAssets returns the published asset list. A missing file means nothing
@@ -456,16 +568,157 @@ func PutAssets(assets []models.Asset) error {
 // that was done (models.Asset.WithGenreTag), so a rebuilt index and a freshly
 // loaded cache both see the tag without a new crawl.
 func GetAssets() ([]models.Asset, error) {
-	var assets []models.Asset
-	if _, err := readJSON(DataFileName, &assets); err != nil {
+	p := pathTo(DataFileName)
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, fmt.Errorf("os.Stat %s: %w", p, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("os.Stat %s: %w", p, err)
+	}
+	assets, err := decodeAssets(f, fi.Size())
+	if err != nil {
+		return nil, fmt.Errorf("json.Unmarshal %s: %w", p, err)
+	}
+	return assets, nil
+}
+
+// decodeAssets reads the asset list from r, which holds size bytes, one listing
+// at a time. Decoding the whole file with json.Unmarshal needs it all in memory
+// first (a gigabyte at two million listings) and then grows the list by
+// doubling, and both of those are gone by the time the list is used but have
+// already set the process's high-water mark. Here each listing is decoded and
+// shrunk to what it needs as it arrives.
+//
+// What it accepts and rejects is what json.Unmarshal into a []models.Asset
+// does: "null" is a nil list, "[]" an empty one, a file that ends early or has
+// anything but white space after the list is an error.
+//
+// The strings that repeat across listings are shared as each is decoded (see
+// models.Interner), and each game's genre is among its tags (see
+// models.Asset.WithGenreTag), so a freshly decoded listing is the one the
+// callers want to keep.
+func decodeAssets(r io.Reader, size int64) ([]models.Asset, error) {
+	assets := make([]models.Asset, 0, 1024)
+	isNull, err := decodeAssetsEach(r, func(a models.Asset, offset int64) error {
+		assets = append(assets, a)
+		if len(assets) == 1024 {
+			// The list would otherwise grow by about a quarter at a time,
+			// and the old copies are garbage the size of the list until
+			// the next collection. The file size and what the first
+			// listings took of it give the count to within a percent or
+			// so, and a wrong guess only costs a growth.
+			if guess := size / (offset / int64(len(assets))); guess > int64(len(assets)) && guess < size/32 {
+				assets = append(make([]models.Asset, 0, guess+guess/50), assets...)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	models.AddGenreTags(assets)
-	// One copy of each tag string rather than one per game: with page readings
-	// a game carries about eight tags, and the list is held in memory by the
-	// webserver for its whole life.
-	models.Intern(assets)
+	if isNull {
+		// "null": the same nil list Unmarshal leaves.
+		return nil, nil
+	}
 	return assets, nil
+}
+
+// decodeAssetsEach reads the asset list from r one listing at a time and calls
+// each with it and the number of bytes read so far. It accepts and rejects what
+// decodeAssets does. isNull reports a list that was "null". An error from each
+// stops the read and is returned as it is, as errEach.
+func decodeAssetsEach(r io.Reader, each func(a models.Asset, offset int64) error) (isNull bool, err error) {
+	dec := json.NewDecoder(bufio.NewReaderSize(r, 1<<20))
+	tok, err := dec.Token()
+	if err != nil {
+		return false, endOfInput(err)
+	}
+	switch tok {
+	case nil:
+		isNull = true
+	case json.Delim('['):
+		in := models.NewInterner()
+		for dec.More() {
+			var a models.Asset
+			if err := dec.Decode(&a); err != nil {
+				return false, endOfInput(err)
+			}
+			a = a.WithGenreTag()
+			if a.Tags != nil && cap(a.Tags) != len(a.Tags) {
+				// The decoder grows a list by doubling, so most tag slices
+				// come with spare room that would be kept for the life of the
+				// process. (A genre tag was just added in a slice of exactly
+				// the right size, and needs nothing.)
+				tags := make([]string, len(a.Tags))
+				copy(tags, a.Tags)
+				a.Tags = tags
+			}
+			in.Asset(&a)
+			if err := each(a, dec.InputOffset()); err != nil {
+				return false, &errEach{err}
+			}
+		}
+		if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+			return false, endOfInput(err)
+		}
+	default:
+		return false, fmt.Errorf("cannot decode %v as a list of assets", tok)
+	}
+	// Token reports a clean end of input as io.EOF and anything else after the
+	// list as the next token or a syntax error; only the first is acceptable.
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			err = errors.New("invalid data after the list of assets")
+		}
+		return false, err
+	}
+	return isNull, nil
+}
+
+// errEach carries the error of the callback of decodeAssetsEach out of it, so
+// that a caller can tell it from a fault in the file.
+type errEach struct{ err error }
+
+func (e *errEach) Error() string { return e.err.Error() }
+func (e *errEach) Unwrap() error { return e.err }
+
+// StreamAssets reads the published asset list one listing at a time and calls fn
+// with each, in the order of the file, with each game's genre among its tags as
+// GetAssets has it. The listing is fn's to change and is not kept. An error from
+// fn stops the read and is returned as it is. A missing file is the same error
+// as GetAssets gives, and it is returned before fn is called; a file that is
+// damaged part way is an error after fn has seen the listings before it.
+func StreamAssets(fn func(a *models.Asset) error) error {
+	p := pathTo(DataFileName)
+	f, err := os.Open(p)
+	if err != nil {
+		return fmt.Errorf("os.Stat %s: %w", p, err)
+	}
+	defer f.Close()
+	_, err = decodeAssetsEach(f, func(a models.Asset, _ int64) error { return fn(&a) })
+	var ee *errEach
+	if errors.As(err, &ee) {
+		return ee.err
+	}
+	if err != nil {
+		return fmt.Errorf("json.Unmarshal %s: %w", p, err)
+	}
+	return nil
+}
+
+// endOfInput says an input that ended early the way json.Unmarshal does, and
+// leaves every other error as it is.
+func endOfInput(err error) error {
+	if err == nil {
+		return errors.New("unexpected token in the list of assets")
+	}
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // GetAssetsUpdateTime is when the asset list was last written. Since
@@ -694,7 +947,20 @@ func GetHistory() ([]models.CrawlRecord, error) {
 const (
 	PhaseAssets = "assets"
 	PhaseGames  = "games"
+
+	// PhaseLight is the assets phase of a light crawl: the views it walked and the
+	// listings it sighted. It lives in CheckpointLightFileName; the games phase of
+	// a light run is an ordinary games checkpoint.
+	PhaseLight = "light"
 )
+
+// checkpointFileFor is the file that holds the checkpoint of a phase.
+func checkpointFileFor(phase string) string {
+	if phase == PhaseLight {
+		return CheckpointLightFileName
+	}
+	return CheckpointFileName
+}
 
 // Checkpoint is a partially-complete crawl, written periodically so that a run
 // killed part way through is resumable instead of worthless. A full crawl is
@@ -729,6 +995,42 @@ type Checkpoint struct {
 	// fresh budget. Absent from checkpoints written before it existed, which
 	// resume estimates from the entries they hold.
 	PagesFetched int64 `json:",omitempty"`
+
+	// Part and Parts say which part of which rotation a light checkpoint was taken
+	// for (Parts is zero in every other checkpoint, and Part counts from zero). A
+	// run of another part, or of a rotation with another number of parts, plans
+	// other views and does not resume it.
+	Part  int `json:",omitempty"`
+	Parts int `json:",omitempty"`
+
+	// Started, Attempts and Removals are kept by the light checkpoint only. Started
+	// is when the light run first began, so that the checkpoint's age counts from
+	// the run and not from the last time a retry rewrote the file. Attempts is how
+	// many times a restart has resumed it. Removals is what the run's page checks
+	// found, so a retry after a failed publish does not read the pages again.
+	Started  time.Time      `json:",omitzero"`
+	Attempts int            `json:",omitempty"`
+	Removals *LightRemovals `json:",omitempty"`
+
+	// GameTagPages is how many pages the weekly newest views of the game tags have
+	// read in this light run (ADR 0018), kept so a restart does not get a fresh
+	// budget. The views that finished are among DoneSlices, under their "games/"
+	// labels.
+	GameTagPages int64 `json:",omitempty"`
+}
+
+// LightRemovals is the result of a light run's page checks: the assets whose
+// pages showed them gone or moved, and how many pages were read.
+type LightRemovals struct {
+	Nominated []LightNomination
+	PagesRead int
+}
+
+// LightNomination is one asset a page check nominated for removal. Dropped says
+// the sitemap had listed its link once and no longer does.
+type LightNomination struct {
+	ID, Link, Reason string
+	Dropped          bool
 }
 
 // CheckpointVersion is the schema of the assets a checkpoint carries. Bump it
@@ -769,19 +1071,28 @@ func (c Checkpoint) PhaseOrAssets() string {
 }
 
 // PutCheckpoint writes cp as the in-progress crawl's resumable state,
-// stamping it with the current CheckpointVersion.
+// stamping it with the current CheckpointVersion. A light checkpoint (Phase
+// PhaseLight) goes to its own file; every other one to checkpoint.json.
 func PutCheckpoint(cp Checkpoint) error {
 	// Stamped here rather than by the caller, which could forget.
 	cp.Version = CheckpointVersion
-	return writeJSON(CheckpointFileName, cp)
+	return writeJSON(checkpointFileFor(cp.Phase), cp)
 }
 
 // GetCheckpoint returns the stored checkpoint and when it was written. A
 // missing or outdated checkpoint is not a failure - it just means the crawl
-// starts fresh - so callers treat the error as exactly that.
+// starts fresh - so callers treat the error as exactly that. It reads
+// checkpoint.json, the file of the full crawl and of the games phase.
 func GetCheckpoint() (Checkpoint, time.Time, error) {
+	return GetCheckpointFor(PhaseAssets)
+}
+
+// GetCheckpointFor is GetCheckpoint for the file a phase keeps its checkpoint
+// in. A file in the light checkpoint's place that names another phase is not a
+// light checkpoint.
+func GetCheckpointFor(phase string) (Checkpoint, time.Time, error) {
 	var cp Checkpoint
-	updated, err := readJSON(CheckpointFileName, &cp)
+	updated, err := readJSON(checkpointFileFor(phase), &cp)
 	if err != nil {
 		return Checkpoint{}, time.Time{}, err
 	}
@@ -789,14 +1100,21 @@ func GetCheckpoint() (Checkpoint, time.Time, error) {
 		return Checkpoint{}, time.Time{}, fmt.Errorf(
 			"checkpoint is schema version %d, this build reads %d to %d", cp.Version, MinCheckpointVersion, CheckpointVersion)
 	}
+	if phase == PhaseLight && cp.Phase != PhaseLight {
+		return Checkpoint{}, time.Time{}, fmt.Errorf("%s holds the %s phase, not the light one", CheckpointLightFileName, cp.PhaseOrAssets())
+	}
 	return cp, updated, nil
 }
 
 // DeleteCheckpoint removes the checkpoint after a crawl publishes. A stale
 // checkpoint left behind would make the next run resume a crawl that already
 // completed, so failing to delete it is worth logging but not fatal.
-func DeleteCheckpoint() error {
-	if err := os.Remove(pathTo(CheckpointFileName)); err != nil && !os.IsNotExist(err) {
+func DeleteCheckpoint() error { return DeleteCheckpointFor(PhaseAssets) }
+
+// DeleteCheckpointFor removes the checkpoint file of a phase and leaves the
+// others alone. A file that is not there is not an error.
+func DeleteCheckpointFor(phase string) error {
+	if err := os.Remove(pathTo(checkpointFileFor(phase))); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil

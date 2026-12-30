@@ -95,6 +95,19 @@ const (
 	KindGames  = "games"
 )
 
+// UnrankedPopularity is where the full catalog scan's games start in the
+// popularity order. Every game the browse views reach has a page-derived
+// InvPopularity far below it (at most a few thousand), so a game at or above it
+// was found by the scan alone and has no rank of its own. The scan adds the
+// distance from a ratings count to this value's double (see the catalog merge in
+// cmd/dataservice), so such games sort after every ranked listing, the most
+// rated first.
+const UnrankedPopularity = 1_000_000
+
+// Unranked reports whether the entry came from the full catalog scan alone and
+// has no popularity rank from the browse views.
+func (a Asset) Unranked() bool { return a.InvPopularity >= UnrankedPopularity }
+
 // KindOrAsset is Kind with the pre-games empty value normalized to assets,
 // so every reader of the field can treat "" as an asset without each of them
 // re-deriving the rule.
@@ -301,6 +314,50 @@ type CrawlRecord struct {
 	// because it was still pending. Persisted here so the limit on those retries
 	// survives the restarts it counts.
 	GamesAttempts int `json:",omitempty"`
+
+	// Mode, Part and Parts describe a light update (ADR 0016). Mode is
+	// CrawlModeLight for one and empty for a full crawl, and for every record
+	// written before light updates existed. Part counts from zero and Parts is how
+	// many parts the rotation had, so the next update reads the part after this one.
+	Mode  string `json:",omitempty"`
+	Part  int    `json:",omitempty"`
+	Parts int    `json:",omitempty"`
+
+	// Check is the weekly check a light update runs after its publish (ADR 0018).
+	// Nil on every record of a full crawl, of an update with DAILY_NEW off, and of
+	// every record written before the check existed.
+	Check *WeeklyCheck `json:",omitempty"`
+}
+
+// CrawlModeLight is the Mode of a record written by a light update.
+const CrawlModeLight = "light"
+
+// WeeklyCheck compares what a light update published with what it started from
+// and with what the daily reads found. It is read from local data only, and a
+// warning in it never undoes the publish. Counts that are zero are left out.
+type WeeklyCheck struct {
+	AssetsBefore, AssetsAfter, AssetsAdded, AssetsRemoved int64 `json:",omitempty"`
+	GamesBefore, GamesAfter, GamesAdded, GamesRemoved     int64 `json:",omitempty"`
+
+	// DailyFound is how many listings a daily or weekly browse read found since
+	// the last check, and DailyPublished how many of them the publish holds.
+	DailyFound, DailyPublished int64 `json:",omitempty"`
+
+	// Untagged is how many published listings carry no tag, and UntaggedNew how
+	// many of the published new listings (DailyPublished) do.
+	Untagged, UntaggedNew int64 `json:",omitempty"`
+
+	// SitemapGaps counts the sitemap's links that are neither published nor
+	// queued, by category ("unknown" for a link nothing has read).
+	SitemapGaps map[string]int64 `json:",omitempty"`
+
+	// DailyAgeHours is how long ago the last complete daily read ended. It is
+	// zero when none ever completed, which DailyNever says.
+	DailyAgeHours float64 `json:",omitempty"`
+	DailyNever    bool    `json:",omitempty"`
+
+	// Warnings are the lines the check logged as warnings.
+	Warnings []string `json:",omitempty"`
 }
 
 // The values CrawlRecord.GamesStatus takes.

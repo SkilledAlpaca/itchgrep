@@ -7,6 +7,14 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestTheScanProgressLineSaysTheEstimateOnceInItsOwnWords(t *testing.T) {
+	line := progressMessage(1200, 300000, 3.9, 89*time.Hour, 4, 2)
+	assert.Contains(t, line, "3.9 pages/second, roughly 89 hours left, 429s: 4")
+	assert.NotContains(t, line, "about")
+	assert.NotContains(t, line, "left left")
+	assert.Contains(t, progressMessage(1, 2, 3.9, time.Minute, 0, 0), "pages/second, almost done, 429s")
+}
+
 func TestFuzzyETA(t *testing.T) {
 	cases := []struct {
 		name      string

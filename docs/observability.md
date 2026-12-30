@@ -155,11 +155,60 @@ The stage ([ADR 0012](architecture/decisions/0012-game-pages-supply-the-full-tag
 
 `refused` counts pages answered `429`, `403` or `503` after the retries; five in a row stop the run. A run that stops this way on every attempt means itch.io is refusing the crawler: lower `SCRAPE_RPS` or set `GAME_TAGS_MAX_PAGES=0` and look at [troubleshooting.md](troubleshooting.md).
 
+## The light crawl in the crawler log
+
+A light run ([ADR 0016](architecture/decisions/0016-light-weekly-crawl.md)) logs with the prefix `Light crawl:` in `crawler.log`. Its record in `history.json` has `Mode` set to `light` and `Part` and `Parts` (`Part` counts from zero), and the history page shows "light update, part N of M" in the notes.
+
+| Line | Meaning |
+|---|---|
+| `Light crawl: part N of M plans V views (T tags), newest views stop at id X` | The plan of this run. X is the median id of the assets that headed the newest view at the last publish; zero means there was none, and each newest tag view reads 8 pages. |
+| `Light crawl: L listings sighted in P pages (root view R ids to depth D, newest view N ids)` | The end of the assets phase. R and N should be about 7,200; the run fails below 90% of that. |
+| `Light crawl: a catalog scan holds the catalog; trying again at the next check` | A catalog scan is running. Not a failure; nothing was read. |
+| `A catalog scan holds the catalog, so the crawl that is due waits for it (...)` | The scheduler's warning that the wait began, repeated at most every 6 hours. No full crawl is started instead, and the game details go on. |
+| `The published data is D old, over two crawl intervals of I, and the crawl is still waiting for the catalog scan to end` | Once per wait: the published data is stale because of the scan. Finish or stop the scan. |
+| `Light crawl: the newest view's first page has median id X, below the last publish's Y: ...` | The site seems to ignore the newest sort. The run's recency ranks are not used and the mark does not move; the rest of the run goes on. |
+| `Light crawl: no removal is checked: ...` | The sitemap has been read fewer than twice, or the read that began the catalog had failed files. |
+| `Light crawl: using the page checks an earlier attempt of this run made` | A retry after a failed publish; the pages are not read again. |
+| `Light crawl: N published scanned games are missing from the last two complete sitemap reads ...` | Those games are kept with `LIGHT_CRAWL_REMOVE=false` and dropped with `true`. |
+| `Light crawl: nominated ID for removal: LINK, page answered A (dropped from the sitemap: true or false)` | One unsighted asset whose page shows it gone. With `LIGHT_CRAWL_REMOVE=false` nothing is removed. Check these by hand before turning removal on. |
+| `Light crawl: the removal checks of N assets gave up, nothing is removed: ...` | The known page did not read, or five answers in a row were refused or unavailable. |
+| `Light crawl: the merged list holds N assets, under 95% of the M published; refusing to publish` | More removals than a light run may make. The published data is as it was. |
+| `Light crawl: nothing changed (...); the index is not rebuilt` | An unchanged week; the history and the crawl time still move on. |
+| `Light crawl: part N of M done in T: ... sighted, K kept, U updated, A added, R removed, X nominated for removal, G moved to the games; games S; index rebuilt: B; P pages read ... and C page checks` | The run's summary, with the number of listings of each kind. |
+
+The index is built once per run, so one `Creating index with` line per run is expected. `Stopping the crawl: the light run's backstop of 20000 pages was reached` is a fault: a view that never ends.
+
+## Daily reads and the weekly check in the crawler log
+
+With `LIGHT_CRAWL=true` and `DAILY_NEW=true` ([ADR 0018](architecture/decisions/0018-daily-new-listings.md)) the dataservice reads the newest views daily and checks every weekly publish. None of this is logged with `LIGHT_CRAWL=false`. The state is in `daily.json` in the data directory. The history record of a weekly run has a `Check` field with the figures below, and the warnings the check logged in `Warnings`.
+
+| Line | Meaning |
+|---|---|
+| `Daily read: games: P pages, L listings, N new (S%), complete; game-assets: ...` | One daily read. `new` counts listings that were new to `catalog.db`, and `S` is their share of the listings read. The pages read and the share of new ones are what tell how long a new listing waits on the site before the weekly publish. `not complete, its mark stays` means a page failed or the listings could not be stored, and the next read starts from the old mark. |
+| `Daily read of V: page 200 was reached without passing the mark M, so listings may have been missed; the sitemap read finds them once it lists them, and a manual catalog-scan can then read them` | More than 200 pages of new listings since the last read. The sitemap read only queues them, for a manual `dataservice catalog-scan` to read once the sitemap lists them. |
+| `Daily read of V: N pages did not read; the mark stays so the next read covers the gap` | A view with a failed page. Its listings are stored, its mark and time did not move. |
+| `Daily read of V: page 1 has median id X, below the last read's Y: the site seems to ignore the newest sort` | Nothing was stored for that view, and its mark stays. |
+| `Daily read: a catalog scan holds the catalog; trying again at the next check` | A scan is running; logged at most every 6 hours. Not a failure. |
+| `Daily read failed: ...` | The read could not start (a data directory that is not writable, a lock error). |
+| `Weekly game tag views: T tags, N read now and D already done, P pages, L listings (A new), complete: B` | The weekly newest views of the game tags. `already done` counts views a restart did not read again. |
+| `Weekly game tag views: the budget of 12000 pages was reached; the views that remain are read by a later run, longest untried first` | The run read its whole budget. Every tag has a mark of its own, so the views that were read keep theirs, and the tags not reached are read first in the next run. |
+| `Weekly game tag views: V reached its last page (P) without passing its mark M, so listings may have been missed; the sitemap read finds them once it lists them, and a manual catalog-scan can then read them` | A tag view cut at the 200-page limit with more new listings than its pages hold. A short tag that simply ends at its last page does not log this. The sitemap read only queues the missed ones, for a manual `dataservice catalog-scan` to read once the sitemap lists them. |
+| `Weekly game tag views: N pages of V did not read; the view is read again by the next run` | A tag view with a failed page keeps its own mark and its time of last complete read; the other views are not held back. The tags are read the longest untried first, and a try that failed counts as a try, so a tag that keeps failing goes to the back of the line and does not hold the healthy ones up. |
+| `Weekly update: N assets the daily reads found are added to the list` | Stored assets that the published list lacked and this run did not see. |
+| `Weekly check: assets A -> B (+X, -Y); games ...; the daily reads found F new listings and P are published; U published listings have no tags (V of the new ones); sitemap links neither published nor queued: ...; last complete daily read: H hours ago` | The check, once per weekly run, after the publish. |
+| `Weekly check: only P of the F new listings the daily reads found are published (...%, under 98%)` | The publish missed new listings. Look at the `Light crawl:` lines of the run, and at `sitemap links neither published nor queued`. |
+| `Weekly check: V of the P new published listings have no tags (...%, over 20%)` | New listings are arriving without tags. The weekly tag views may have been cut by their budget, or the site's markup changed. |
+| `Weekly check: the last complete daily read was D days ago, over 2` or `no complete daily read has ever finished` | The daily reads are failing or not running. Look for `Daily read` lines. |
+
+A warning never undoes a publish: the gates before the publish already refuse a bad one.
+
 ## Health checks
 
 `GET /healthz` and `HEAD /healthz` (`internal/web/healthz.go`) answer `200 ok` (plain text, `Cache-Control: no-store`) the moment the HTTP router is up — with **no dependency on data having loaded**. This is deliberate: on a first deployment, nothing has crawled yet and the cache can legitimately stay unready for hours; a health check that failed on that condition would have Docker restart-loop a webserver that is working exactly as designed. `/results` and other data-dependent routes report that state themselves, with a `503`.
 
 `GET /readyz` and `HEAD /readyz` are `/healthz`'s opposite number: they DO depend on the cache, answering `200 ready` only once a published dataset has actually loaded and the cache can serve searches (an index and its asset list are both in memory), and `503 no data` for as long as it hasn't. This exists for an operator or an external uptime monitor that wants to tell "the process is up" apart from "the site actually has something to serve" — a distinction `/healthz` deliberately can't make. It's mounted beside `/healthz` (outside the rate-limited group, and inside `probes.go`'s `liveRoutes` so it's never mistaken for a scanner probe) but **deliberately not wired into `docker-compose.yml`'s `healthcheck:` stanza**, which stays on `/healthz` for the same reason `/healthz` itself has no data dependency: a freshly started `--profile public` stack's `cloudflared` (gated on `service_healthy`) must still come up while the first crawl is in progress, not wait on it.
+
+When `/readyz` answers `200`, it also sets `X-Listings-Source` to `file` when the listings are read from `listings.dat` as pages ask, or `memory` when they were loaded from `assets.json`. When a published update was refused because it would have needed `assets.json` read into memory beside the data being served (more than 300 MB, with no usable `listings.dat`), it sets `X-Update-Refused: yes` and `X-Update-Refused-Reason`, and logs the same at ERROR in `app.log` once. The answer stays `200`, since the data being served is good; run `rebuild-index` in the data service. The data service checks `listings.dat` at start and every six hours and rebuilds a missing, damaged or mismatched one itself (at most three attempts for the same `assets.json`, then once a day), and a webserver that finds the file is not its index's leaves the `index-stale` marker so the repair does not wait for that check. For a list the format cannot hold (an id that is not a plain number, or one listed twice) the reason says so and that `rebuild-index` does not help; the ids in the data have to be fixed.
 
 `docker-compose.yml`'s healthcheck stanza only exists on the `webserver` service:
 

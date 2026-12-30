@@ -86,17 +86,37 @@ type gameRead struct {
 // then the oldest readings past the refresh age. budget caps the whole list;
 // zero means no cap. Games whose link may not be requested are skipped.
 func planGameReads(games []models.Asset, f models.GameTagFile, now time.Time, budget int64) []gameRead {
+	plan, _ := planGameReadsFrom(func(fn func(g *models.Asset) error) error {
+		for i := range games {
+			if err := fn(&games[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, f, now, budget)
+	return plan
+}
+
+// planGameReadsFrom is planGameReads for listings that are read one at a time:
+// only the games that may be read (the ranked ones with a valid link, a few tens
+// of thousands) are kept, as an id, a link and two numbers each.
+func planGameReadsFrom(each func(fn func(g *models.Asset) error) error, f models.GameTagFile, now time.Time, budget int64) ([]gameRead, error) {
 	type cand struct {
 		gameRead
 		pop, at int64
 	}
 	var unread, retry, refresh []cand
-	for _, g := range games {
+	err := each(func(g *models.Asset) error {
 		if g.KindOrAsset() != models.KindGames {
-			continue
+			return nil
 		}
 		if _, ok := fetcher.ValidGameLink(g.Link); !ok {
-			continue
+			return nil
+		}
+		// A game only the full catalog scan found already has its page read, and
+		// the scanner handles its refreshes (ADR 0017).
+		if g.Unranked() {
+			return nil
 		}
 		r, seen := f.Games[g.GameId]
 		c := cand{gameRead: gameRead{id: g.GameId, link: g.Link}, pop: g.InvPopularity, at: r.At}
@@ -110,6 +130,10 @@ func planGameReads(games []models.Asset, f models.GameTagFile, now time.Time, bu
 			c.class = 2
 			refresh = append(refresh, c)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(unread, func(i, j int) bool {
 		if unread[i].pop != unread[j].pop {
@@ -137,12 +161,12 @@ func planGameReads(games []models.Asset, f models.GameTagFile, now time.Time, bu
 	for _, s := range [][]cand{unread, retry, refresh} {
 		for _, c := range s {
 			if budget > 0 && int64(len(plan)) >= budget {
-				return plan
+				return plan, nil
 			}
 			plan = append(plan, c.gameRead)
 		}
 	}
-	return plan
+	return plan, nil
 }
 
 // readEnv is what readGameTags needs from outside, so a test can drive it
@@ -368,7 +392,18 @@ func runGameTagsStage(ctx context.Context, opts gameTagsOptions) (stats readStat
 		gameTagsNotBefore.Store(time.Now().Add(left).Unix())
 		return stats
 	}
-	assets, err := storage.GetAssets()
+	// The published list is read as a stream and never held: first for which of
+	// the games that have a reading are still published (only those matter to
+	// Prune), then for the pages to read (ADR 0015).
+	present := map[string]struct{}{}
+	err = storage.StreamAssets(func(a *models.Asset) error {
+		if a.KindOrAsset() == models.KindGames {
+			if _, ok := f.Games[a.GameId]; ok {
+				present[a.GameId] = struct{}{}
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		logging.Info("Game details: nothing published to read for (%v)", err)
 		return stats
@@ -379,18 +414,16 @@ func runGameTagsStage(ctx context.Context, opts gameTagsOptions) (stats readStat
 	}
 
 	stamp := storage.GameTagsStamp()
-	present := make(map[string]struct{}, len(assets))
-	for _, a := range assets {
-		if a.KindOrAsset() == models.KindGames {
-			present[a.GameId] = struct{}{}
-		}
-	}
 	if dropped := f.Prune(present, stamp); dropped > 0 {
 		logging.Info("Game details: dropped %d readings of games gone from the index for %d publishes", dropped, models.GameTagMaxMissing)
 	}
 	now := time.Now()
-	plan := planGameReads(assets, f, now, opts.pages)
-	assets, present = nil, nil
+	plan, err := planGameReadsFrom(func(fn func(g *models.Asset) error) error { return storage.StreamAssets(fn) }, f, now, opts.pages)
+	present = nil
+	if err != nil {
+		logging.Info("Game details: nothing published to read for (%v)", err)
+		return stats
+	}
 
 	if len(plan) == 0 {
 		logging.Info("Game details: every indexed game has a current reading, nothing to read")
@@ -564,12 +597,17 @@ func republishAfterGameTags(guard bool) bool {
 // recordGamesRead stores how many indexed games have a page reading in
 // stats.json, for the logs, the docs and the web layer.
 func recordGamesRead() {
-	assets, err := storage.GetAssets()
+	f := storage.GetGameTags()
+	var read int64
+	err := storage.StreamAssets(func(a *models.Asset) error {
+		if a.KindOrAsset() == models.KindGames && f.Games[a.GameId].HasPage() {
+			read++
+		}
+		return nil
+	})
 	if err != nil {
 		return
 	}
-	f := storage.GetGameTags()
-	read := models.CountRead(assets, f)
 	stats, err := storage.GetStats()
 	if err != nil {
 		stats = models.Stats{}
@@ -629,7 +667,7 @@ func startGameTags(cfg crawlConfig, minGap time.Duration) bool {
 		defer cancel()
 		yielded := func() bool {
 			defer gameTagsRunning.Store(false)
-			return runGameTagsStage(ctx, gameTagsOptions{pages: budget, rebuild: true, guard: true, minGap: minGap}).stopped == stoppedForCrawl
+			return runGameTagsStage(ctx, gameTagsOptions{pages: budget, rebuild: !cfg.lightCrawl, guard: true, minGap: minGap}).stopped == stoppedForCrawl
 		}()
 		// A stage that stepped aside for a crawl asks to be started again once the
 		// crawl has released the guard, whatever the crawl's outcome: a crawl that

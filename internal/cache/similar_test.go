@@ -27,7 +27,7 @@ func positionsOf(c *Cache, list *simList) []string {
 	defer done()
 	out := make([]string, len(list.pos))
 	for i, p := range list.pos {
-		out[i] = v.data[p].GameId
+		out[i] = v.src.ID(int(p))
 	}
 	return out
 }
@@ -36,7 +36,7 @@ func listFor(t *testing.T, c *Cache, id string) *simList {
 	t.Helper()
 	v, done := c.view()
 	defer done()
-	l, err := v.similar(context.Background(), v.dataMap[id])
+	l, err := v.similar(context.Background(), v.posOf(id))
 	require.NoError(t, err)
 	return l
 }
@@ -263,7 +263,7 @@ func TestEverySortAndAddedFilterAgreesWithTheReference(t *testing.T) {
 	c, assets := gamesCache(t, 77, 2500)
 	var sources []string
 	for i := range assets {
-		if l := referenceSimilar(c.cur.data, c.cur.dataMap[assets[i].GameId]); len(l.pos) >= 80 && len(sources) < 6 {
+		if l := referenceSimilar(c.cur.allAssets(), c.cur.posOf(assets[i].GameId)); len(l.pos) >= 80 && len(sources) < 6 {
 			sources = append(sources, assets[i].GameId)
 		}
 	}
@@ -315,7 +315,7 @@ func TestWordsFilterTheSameListAndKeepItsOrder(t *testing.T) {
 	c, assets := gamesCache(t, 78, 2500)
 	src := ""
 	for i := range assets {
-		if len(referenceSimilar(c.cur.data, c.cur.dataMap[assets[i].GameId]).pos) >= 150 {
+		if len(referenceSimilar(c.cur.allAssets(), c.cur.posOf(assets[i].GameId)).pos) >= 150 {
 			src = assets[i].GameId
 			break
 		}

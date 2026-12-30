@@ -250,6 +250,27 @@ services:
       # backlog in four runs. 0 turns the stage off. See
       # docs/architecture/decisions/0012.
       GAME_TAGS_MAX_PAGES: "${GAME_TAGS_MAX_PAGES:-30000}"
+      # true makes the scheduled crawl a light update: it reads the newest
+      # listings, a rotating part of the rest and the sitemap instead of the
+      # whole catalog, and publishes once. false (the default) keeps the full
+      # crawl, and every behavior is then what it was without this setting.
+      # POST /trigger-fetch is always a full crawl. See
+      # docs/architecture/decisions/0016.
+      LIGHT_CRAWL: "${LIGHT_CRAWL:-false}"
+      # Parts in the light rotation, 1 to 52. One run reads one part, so at the
+      # default CRAWL_INTERVAL an older listing is refreshed about every this
+      # many weeks. Anything else falls back to 8.
+      LIGHT_CRAWL_WEEKS: "${LIGHT_CRAWL_WEEKS:-8}"
+      # true lets a light run remove the listings its checks confirm are gone.
+      # false (the default) only logs each one it would remove, and removes
+      # none. Check the log by hand before turning it on.
+      LIGHT_CRAWL_REMOVE: "${LIGHT_CRAWL_REMOVE:-false}"
+      # With LIGHT_CRAWL on, true (the default) reads the newest games and assets
+      # once a day and stores what it finds without publishing, adds the newest
+      # view of every game tag to the weekly update, and checks each weekly
+      # publish. Ignored while LIGHT_CRAWL is false. See
+      # docs/architecture/decisions/0018.
+      DAILY_NEW: "${DAILY_NEW:-true}"
       # Stop crawling once this fraction of the catalog has been collected.
       # The last few percent costs disproportionately many requests.
       #

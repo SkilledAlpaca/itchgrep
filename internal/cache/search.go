@@ -361,7 +361,7 @@ func (c *Cache) TagCountsContext(ctx context.Context, opts SearchOptions) ([]mod
 	opts = v.degraded(opts)
 	opts.Page, opts.Limit = 1, 0
 
-	if v.index == nil || v.data == nil {
+	if v.index == nil || !v.loaded() {
 		return nil, ErrNotReady
 	}
 
@@ -371,7 +371,7 @@ func (c *Cache) TagCountsContext(ctx context.Context, opts SearchOptions) ([]mod
 	} else {
 		var like *simList
 		if opts.Like != "" {
-			idx, ok := v.dataMap[opts.Like]
+			idx, ok := v.src.Pos(opts.Like)
 			if !ok {
 				return v.withExcluded(nil, opts), nil
 			}
@@ -542,14 +542,13 @@ func (v *view) findDegraded(ctx context.Context, opts SearchOptions) (Results, e
 // slice built at refresh time. No index involved: this is the front page and
 // every scroll of it, and a match-all query against bleve would be work done
 // solely to arrive back at the order the slice is already in. With hide set the
-// list is the one worked out at load without the explicit listings (see
-// visible), which is as cheap.
+// list is the one without the explicit listings (see visible), which is as
+// cheap: the page's positions are found by skipping the explicit bits.
 func (v *view) browse(page int64, hide bool) (Results, error) {
-	if v.data == nil {
+	if !v.loaded() {
 		return Results{}, ErrNotReady
 	}
-
-	total := int64(len(v.data))
+	total := int64(v.count())
 	var explicit int64
 	if v.eng != nil {
 		explicit = int64(v.eng.nExplicit)
@@ -558,7 +557,7 @@ func (v *view) browse(page int64, hide bool) (Results, error) {
 	if hide {
 		vis = v.vis
 		if vis != nil {
-			total = int64(len(vis.pos))
+			total = int64(vis.n)
 		}
 	}
 	tags := v.defaultTags(hide)
@@ -582,10 +581,14 @@ func (v *view) browse(page int64, hide bool) (Results, error) {
 		end = total
 	}
 	res := Results{Total: total, Tags: tags, ExplicitMatches: explicit}
+	var err error
 	if vis != nil {
-		res.Assets = v.assetsAt(vis.pos[start:end])
+		res.Assets, err = v.src.Get(v.eng.visibleRange(start, end))
 	} else {
-		res.Assets = v.data[start:end]
+		res.Assets, err = v.src.Range(start, end)
+	}
+	if err != nil {
+		return Results{}, err
 	}
 	return res, nil
 }
@@ -607,17 +610,22 @@ func (v *view) searchIndexContext(ctx context.Context, opts SearchOptions, useHi
 	var like *simList
 	likeNoTags := false
 	if opts.Like != "" {
-		idx, ok := v.dataMap[opts.Like]
+		idx, ok := v.src.Pos(opts.Like)
 		if !ok {
 			// Unknown id: nothing to be similar to. Answered as a normal
 			// empty result rather than an error, the same way an unknown tag
 			// or author matches nothing instead of failing the request.
 			return Results{}, nil
 		}
-		source := v.data[idx]
+		source, err := v.at(idx)
+		if errors.Is(err, errListingGone) {
+			return Results{}, nil
+		}
+		if err != nil {
+			return Results{}, err
+		}
 		likeTitle = source.Title
 		likeNoTags = len(source.Tags) == 0
-		var err error
 		if like, err = v.similar(ctx, idx); err != nil {
 			return Results{}, err
 		}
@@ -685,9 +693,11 @@ func (v *view) searchIndexContext(ctx context.Context, opts SearchOptions, useHi
 			if end > int64(len(entry.pos)) {
 				end = int64(len(entry.pos))
 			}
-			for _, p := range entry.pos[from64:end] {
-				results.Assets = append(results.Assets, v.data[p])
+			assets, err := v.src.Get(entry.pos[from64:end])
+			if err != nil {
+				return Results{}, err
 			}
+			results.Assets = assets
 		}
 		return results, nil
 	}
@@ -697,8 +707,11 @@ func (v *view) searchIndexContext(ctx context.Context, opts SearchOptions, useHi
 		return Results{}, err
 	}
 	results := Results{Total: ans.total, Tags: ans.tags, LikeTitle: likeTitle, LikeNoTags: likeNoTags, AnyWordFallback: ans.anyWord, IndexAnswered: true, Catalogs: ans.cat, ExplicitMatches: ans.explicit}
-	for _, p := range ans.pos {
-		results.Assets = append(results.Assets, v.data[p])
+	if results.Assets, err = v.src.Get(ans.pos); err != nil {
+		return Results{}, err
+	}
+	if len(ans.pos) == 0 {
+		results.Assets = nil
 	}
 	return results, nil
 }
@@ -1301,11 +1314,15 @@ terms:
 }
 
 // tagHistogram counts how many assets carry each tag across the whole dataset.
+// A listing counts once for a tag it lists twice, as it does in the engine, whose
+// tag lists have no repeats: the two ways of loading must give the same sidebar.
 func tagHistogram(assets []models.Asset) map[string]int64 {
 	counts := make(map[string]int64, 1024)
 	for _, a := range assets {
-		for _, t := range a.Tags {
-			counts[t]++
+		for i, t := range a.Tags {
+			if !slices.Contains(a.Tags[:i], t) {
+				counts[t]++
+			}
 		}
 	}
 	return counts

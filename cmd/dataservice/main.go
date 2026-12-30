@@ -51,6 +51,11 @@ var activeCrawler atomic.Pointer[crawler]
 func main() {
 	logging.Init()
 
+	// A process killed in the middle of a publish leaves its temporary files in
+	// the data directory's publish-tmp folder. They are removed here, at every
+	// start, command or service, and never the folder of a process still running.
+	storage.CleanSpool()
+
 	// "dataservice rebuild-index" rebuilds the index and assets.json from what
 	// is already published and exits: no crawl, no listener. See
 	// rebuildIndexOffline.
@@ -72,6 +77,21 @@ func main() {
 			logging.Fatal("game-tags: %v", err)
 		}
 		logging.Info("game-tags: done")
+		return
+	}
+
+	// "dataservice light-plan" prints what each part of the light crawl reads,
+	// from tags.json, and sends nothing; see lightPlanCommand.
+	if len(os.Args) > 1 && os.Args[1] == "light-plan" {
+		if err := lightPlanCommand(os.Args[2:], context.Background()); err != nil {
+			logging.Fatal("light-plan: %v", err)
+		}
+		return
+	}
+
+	// "dataservice catalog-scan", "catalog-report" and "catalog-publish" are the
+	// full catalog scan (catalogscan.go, ADR 0017); each runs alone and exits.
+	if len(os.Args) > 1 && runCatalogCommand(os.Args[1], os.Args[2:]) {
 		return
 	}
 
@@ -182,6 +202,9 @@ type crawlAction int
 const (
 	actionNone crawlAction = iota
 	actionCrawl
+	// actionDaily is the daily read of the newest views (dailynew.go). It is only
+	// chosen when no crawl is due: a due crawl goes first and does the read itself.
+	actionDaily
 )
 
 // decideCrawlAction is the pure per-tick decision scheduleCrawls acts on,
@@ -240,11 +263,27 @@ func scheduleCrawls(ctx context.Context, interval time.Duration) {
 	// pass. Re-reading a checkpoint every 15 minutes would parse up to ~100 MB
 	// for an answer that cannot change while this process lives.
 	firstPass := true
+	var busy busyNotice
+	var dailyBusyLogged time.Time
+	// crawlNotBefore is when a crawl that failed may be tried again, kept only with
+	// the daily reads on (ADR 0018): the scheduler then goes on ticking every
+	// checkEvery during the backoff, which can last a week, so the daily read still
+	// runs. With them off the scheduler sleeps the backoff, as it always did.
+	var crawlNotBefore time.Time
 	for {
 		age, err := publishedAge()
 		hasData := err == nil
 
-		if decideCrawlAction(hasData, age, interval) == actionCrawl {
+		now := time.Now()
+		daily := dailyIsDue(loadCrawlConfig(), now)
+		action := decideTickAction(hasData, age, interval, daily)
+		if action == actionCrawl && now.Before(crawlNotBefore) {
+			action = actionNone
+			if hasData && daily {
+				action = actionDaily
+			}
+		}
+		if action == actionCrawl {
 			if !hasData {
 				logging.Info("No published index yet; starting the first crawl")
 			} else {
@@ -255,17 +294,33 @@ func scheduleCrawls(ctx context.Context, interval time.Duration) {
 			// knows whether the crawl it just started succeeded and can back
 			// off before trying again.
 			done := make(chan error, 1)
-			if startScrape(func(err error) { done <- err }) {
-				if crawlErr := <-done; crawlErr != nil {
-					consecutiveFailures++
-					delay := backoffDelay(consecutiveFailures, interval)
-					logging.Error("crawl failed (attempt %d, next retry in %s): %v", consecutiveFailures, delay, crawlErr)
+			if startScheduledScrape(func(err error) { done <- err }) {
+				crawlErr := <-done
+				var delay time.Duration
+				var retry bool
+				consecutiveFailures, delay, retry = nextAfterCrawl(crawlErr, consecutiveFailures, interval)
+				if retry {
+					if errors.Is(crawlErr, errCatalogBusy) {
+						busy.note(time.Now(), age, interval)
+						// Waiting for the scan is not a reason to hold back the
+						// game details, which do not need the catalog.
+						startGameTagsIfDue(loadCrawlConfig())
+					} else {
+						busy.clear()
+						logging.Error("crawl failed (attempt %d, next retry in %s): %v", consecutiveFailures, delay, crawlErr)
+					}
+					if dailyEnabled(loadCrawlConfig()) {
+						crawlNotBefore = time.Now().Add(delay)
+						delay = min(delay, checkEvery)
+						// The crawl just ran, so the next tick is not a restart: it
+						// must not look for a games phase or a light run to finish.
+						firstPass = false
+					}
 					if !sleepOrDone(ctx, delay) {
 						return
 					}
 					continue
 				}
-				consecutiveFailures = 0
 			}
 			// startScrape returning false means a /trigger-fetch call beat
 			// the scheduler to it; that run's outcome is not this loop's to
@@ -277,11 +332,15 @@ func scheduleCrawls(ctx context.Context, interval time.Duration) {
 			// wait a whole interval for them.
 			recoverGamesPhase(loadCrawlConfig())
 		}
+		if action == actionDaily {
+			runScheduledDaily(&dailyBusyLogged)
+		}
 		// A backlog of page readings, or a run a restart cut short, is picked up
 		// within the stage's budget without waiting for the next crawl. Looked at
 		// on every check, not once: the stage runs a budget at a time with a gap
 		// between runs, so what a run leaves waits for the next check that finds
 		// the gap over. Nothing starts while a crawl holds the guard.
+		busy.clear()
 		startGameTagsIfDue(loadCrawlConfig())
 		firstPass = false
 		if !sleepOrDone(ctx, checkEvery) {
@@ -336,6 +395,9 @@ func latestGamesStatus() (status string, attempts int, ok bool) {
 func recoverGamesPhase(cfg crawlConfig) {
 	if _, err := storage.GetAssetsUpdateTime(); err != nil {
 		return // nothing published here, so no games phase can be pending
+	}
+	if resumeLightRun(cfg) {
+		return
 	}
 	cp, updated, err := storage.GetCheckpoint()
 	haveCheckpoint := err == nil && cp.PhaseOrAssets() == storage.PhaseGames
@@ -508,7 +570,17 @@ func handleFetchTrigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !startScrape(nil) {
+	run := fetchAndStoreAssets
+	if mode := r.URL.Query().Get("mode"); mode != "" {
+		// "mode=light" is the way to start a light run for a trial; a plain trigger
+		// is always the full crawl.
+		if mode != "light" || !loadCrawlConfig().lightCrawl {
+			http.Error(w, "mode=light needs LIGHT_CRAWL=true", http.StatusBadRequest)
+			return
+		}
+		run = fetchAndStoreLight
+	}
+	if !startScrapeWith(run, nil) {
 		http.Error(w, "A scrape is already in progress", http.StatusConflict)
 		return
 	}
@@ -585,15 +657,17 @@ func fetchAndStoreAssets() error {
 	// it before NewIndexedAsset converts this run's assets, or the index
 	// just about to be published would carry no FirstSeen at all and /new
 	// would stay empty for one full cycle after every genuine arrival.
-	published, err := storage.GetAssets()
-	if err != nil {
+	// Read as a stream that keeps the assets' ids and first-seen dates and
+	// nothing of the games (ADR 0015).
+	snapshot, err := readPreviousSnapshot()
+	unreadable := err != nil
+	if unreadable {
 		// First ever publish, or an index from before this file existed.
 		// Diffing against nothing makes every asset "new", which is the
 		// honest answer for a dataset that never had a predecessor.
-		published = nil
+		snapshot = previousSnapshot{}
 	}
-	previousAssets, previousGames := splitByKind(published)
-	published = nil
+	previousAssets := snapshot.assets
 
 	// Coverage is measured against a count, which can be wrong. This is measured
 	// against what the site is serving now.
@@ -605,25 +679,26 @@ func fetchAndStoreAssets() error {
 	// Carried over only while games are on. GAMES_MAX_PAGES=0 means the
 	// publish holds no games, so turning them off takes effect at the next
 	// assets publish rather than leaving a stale sample behind forever.
-	var carried []models.Asset
-	if gamesEnabled(cfg) {
+	var carried gamesFeed = func(func(*models.Asset) error) error { return nil }
+	if gamesEnabled(cfg) && !unreadable {
 		// An item can move between catalogs, so a carried game can share its id
-		// with an asset this crawl just found; the asset wins.
-		carried = withoutAssetIDs(previousGames, result.assets)
+		// with an asset this crawl just found; the asset wins (publishCrawlFrom).
+		carried = publishedGamesFeed()
 	}
 
-	if err := publishCrawl(result.assets, previousAssets, carried); err != nil {
+	carriedGames, err := publishCrawlFrom(result.assets, previousAssets, carried, false)
+	if err != nil {
 		return err
 	}
 
-	recordCrawlCompletion(cfg, result, previousAssets, len(carried), c)
+	recordCrawlCompletion(cfg, result, previousAssets, carriedGames, c)
 
 	// The assets crawl is over and its checkpoint deleted; the games phase
 	// installs its own crawler. Cleared now so a signal landing between the two
 	// does not checkpoint a finished crawl.
 	activeCrawler.Store(nil)
 	result = crawlResult{}
-	previousAssets, previousGames, carried = nil, nil, nil
+	previousAssets, snapshot = nil, previousSnapshot{}
 
 	runGamesStage(cfg, false)
 	requestGameTags(cfg)
@@ -647,20 +722,6 @@ func resumeGamesPhase() error {
 	return nil
 }
 
-// splitByKind separates a published dataset into its assets and its games.
-// An entry with no Kind is an asset: everything published before games were
-// indexed came from the asset catalog.
-func splitByKind(all []models.Asset) (assets, games []models.Asset) {
-	for _, a := range all {
-		if a.KindOrAsset() == models.KindGames {
-			games = append(games, a)
-		} else {
-			assets = append(assets, a)
-		}
-	}
-	return assets, games
-}
-
 // withoutFirstSeen is games with FirstSeen and InvRecency cleared. Games enter
 // and leave a bounded sample, so "first seen" would only measure
 // when the sample happened to reach one, and /new and the feed would fill with
@@ -675,29 +736,6 @@ func withoutFirstSeen(games []models.Asset) []models.Asset {
 		games[i].InvRecency = 0
 	}
 	return games
-}
-
-// withoutAssetIDs is games minus any game whose id is also an asset's. An item
-// can move from one catalog to the other between two crawls, so the previous
-// dataset's games and a sample taken later can name an id the asset side now
-// holds. Left in, one id would be indexed twice, once as each kind, and assets.json
-// would list it twice. The asset is the entry that stays.
-func withoutAssetIDs(games, assets []models.Asset) []models.Asset {
-	assetIDs := make(map[string]struct{}, len(assets))
-	for _, a := range assets {
-		assetIDs[a.GameId] = struct{}{}
-	}
-	kept := make([]models.Asset, 0, len(games))
-	for _, g := range games {
-		if _, clash := assetIDs[g.GameId]; clash {
-			continue
-		}
-		kept = append(kept, g)
-	}
-	if dropped := len(games) - len(kept); dropped > 0 {
-		logging.Warning("Dropping %d games whose id is also an asset's; the asset is kept", dropped)
-	}
-	return kept
 }
 
 // gamesEnabled reports whether the games phase is on. GAMES_MAX_PAGES=0 is
@@ -798,28 +836,91 @@ func publishGames(result gamesResult) (status string, err error) {
 		return models.GamesStatusFailed, fmt.Errorf("storage.LockPublish: %w", err)
 	}
 	defer unlock()
-	published, err := storage.GetAssets()
+	// The list is built in a spool file: the published assets first, then the
+	// sampled games, then the scanned ones, each read one at a time (ADR 0015).
+	run, err := storage.NewSpoolRun()
+	if err != nil {
+		return models.GamesStatusFailed, err
+	}
+	defer run.Close()
+	if err := checkSpoolSpace("the games publish", !scannedGamesRemoved()); err != nil {
+		return models.GamesStatusFailed, err
+	}
+	list, err := newListWriter(run, "list.assets")
+	if err != nil {
+		return models.GamesStatusFailed, err
+	}
+	defer list.abort()
+	sum, err := copyPublishedAssets(list, nil)
 	if err != nil {
 		return models.GamesStatusFailed, fmt.Errorf("storage.GetAssets: %w", err)
 	}
-	assets, previousGames := splitByKind(published)
-	published = nil
 
-	games := withoutAssetIDs(result.games, assets)
-	if keepPreviousGames(len(previousGames), len(games), result.reach) {
+	games := withoutTaken(result.games, sum.assetIDs)
+
+	// The thinness check compares ranked games only: the games the full catalog
+	// scan added (ADR 0017) are not the games phase's to replace, and counting them
+	// would make every sample look thin.
+	if keepPreviousGames(sum.nRanked, len(games), result.reach) {
 		logging.Warning("Games phase collected %d games against %d previously published (its budget reaches %d); keeping the previous games",
-			len(games), len(previousGames), result.reach)
-		recordGamesStatus(models.GamesStatusKept, int64(len(previousGames)), result.totalGames, result.pages, true)
+			len(games), sum.nRanked, result.reach)
+		recordGamesStatus(models.GamesStatusKept, int64(sum.nRanked+sum.nScanned), result.totalGames, result.pages, true)
 		deleteCheckpointQuietly()
 		return models.GamesStatusKept, nil
 	}
 
-	combined := append(assets, withoutFirstSeen(games)...)
+	// The scanned games go after the sampled ones. With no catalog file and none
+	// published before, this adds nothing, and the publish is what it was before
+	// the scan existed. Otherwise a catalog that is missing, damaged or far
+	// smaller than what is published keeps the scanned games already there.
+	taken := make(map[string]struct{}, len(sum.assetIDs)+len(games))
+	for id := range sum.assetIDs {
+		taken[id] = struct{}{}
+	}
+	for i := range games {
+		taken[games[i].GameId] = struct{}{}
+	}
+	scanned, err := scannedGamesForPublish(run, taken, sum.nScanned, len(games), false)
+	if err != nil {
+		return models.GamesStatusFailed, err
+	}
+	defer scanned.close()
+
+	nAssets, nGames := sum.nAssets, len(games)
+	withoutFirstSeen(games)
+	for i := range games {
+		if err := list.add(&games[i]); err != nil {
+			return models.GamesStatusFailed, err
+		}
+	}
+	if err := scanned.run(list.add); err != nil {
+		return models.GamesStatusFailed, err
+	}
+	nScanned := scanned.n
+	if nScanned > 0 {
+		logging.Info("The publish adds %d scanned games after the %d ranked ones", nScanned, nGames)
+	}
+	built, err := list.finish()
+	if err != nil {
+		return models.GamesStatusFailed, err
+	}
+	defer built.Close()
+	if err := checkBuildSpace(built, "the games publish"); err != nil {
+		return models.GamesStatusFailed, err
+	}
 	rates := storedRates()
 
-	logging.Info("Creating index with %d fresh games...", len(games))
-	if _, err := storage.BuildIndex(combined, rates); err != nil {
+	logging.Info("Creating index with %d fresh games and %d scanned games...", nGames, nScanned)
+	if beforeBuildIndex != nil {
+		if err := beforeBuildIndex(); err != nil {
+			return models.GamesStatusFailed, err
+		}
+	}
+	if _, err := buildIndex(built, rates); err != nil {
 		return models.GamesStatusFailed, fmt.Errorf("storage.BuildIndex: %w", err)
+	}
+	if err := checkAssetsSpace(built, "the games publish"); err != nil {
+		return models.GamesStatusFailed, err
 	}
 	logging.Info("Publishing index to %s", storage.IndexPath())
 	markIndexStaleBeforePublish("games publish")
@@ -827,21 +928,21 @@ func publishGames(result gamesResult) (status string, err error) {
 		clearIndexStaleMarker()
 		return models.GamesStatusFailed, fmt.Errorf("storage.PublishIndex: %w", err)
 	}
-	if err := putAssets(combined); err != nil {
+	if err := putAssets(built); err != nil {
 		// The index now holds the fresh games and assets.json the previous ones.
 		return models.GamesStatusFailed, restoreIndexAgreement(fmt.Errorf("storage.PutAssets: %w", err))
 	}
 	clearIndexStaleMarker()
-	logging.Info("Published %d assets and %d games", len(assets), len(games))
+	logging.Info("Published %d assets and %d games (%d scanned)", nAssets, nGames+nScanned, nScanned)
 
-	recordGamesStatus(models.GamesStatusFresh, int64(len(games)), result.totalGames, result.pages, true)
+	recordGamesStatus(models.GamesStatusFresh, int64(nGames+nScanned), result.totalGames, result.pages, true)
 	deleteCheckpointQuietly()
 	return models.GamesStatusFresh, nil
 }
 
-// putAssets is storage.PutAssets, a variable so a test can make the games
+// putAssets is storage.PutAssetsFrom, a variable so a test can make the games
 // publish's last write fail.
-var putAssets = storage.PutAssets
+var putAssets = storage.PutAssetsFrom
 
 // rebuildIndex is rebuildIndexFromPublishedData, a variable so a test can make
 // the repair fail.
@@ -1298,6 +1399,16 @@ var ratesSource = chooseRates
 // only; carriedGames are the previous dataset's games, republished as they
 // were so the site keeps them while the games phase runs.
 func publishCrawl(assets, previousAssets, carriedGames []models.Asset) error {
+	_, err := publishCrawlFrom(assets, previousAssets, sliceFeed(carriedGames), false)
+	return err
+}
+
+// publishCrawlFrom is publishCrawl for carried games that are read one at a time
+// from a feed, under the publish lock, and written to a spool file (ADR 0015). It
+// returns how many games it carried over. readsCatalog says the feed reads
+// scanned games from catalog.db (a light run's does), so the early check of the
+// volume's room counts the catalog as a publish that reads it does.
+func publishCrawlFrom(assets, previousAssets []models.Asset, carried gamesFeed, readsCatalog bool) (carriedN int, err error) {
 	known, err := storage.GetFirstSeen()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1331,20 +1442,82 @@ func publishCrawl(assets, previousAssets, carriedGames []models.Asset) error {
 	unlock, err := storage.LockPublish("crawl publish", 0)
 	if err != nil {
 		logging.Error("The crawl publish could not take the publish lock, the published dataset is as it was: %v", err)
-		return fmt.Errorf("storage.LockPublish: %w", err)
+		return 0, fmt.Errorf("storage.LockPublish: %w", err)
 	}
 	defer unlock()
-	// Whatever the caller did, no id goes into the dataset twice: the asset wins.
-	carriedGames = withoutAssetIDs(carriedGames, assets)
-	combined := make([]models.Asset, 0, len(assets)+len(carriedGames))
-	combined = append(combined, assets...)
-	combined = append(combined, withoutFirstSeen(carriedGames)...)
-	// storage.BuildIndex is shared with rebuildIndexFromPublishedData (selfheal.go),
+
+	// The list is built in a spool file in the data directory: the crawl's
+	// assets, then the games carried over from the published dataset, read now,
+	// under the lock, one at a time (ADR 0015).
+	run, err := storage.NewSpoolRun()
+	if err != nil {
+		return 0, err
+	}
+	defer run.Close()
+	if err := checkSpoolSpace("the crawl publish", readsCatalog && !scannedGamesRemoved()); err != nil {
+		logging.Error("Refusing to publish: %v", err)
+		return 0, err
+	}
+	list, err := newListWriter(run, "list.assets")
+	if err != nil {
+		return 0, err
+	}
+	defer list.abort()
+	assetIDs := make(map[string]struct{}, len(assets))
+	for i := range assets {
+		assetIDs[assets[i].GameId] = struct{}{}
+		if err := list.add(&assets[i]); err != nil {
+			return 0, err
+		}
+	}
+	// A catalog-publish -remove-scanned that ran after the games were chosen has
+	// dropped the scanned games, and this publish must not put them back (the
+	// file is read now, under the lock).
+	removed := scannedGamesRemoved()
+	clashes, droppedScanned := 0, 0
+	err = carried(func(g *models.Asset) error {
+		// Whatever the caller did, no id goes into the dataset twice: the asset wins.
+		if _, clash := assetIDs[g.GameId]; clash {
+			clashes++
+			return nil
+		}
+		if removed && g.Unranked() {
+			droppedScanned++
+			return nil
+		}
+		// Games enter and leave a bounded sample: see withoutFirstSeen.
+		g.FirstSeen, g.InvRecency = time.Time{}, 0
+		carriedN++
+		return list.add(g)
+	})
+	if err != nil {
+		return 0, err
+	}
+	if clashes > 0 {
+		logging.Warning("Dropping %d games whose id is also an asset's; the asset is kept", clashes)
+	}
+	if droppedScanned > 0 {
+		logging.Warning("The scanned games were removed with catalog-publish -remove-scanned (%s): this crawl publish drops the %d it carried over", removedScannedPath(), droppedScanned)
+	}
+	built, err := list.finish()
+	if err != nil {
+		return 0, err
+	}
+	defer built.Close()
+	if err := checkBuildSpace(built, "the crawl publish"); err != nil {
+		logging.Error("Refusing to publish: %v", err)
+		return 0, err
+	}
+	// storage.BuildIndexFrom is shared with rebuildIndexFromPublishedData (selfheal.go),
 	// which needs the exact same document construction and batching for a
 	// rebuild that never recrawls to still produce an indistinguishable index.
-	if _, err := storage.BuildIndex(combined, rates); err != nil {
+	if _, err := buildIndex(built, rates); err != nil {
 		logging.Error("Failed to build index: %v", err)
-		return fmt.Errorf("storage.BuildIndex: %w", err)
+		return 0, fmt.Errorf("storage.BuildIndex: %w", err)
+	}
+	if err := checkAssetsSpace(built, "the crawl publish"); err != nil {
+		logging.Error("Refusing to publish: %v", err)
+		return 0, err
 	}
 
 	logging.Info("Publishing index to %s", storage.IndexPath())
@@ -1352,7 +1525,7 @@ func publishCrawl(assets, previousAssets, carriedGames []models.Asset) error {
 	if err := publishIndex(); err != nil {
 		clearIndexStaleMarker()
 		logging.Error("Failed to publish index: %v", err)
-		return fmt.Errorf("storage.PublishIndex: %w", err)
+		return 0, fmt.Errorf("storage.PublishIndex: %w", err)
 	}
 	logging.Info("Successfully published index")
 
@@ -1364,12 +1537,12 @@ func publishCrawl(assets, previousAssets, carriedGames []models.Asset) error {
 	}
 
 	logging.Info("Storing assets")
-	if err := storage.PutAssets(combined); err != nil {
+	if err := storage.PutAssetsFrom(built); err != nil {
 		logging.Error("Failed to put assets: %v", err)
-		return fmt.Errorf("storage.PutAssets: %w", err)
+		return 0, fmt.Errorf("storage.PutAssets: %w", err)
 	}
 	clearIndexStaleMarker()
-	logging.Info("Successfully stored %d assets and %d carried-over games", len(assets), len(carriedGames))
+	logging.Info("Successfully stored %d assets and %d carried-over games", len(assets), carriedN)
 
 	// After the assets, so a map entry never claims a publish that did not
 	// happen. If this write fails the next crawl reads the stamps back out of
@@ -1378,7 +1551,7 @@ func publishCrawl(assets, previousAssets, carriedGames []models.Asset) error {
 		logging.Error("Failed to store firstseen.json (arrival dates will be read from assets.json next time): %v", err)
 	}
 
-	return nil
+	return carriedN, nil
 }
 
 // recordCrawlCompletion writes the crawl's bookkeeping - coverage stats,
@@ -1458,6 +1631,8 @@ func recordCrawlCompletion(cfg crawlConfig, result crawlResult, previousAssets [
 	if err := storage.DeleteCheckpoint(); err != nil {
 		logging.Warning("Failed to delete crawl checkpoint: %v", err)
 	}
+	// A full crawl replaces what a light run's checkpoint was built against.
+	deleteLightCheckpoint()
 }
 
 // firstSeenForgetAfter is how many consecutive published crawls may miss an
@@ -1578,10 +1753,22 @@ type crawlConfig struct {
 	maxTags          int           // how many tags discovery may visit; 0 means the package default
 	gamesMaxPages    int64         // page budget for the games phase; 0 turns the phase off
 	gameTagsMaxPages int64         // page budget for the game details stage; 0 turns it off
+
+	lightCrawl  bool // scheduled crawls are light runs (lightcrawl.go, ADR 0016)
+	lightWeeks  int  // parts in the light rotation, 1 to MaxLightWeeks
+	lightRemove bool // a light run removes the assets its page checks confirm; off, it only logs them
+	dailyNew    bool // with lightCrawl, read the newest views daily and add a weekly check (dailynew.go, ADR 0018)
 }
 
 // DefaultGamesMaxPages is GAMES_MAX_PAGES when unset.
 const DefaultGamesMaxPages = 5000
+
+// DefaultLightWeeks is LIGHT_CRAWL_WEEKS when unset or invalid, and MaxLightWeeks
+// the most it may be.
+const (
+	DefaultLightWeeks = 8
+	MaxLightWeeks     = 52
+)
 
 func loadCrawlConfig() crawlConfig {
 	cfg := crawlConfig{
@@ -1607,6 +1794,16 @@ func loadCrawlConfig() crawlConfig {
 		// separate budget on purpose: it never draws on the crawl's. Zero turns
 		// it off.
 		gameTagsMaxPages: config.EnvNonNegativeInt("GAME_TAGS_MAX_PAGES", DefaultGameTagsMaxPages),
+
+		// Off by default: with LIGHT_CRAWL unset every code path is the full crawl's.
+		lightCrawl:  config.EnvBool("LIGHT_CRAWL", false),
+		lightRemove: config.EnvBool("LIGHT_CRAWL_REMOVE", false),
+		lightWeeks:  int(config.EnvInt("LIGHT_CRAWL_WEEKS", DefaultLightWeeks)),
+		dailyNew:    config.EnvBool("DAILY_NEW", true), // in effect only while LIGHT_CRAWL is on (dailyEnabled)
+	}
+	if cfg.lightWeeks > MaxLightWeeks {
+		logging.Warning("Ignoring invalid LIGHT_CRAWL_WEEKS=%d (more than %d), using %d", cfg.lightWeeks, MaxLightWeeks, DefaultLightWeeks)
+		cfg.lightWeeks = DefaultLightWeeks
 	}
 
 	// SCRAPE_MAX_PAGES caps how many pages each phase fetches, across every
@@ -1806,6 +2003,11 @@ type crawler struct {
 	totalAssets  int64
 	totalGames   int64
 
+	// firstPageIDs holds the ids on page 1 of the view the last walk of
+	// runNewestSlice read, whatever its slice: the mark of a tag's newest view. It
+	// is guarded by mu.
+	firstPageIDs []uint64
+
 	// pageBudget is how many pages this phase may fetch; zero is unbounded.
 	// Per phase: SCRAPE_MAX_PAGES bounds the assets phase and GAMES_MAX_PAGES
 	// the games phase, so one cannot starve the other.
@@ -1832,6 +2034,24 @@ type crawler struct {
 	// run of them. Only the walk touches it, one batch at a time.
 	maxFailedBatches int
 	failedBatches    int
+
+	// light marks the assets phase of a light crawl (lightcrawl.go): it
+	// checkpoints to its own file, resumes whatever the catalog size, and judges
+	// no view by its yield. lightPart and lightParts say which part of which
+	// rotation it walks, and a checkpoint of another one is not resumed.
+	light                 bool
+	lightPart, lightParts int
+
+	// lightStarted, lightAttempts and lightRemovals travel in the light
+	// checkpoint (storage.Checkpoint.Started, Attempts and Removals).
+	lightStarted  time.Time
+	lightAttempts int
+	lightRemovals *storage.LightRemovals
+
+	// gameTagPages is how many pages the weekly newest views of the game tags have
+	// read in this light run (dailynew.go). They are read by crawlers of their
+	// own, so they count against their own budget and not the run's backstop.
+	gameTagPages int64
 
 	// rankBase is added to every popularity rank this crawler assigns. Zero for
 	// assets; for games, the depth of the asset root view, so a game's rank
@@ -1934,6 +2154,19 @@ func plannedPages(slices []fetcher.Slice, done map[string]struct{}, itemsPerPage
 // lost on a kill) from 3 minutes of re-crawling to 10.
 const checkpointInterval = 10 * time.Minute
 
+// catalogSizeClose reports whether the asset catalog is still about the size it
+// had when a checkpoint was taken: within 2 percent. It gains about one asset a
+// minute, so an exact match would drop almost every checkpoint after a restart,
+// and a day's growth, the oldest a checkpoint is resumed by default, is under 1
+// percent.
+func catalogSizeClose(then, now int64) bool {
+	diff := now - then
+	if diff < 0 {
+		diff = -diff
+	}
+	return then > 0 && diff*50 <= then
+}
+
 // resume restores a partially-complete crawl. It is best-effort: any problem
 // means starting fresh, which costs time but is never wrong.
 //
@@ -1943,12 +2176,16 @@ const checkpointInterval = 10 * time.Minute
 // from an older build that crawled both in one run; those entries and their
 // slice labels are dropped, since the games phase collects games on its own.
 func (c *crawler) resume(maxAge time.Duration) {
-	cp, updated, err := storage.GetCheckpoint()
+	cp, updated, err := storage.GetCheckpointFor(c.phase())
 	if err != nil {
 		logging.Info("No crawl checkpoint to resume (%v), starting fresh", err)
 		return
 	}
-	if age := time.Since(updated); age > maxAge {
+	age := time.Since(updated)
+	if c.light {
+		age = lightCheckpointAge(cp, updated)
+	}
+	if age > maxAge {
 		logging.Info("Ignoring crawl checkpoint: %s old, older than %s", age.Round(time.Minute), maxAge)
 		return
 	}
@@ -1956,14 +2193,22 @@ func (c *crawler) resume(maxAge time.Duration) {
 		logging.Info("Ignoring crawl checkpoint: it belongs to the %s phase, this is the %s phase", cp.PhaseOrAssets(), c.phase())
 		return
 	}
-	if c.catalog != fetcher.CatalogGames && cp.TotalAssets != c.totalAssets {
-		// The catalog moved underneath the checkpoint. Coverage arithmetic
-		// and the slice plan were both computed against the old size, so
-		// resuming would silently mix two different crawls.
+	if c.light && (cp.Part != c.lightPart || cp.Parts != c.lightParts) {
+		logging.Info("Ignoring light checkpoint: it is for part %d of %d, this is part %d of %d", cp.Part+1, cp.Parts, c.lightPart+1, c.lightParts)
+		return
+	}
+	// A light run does not compare the size at all: the catalog gains about an
+	// asset a minute, the plan of a light run does not depend on the size, and
+	// the run's only coverage figure is the count of ids its root and newest
+	// views held (checkLightRun).
+	if c.catalog != fetcher.CatalogGames && !c.light && !catalogSizeClose(cp.TotalAssets, c.totalAssets) {
+		// The catalog moved a long way underneath the checkpoint. Coverage
+		// arithmetic and the slice plan were both computed against the old
+		// size, so resuming would silently mix two different crawls.
 		//
 		// Not checked for games: that catalog grows by thousands of entries
-		// a day, so an exact match would never hold, and the phase is a
-		// bounded sample whose arithmetic does not depend on it.
+		// a day, and the phase is a bounded sample whose arithmetic does not
+		// depend on it.
 		logging.Info("Ignoring crawl checkpoint: catalog was %d assets, now %d", cp.TotalAssets, c.totalAssets)
 		return
 	}
@@ -1991,7 +2236,9 @@ func (c *crawler) resume(maxAge time.Duration) {
 		// Slice labels of the games catalog carry a "games/" prefix, which is
 		// what keeps the two catalogs' done-sets apart in one checkpoint file.
 		isGamesLabel := strings.HasPrefix(label, "games/")
-		if isGamesLabel != (c.catalog == fetcher.CatalogGames) {
+		// A light run also keeps the weekly newest views of the game tags it
+		// finished (dailynew.go) in its done set, under their "games/" labels.
+		if isGamesLabel != (c.catalog == fetcher.CatalogGames) && !c.light {
 			continue
 		}
 		c.doneSlices[label] = struct{}{}
@@ -2012,6 +2259,16 @@ func (c *crawler) resume(maxAge time.Duration) {
 		}
 		c.pagesBase += pages
 	}
+	if c.light {
+		// The backstop on pages is for the run, not for each process of it.
+		c.pagesBase += cp.PagesFetched
+		if !cp.Started.IsZero() {
+			c.lightStarted = cp.Started
+		}
+		c.lightAttempts = cp.Attempts
+		c.lightRemovals = cp.Removals
+		c.gameTagPages = cp.GameTagPages
+	}
 	// Restored rather than recomputed: the newest root view may well be among
 	// the slices already marked done, in which case nothing will visit it again
 	// and every rank it produced would otherwise be lost.
@@ -2028,6 +2285,9 @@ func (c *crawler) resume(maxAge time.Duration) {
 func (c *crawler) phase() string {
 	if c.catalog == fetcher.CatalogGames {
 		return storage.PhaseGames
+	}
+	if c.light {
+		return storage.PhaseLight
 	}
 	return storage.PhaseAssets
 }
@@ -2081,6 +2341,11 @@ func (c *crawler) checkpoint(force bool) {
 		TotalAssets:  c.totalAssets,
 		Recency:      recency,
 		PagesFetched: c.pagesSpent(),
+	}
+	if c.light {
+		cp.Part, cp.Parts = c.lightPart, c.lightParts
+		cp.Started, cp.Attempts, cp.Removals = c.lightStarted, c.lightAttempts, c.lightRemovals
+		cp.GameTagPages = c.gameTagPages
 	}
 	for label := range c.doneSlices {
 		cp.DoneSlices = append(cp.DoneSlices, label)
@@ -2210,8 +2475,10 @@ func (c *crawler) run(slices []fetcher.Slice) {
 	go c.logProgress(stopProgress, len(slices))
 	defer close(stopProgress)
 
-	// Only the assets phase has a coverage target to reach; see walk.
-	c.walk(slices, c.catalog != fetcher.CatalogGames)
+	// Only the assets phase has a coverage target to reach; see walk. A light run
+	// has none either: it reads the views it planned, and checkLightRun judges
+	// what they held.
+	c.walk(slices, c.catalog != fetcher.CatalogGames && !c.light)
 }
 
 // budgetSpent reports whether this phase's page budget has been exhausted:
@@ -2241,13 +2508,28 @@ func (c *crawler) halted() bool {
 	if c.ctx != nil && c.ctx.Err() != nil {
 		return true
 	}
+	return c.failedTooOften() || c.backstopReached()
+}
+
+// failedTooOften reports whether too many batches in a row failed on every page.
+func (c *crawler) failedTooOften() bool {
 	return c.maxFailedBatches > 0 && c.failedBatches >= c.maxFailedBatches
+}
+
+// backstopReached reports whether a light run has read lightPageBackstop pages.
+// It is a halt, not a spent budget, so the view it cuts is not marked done and a
+// resume reads it.
+func (c *crawler) backstopReached() bool {
+	return c.light && c.pagesSpent() >= lightPageBackstop
 }
 
 // haltReason says why halted is true, for the log.
 func (c *crawler) haltReason() string {
 	if c.ctx != nil && c.ctx.Err() != nil {
 		return "the wall-clock limit passed"
+	}
+	if c.backstopReached() && !c.failedTooOften() {
+		return fmt.Sprintf("the light run's backstop of %d pages was reached", lightPageBackstop)
 	}
 	return fmt.Sprintf("%d batches in a row failed on every page", c.failedBatches)
 }
@@ -2294,7 +2576,11 @@ func (c *crawler) walk(slices []fetcher.Slice, respectTarget bool) {
 			continue
 		}
 
-		c.runSlice(s, respectTarget)
+		if c.light && s.IsNewestTag() {
+			c.runNewestSlice(s)
+		} else {
+			c.runSlice(s, respectTarget)
+		}
 
 		// A slice cut short by a halt is not done: a checkpoint that said so would
 		// have the next run skip the rest of it. What it collected is saved at
@@ -2387,6 +2673,11 @@ func (c *crawler) runSlice(s fetcher.Slice, respectTarget bool) {
 		if s.PageInFull {
 			continue
 		}
+		// A light run reads at most the window a full crawl judges a view on (the
+		// plan caps it), and has seen too little of the catalog to judge a yield.
+		if c.light {
+			continue
+		}
 		if sliceSpent(recentYield, yieldWindow, threshold) {
 			logging.Debug("Abandoning slice %s at page %d: yield below threshold", s.Label(), end)
 			return
@@ -2415,10 +2706,20 @@ func sliceSpent(recentYield []int, window int, threshold float64) bool {
 // parse. A page past the view's end or cut off by the phase's deadline is not a
 // failure.
 func (c *crawler) fetchPages(s fetcher.Slice, start, end int64, isRoot bool) ([]int, bool, int) {
+	perPage, exhausted, failures, _ := c.fetchPagesIDs(s, start, end, isRoot, false)
+	return perPage, exhausted, failures
+}
+
+// fetchPagesIDs is fetchPages that, when wantIDs is set, also returns the numeric
+// ids of every listing the pages held, in no order, for a walk that stops by id.
+// Each goroutine writes only its own page's slot and the caller reads them after
+// the wait, so the slots need no lock.
+func (c *crawler) fetchPagesIDs(s fetcher.Slice, start, end int64, isRoot, wantIDs bool) ([]int, bool, int, []uint64) {
 	n := int(end - start + 1)
 	perPage := make([]int, n)
 	exhausted := make([]bool, n)
 	failed := make([]bool, n)
+	pageIDs := make([][]uint64, n)
 
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
@@ -2451,6 +2752,9 @@ func (c *crawler) fetchPages(s fetcher.Slice, start, end int64, isRoot bool) ([]
 			for i := range assets {
 				assets[i].Kind = s.Catalog.Kind()
 			}
+			if wantIDs {
+				pageIDs[i] = numericIDs(assets)
+			}
 			// Zero for every other slice, which record reads as "this view
 			// says nothing about recency".
 			recencyPage := int64(0)
@@ -2468,12 +2772,21 @@ func (c *crawler) fetchPages(s fetcher.Slice, start, end int64, isRoot bool) ([]
 			failures++
 		}
 	}
+	var ids []uint64
+	for _, p := range pageIDs {
+		ids = append(ids, p...)
+	}
+	if start == 1 && wantIDs {
+		c.mu.Lock()
+		c.firstPageIDs = pageIDs[0]
+		c.mu.Unlock()
+	}
 	for _, e := range exhausted {
 		if e {
-			return perPage, true, failures
+			return perPage, true, failures, ids
 		}
 	}
-	return perPage, false, failures
+	return perPage, false, failures, ids
 }
 
 // fetchBrowsePage fetches one browse page and parses it, a variable so a test can

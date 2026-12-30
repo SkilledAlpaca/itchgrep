@@ -68,6 +68,7 @@ func TestAHaltedCrawlSavesWhatItCollectedForTheNextRun(t *testing.T) {
 }
 
 func TestAPartiallyFailingAssetsPhaseKeepsGoing(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
 	calls := withBrowsePages(t, func(s fetcher.Slice, page int64) ([]models.Asset, fetcher.FetchOutcome) {
 		if page%8 == 0 {
 			return []models.Asset{{GameId: s.Label() + "-" + string(rune('a'+page%26))}}, fetcher.FetchOK

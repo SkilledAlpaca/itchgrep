@@ -146,11 +146,13 @@ func TestSelfHealLeavesAHealthyIndexAlone(t *testing.T) {
 
 	assets := []models.Asset{{GameId: "1", Title: "Existing Asset", InvPopularity: 1}}
 	require.NoError(t, storage.PutAssets(assets))
+	require.NoError(t, storage.PutRates(money.Fallback()))
 
-	idx, err := bleve.New(storage.IndexPath(), storage.IndexMapping())
+	// Built the way a publish builds it, with its listings.dat: a directory
+	// without one is not healthy any more (see checkListings).
+	_, err := storage.BuildIndex(assets, money.Fallback())
 	require.NoError(t, err)
-	require.NoError(t, idx.Index("1", models.NewIndexedAsset(assets[0], 0)))
-	require.NoError(t, idx.Close())
+	require.NoError(t, storage.PublishIndex())
 
 	fi, err := os.Stat(storage.IndexPath())
 	require.NoError(t, err)

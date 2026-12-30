@@ -84,14 +84,14 @@ func newLoadedCacheFromAssets(t *testing.T, pageSize int64, assets []models.Asse
 
 	c := NewCache(pageSize)
 	c.cur.index = index
-	c.cur.data = data
-	c.cur.dataMap = make(map[string]int, len(data))
-	for i, a := range data {
-		c.cur.dataMap[a.GameId] = i
-	}
+	c.cur.src = newMemList(data)
 	c.cur.eng = buildEngine(data, storedRates)
-	c.cur.vis = buildVisible(data, c.cur.eng)
-	c.cur.docs, err = buildDocMap(index, data, c.cur.dataMap, c.cur.eng, true, true)
+	pop := make([]int64, len(data))
+	for i := range data {
+		pop[i] = data[i].InvPopularity
+	}
+	c.cur.vis = buildVisible(c.cur.eng)
+	c.cur.docs, err = buildDocMap(index, c.cur.src, pop, c.cur.eng, true, true)
 	require.NoError(t, err)
 	c.cur.tagCatalog = tagHistogram(data)
 	c.cur.tagCounts = topTags(c.cur.tagCatalog)

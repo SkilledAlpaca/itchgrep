@@ -522,6 +522,9 @@ func ParseAssetPage(respData itchResponse, pageNum int64) ([]models.Asset, error
 		description := s.Find(".game_text").Text()
 		linkNode := s.Find(".thumb_link")
 		link, _ := linkNode.Attr("href")
+		// A display name that holds an email address is a person's address, not a
+		// name to publish: the creator's subdomain stands in for it.
+		author = SafeAuthor(author, link)
 		thumbUrl, _ := linkNode.Children().First().Attr("data-lazy_src")
 		// Price comes from the listing itself, so free-versus-paid is read off
 		// every view rather than inferred from which views an asset turned up in.

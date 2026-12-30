@@ -74,7 +74,8 @@ func docNumber(id []byte) (uint64, error) {
 // priceSort and newSort say whether the index carries the fields those two
 // orderings sort by: an index that does not sorts every document equal under
 // them, and the ranks do the same.
-func buildDocMap(idx bleve.Index, data []models.Asset, dataMap map[string]int, e *engine, priceSort, newSort bool) (*docMap, error) {
+func buildDocMap(idx bleve.Index, ids listSource, pop []int64, e *engine, priceSort, newSort bool) (*docMap, error) {
+	total := ids.Len()
 	start := time.Now()
 	adv, err := idx.Advanced()
 	if err != nil {
@@ -93,7 +94,7 @@ func buildDocMap(idx bleve.Index, data []models.Asset, dataMap map[string]int, e
 
 	// docOf[p] is the document number of the asset at p, or MaxInt32 for an asset
 	// the index does not have, which sorts last and is never matched.
-	docOf := make([]int32, len(data))
+	docOf := make([]int32, total)
 	for i := range docOf {
 		docOf[i] = math.MaxInt32
 	}
@@ -122,22 +123,22 @@ func buildDocMap(idx bleve.Index, data []models.Asset, dataMap map[string]int, e
 			dm.pos = append(dm.pos, -1)
 		}
 		docs++
-		p, ok := dataMap[ext]
+		p, ok := ids.Pos(ext)
 		if !ok {
 			continue
 		}
 		dm.pos[n] = int32(p)
 		docOf[p] = int32(n)
 	}
-	if mapped := countMapped(docOf); docs != mapped || len(data) != mapped {
-		logging.Warning("The index has %d documents and the asset list %d assets, %d of them in both; documents with no asset are counted but never shown, and assets with no document are found only by a search with no text", docs, len(data), mapped)
+	if mapped := countMapped(docOf); docs != mapped || total != mapped {
+		logging.Warning("The index has %d documents and the asset list %d assets, %d of them in both; documents with no asset are counted but never shown, and assets with no document are found only by a search with no text", docs, total, mapped)
 	}
 	if want, err := idx.DocCount(); err != nil || uint64(docs) != want {
 		return nil, fmt.Errorf("cache: mapped %d documents, but the index says it has %d (%v)", docs, want, err)
 	}
 
 	for k := range dm.rank {
-		dm.rank[k] = rankBy(data, e, docOf, k)
+		dm.rank[k] = rankBy(pop, e, docOf, k)
 	}
 	if !priceSort {
 		dm.rank[orderPrice] = dm.rank[rankPopular]
@@ -146,25 +147,25 @@ func buildDocMap(idx bleve.Index, data []models.Asset, dataMap map[string]int, e
 		dm.rank[orderNew] = dm.rank[rankPopular]
 	}
 
-	if err := dm.verify(idx, data, dataMap, docs); err != nil {
+	if err := dm.verify(idx, ids, docs); err != nil {
 		return nil, err
 	}
 	if e != nil && e.nExplicit > 0 {
 		dm.explicit = make([]uint64, (len(dm.pos)+63)/64)
 		for n, p := range dm.pos {
-			if p >= 0 && e.explicit[p] {
+			if p >= 0 && e.isExplicit(int(p)) {
 				dm.explicit[n>>6] |= 1 << (uint(n) & 63)
 			}
 		}
 	}
-	logging.Info("Mapped %d documents onto %d assets in %v", docs, len(data), time.Since(start).Round(time.Millisecond))
+	logging.Info("Mapped %d documents onto %d assets in %v", docs, total, time.Since(start).Round(time.Millisecond))
 	return dm, nil
 }
 
 // rankBy ranks every asset in ordering k: by its key (k is an orderKind, or
 // rankPopular for none), then InvPopularity, then document number.
-func rankBy(data []models.Asset, e *engine, docOf []int32, k int) []int32 {
-	order := make([]int32, len(data))
+func rankBy(pop []int64, e *engine, docOf []int32, k int) []int32 {
+	order := make([]int32, len(pop))
 	for i := range order {
 		order[i] = int32(i)
 	}
@@ -177,12 +178,12 @@ func rankBy(data []models.Asset, e *engine, docOf []int32, k int) []int32 {
 	slices.SortFunc(order, func(a, b int32) int {
 		return cmp.Or(
 			cmp.Compare(group(a), group(b)),
-			cmp.Compare(data[a].InvPopularity, data[b].InvPopularity),
+			cmp.Compare(pop[a], pop[b]),
 			cmp.Compare(docOf[a], docOf[b]),
 			cmp.Compare(a, b),
 		)
 	})
-	rank := make([]int32, len(data))
+	rank := make([]int32, len(pop))
 	for r, p := range order {
 		rank[p] = int32(r)
 	}
@@ -196,7 +197,7 @@ func rankBy(data []models.Asset, e *engine, docOf []int32, k int) []int32 {
 // makes the two assumptions in docMap's comment facts about this index rather
 // than beliefs about bleve, and it is the check that fails when an upgrade of
 // bleve changes either. About as slow as the mapping itself.
-func (dm *docMap) verify(idx bleve.Index, data []models.Asset, dataMap map[string]int, docs int) error {
+func (dm *docMap) verify(idx bleve.Index, ids listSource, docs int) error {
 	seen := make([]bool, len(dm.pos))
 	count := 0
 	maker := search.MakeDocumentMatchHandler(func(sc *search.SearchContext) (search.DocumentMatchHandler, bool, error) {
@@ -222,10 +223,10 @@ func (dm *docMap) verify(idx bleve.Index, data []models.Asset, dataMap map[strin
 			seen[n] = true
 			count++
 			if p := dm.pos[n]; p >= 0 {
-				if data[p].GameId != ext {
-					return fmt.Errorf("cache: document %d is %q in the index but the mapping says %q", n, ext, data[p].GameId)
+				if id := ids.ID(int(p)); id != ext {
+					return fmt.Errorf("cache: document %d is %q in the index but the mapping says %q", n, ext, id)
 				}
-			} else if _, ok := dataMap[ext]; ok {
+			} else if _, ok := ids.Pos(ext); ok {
 				return fmt.Errorf("cache: document %d (%q) has an asset but the mapping dropped it", n, ext)
 			}
 			return nil
@@ -367,7 +368,7 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 				out.dropped++
 				return nil
 			}
-			x := e.explicit[p]
+			x := e.isExplicit(int(p))
 			if split != nil {
 				if x && hide {
 					if split.only == "" || e.kind[p] == split.only {

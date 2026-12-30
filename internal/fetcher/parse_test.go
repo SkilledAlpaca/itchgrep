@@ -89,3 +89,23 @@ func TestPayWhatYouWantIsReadFromThePriceTagTitle(t *testing.T) {
 	assert.False(t, assets[0].PayWhatYouWant, "a plain price tag carries no such title")
 	assert.False(t, assets[2].PayWhatYouWant, "and an asset with no price markup carries none either")
 }
+
+func TestParseAssetPageReplacesAnEmailAuthorWithTheSubdomain(t *testing.T) {
+	cell := func(author, href string) string {
+		return `<div data-game_id="9" class="game_cell"><div class="game_thumb"><a class="thumb_link game_link" href="` + href + `"></a></div>` +
+			`<div class="game_cell_data"><div class="game_title"><a class="title game_link" href="` + href + `">T</a></div>` +
+			`<div class="game_author"><a href="https://x.itch.io">` + author + `</a></div></div></div>`
+	}
+	for _, c := range []struct{ author, href, want string }{
+		{"kid@school.net", "https://mossmaker.itch.io/kit", "mossmaker"},
+		{"Bob, bob@mail.com", "https://bobby.itch.io/kit", "bobby"},
+		{"@studio", "https://studio.itch.io/kit", "@studio"},
+		{"kid@school.net", "https://itch.io/kit", ""},
+		{"Plain Name", "https://x.itch.io/kit", "Plain Name"},
+	} {
+		assets, err := ParseAssetPage(itchResponse{Content: cell(c.author, c.href)}, 1)
+		require.NoError(t, err)
+		require.Len(t, assets, 1)
+		assert.Equal(t, c.want, assets[0].Author, c.author)
+	}
+}

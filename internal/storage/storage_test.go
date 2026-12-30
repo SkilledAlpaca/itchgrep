@@ -1,10 +1,18 @@
 package storage
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"itchgrep/pkg/models"
 	"itchgrep/pkg/money"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -636,4 +644,180 @@ func TestAssetsPublishedBeforeGenresWereTagsGetThemOnRead(t *testing.T) {
 	again, err := GetAssets()
 	require.NoError(t, err)
 	assert.Equal(t, got, again, "reading and writing again changes nothing")
+}
+
+// assetsWorthEncoding covers what json.Marshal does that a hand-written
+// encoder could get wrong: HTML characters it escapes, the two line separators
+// it escapes, text that is not valid UTF-8, nil and empty tag lists, and
+// times with and without a zone.
+func assetsWorthEncoding() []models.Asset {
+	return []models.Asset{
+		{GameId: "1", Title: "<b>Tom & \"Jerry\"</b>", Author: "a\u2028b\u2029c", Description: "x > y && y < z", Link: "http://example.com/?a=1&b=2", ThumbUrl: "t", Tags: []string{"pixel-art", "<tag>"}, Price: "$4.95", PayWhatYouWant: true, InvPopularity: 7, InvRecency: 3, FirstSeen: time.Date(2026, 5, 6, 7, 8, 9, 123456789, time.UTC), Kind: models.KindGames, Genre: "Puzzle"},
+		{GameId: "2", Title: "bad \xff utf-8 \xc3", Tags: []string{}},
+		{GameId: "3", Tags: nil, FirstSeen: time.Date(2026, 5, 6, 7, 8, 9, 0, time.FixedZone("x", -7*3600))},
+		{},
+		{GameId: "5", Title: "日本語 \U0001F600 \t\n\\", Description: strings.Repeat("é", 3000), Tags: []string{"a"}, Kind: models.KindAssets},
+	}
+}
+
+func TestEncodeAssetsIsByteIdenticalToMarshal(t *testing.T) {
+	cases := map[string][]models.Asset{
+		"tricky listings": assetsWorthEncoding(),
+		"one listing":     assetsWorthEncoding()[:1],
+		"empty list":      {},
+		"nil list":        nil,
+	}
+	for name, assets := range cases {
+		t.Run(name, func(t *testing.T) {
+			want, err := json.Marshal(assets)
+			require.NoError(t, err)
+			var got bytes.Buffer
+			require.NoError(t, encodeAssetSlice(&got, assets))
+			assert.Equal(t, string(want), got.String())
+		})
+	}
+}
+
+func TestPutAssetsWritesWhatMarshalWouldHaveWritten(t *testing.T) {
+	useTempDir(t)
+	assets := assetsWorthEncoding()
+
+	require.NoError(t, PutAssets(assets))
+
+	tagged := slices.Clone(assets)
+	models.AddGenreTags(tagged)
+	ApplyGameTags(tagged)
+	want, err := json.Marshal(tagged)
+	require.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(Dir(), DataFileName))
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
+	assert.Contains(t, tagged[0].Tags, "puzzle", "the genre is written as a tag")
+}
+
+func TestPutAssetsNilListIsNullAndEmptyListIsAnEmptyArray(t *testing.T) {
+	useTempDir(t)
+	for want, assets := range map[string][]models.Asset{"null": nil, "[]": {}} {
+		require.NoError(t, PutAssets(assets))
+		got, err := os.ReadFile(filepath.Join(Dir(), DataFileName))
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got))
+	}
+}
+
+func TestPutAssetsKeepsTheOldFileWhenEncodingFails(t *testing.T) {
+	useTempDir(t)
+	require.NoError(t, PutAssets(testAssets()))
+	before, err := os.ReadFile(filepath.Join(Dir(), DataFileName))
+	require.NoError(t, err)
+
+	err = writeAtomicStream(DataFileName, func(w io.Writer) error {
+		_, _ = io.WriteString(w, "[{")
+		return errors.New("boom")
+	})
+
+	require.Error(t, err)
+	after, err := os.ReadFile(filepath.Join(Dir(), DataFileName))
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "a failed write must not replace the published file")
+	left, _ := filepath.Glob(filepath.Join(Dir(), DataFileName+".tmp-*"))
+	assert.Empty(t, left, "and must not leave its temp file behind")
+}
+
+// TestDecodeAssetsAgreesWithUnmarshalOnWhatItAccepts runs the streaming reader
+// and json.Unmarshal over the same inputs: they must agree on which are errors
+// and, for the rest, on the list (a nil one for "null", an empty one for "[]").
+func TestDecodeAssetsAgreesWithUnmarshalOnWhatItAccepts(t *testing.T) {
+	good, err := json.Marshal(assetsWorthEncoding())
+	require.NoError(t, err)
+	inputs := []string{
+		string(good),
+		"  " + string(good) + " \n\t",
+		"[]", " [ ] ", "null", " null\n",
+		`[null]`, `[{}]`, `[{"GameId":"1","Tags":null},{"GameId":"2","Tags":[]},{"GameId":"3"}]`,
+		// Wrong, in each way the file can be wrong.
+		"", "   ", "[", "[{", `[{"GameId":"1"}`, `[{"GameId":"1"},`, `[{"GameId":"1"}, `, string(good[:len(good)/2]),
+		"nul", "nulll", "null null", "null x", "[] []", "[] x", "[]]", `[{"GameId":"1"}]x`, string(good) + "{}", string(good) + "garbage",
+		"{}", `"text"`, "7", "true", `[1]`, `["x"]`, `[{"GameId":5}]`, `[{"Tags":"x"}]`, `[{"Tags":[1]}]`, `[{"GameId":"1",}]`, "[,]", "[{}{}]", "[{}, ]",
+	}
+	for _, in := range inputs {
+		t.Run(fmt.Sprintf("%.30q", in), func(t *testing.T) {
+			var want []models.Asset
+			wantErr := json.Unmarshal([]byte(in), &want)
+			got, gotErr := decodeAssets(strings.NewReader(in), int64(len(in)))
+			if wantErr != nil {
+				assert.Error(t, gotErr, "json.Unmarshal rejects this, so the stream reader must too")
+				return
+			}
+			require.NoError(t, gotErr)
+			models.AddGenreTags(want)
+			assert.Equal(t, want == nil, got == nil, "nil against empty list")
+			require.Len(t, got, len(want))
+			for i := range want {
+				assert.Equal(t, want[i].Tags == nil, got[i].Tags == nil, "nil against empty tags")
+				assert.Equal(t, want[i], got[i])
+			}
+		})
+	}
+}
+
+func TestGetAssetsReportsATruncatedOrTrailingFileAsAnError(t *testing.T) {
+	useTempDir(t)
+	require.NoError(t, PutAssets(testAssets()))
+	path := filepath.Join(Dir(), DataFileName)
+	full, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	for name, content := range map[string]string{
+		"truncated":        string(full[:len(full)-5]),
+		"trailing garbage": string(full) + "garbage",
+		"empty":            "",
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+		got, err := GetAssets()
+		assert.Error(t, err, name)
+		assert.Nil(t, got, name)
+	}
+	_, err = GetAssets()
+	assert.ErrorContains(t, err, DataFileName, "the error names the file")
+}
+
+func TestGetAssetsKeepsNullAsNoList(t *testing.T) {
+	useTempDir(t)
+	require.NoError(t, os.WriteFile(filepath.Join(Dir(), DataFileName), []byte("null"), 0o644))
+
+	got, err := GetAssets()
+
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}
+
+func TestGetAssetsMissingFileIsStillNotExist(t *testing.T) {
+	useTempDir(t)
+	_, err := GetAssets()
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestGetAssetsSharesTheStringsThatRepeatAndSizesTagsExactly(t *testing.T) {
+	useTempDir(t)
+	var assets []models.Asset
+	for i := range 3000 { // past the point where the reader sizes the list
+		assets = append(assets, models.Asset{
+			GameId: strconv.Itoa(i), Title: "t" + strconv.Itoa(i), Author: "same author", Price: "$1.00",
+			Kind: models.KindGames, Genre: "Puzzle", Tags: []string{"b", "a", "c", "d", "e"},
+		})
+	}
+	require.NoError(t, PutAssets(assets))
+
+	got, err := GetAssets()
+
+	require.NoError(t, err)
+	require.Len(t, got, len(assets))
+	for i := 1; i < len(got); i++ {
+		assert.Equal(t, reflect.ValueOf(got[0].Author).UnsafePointer(), reflect.ValueOf(got[i].Author).UnsafePointer())
+		assert.Equal(t, reflect.ValueOf(got[0].Price).UnsafePointer(), reflect.ValueOf(got[i].Price).UnsafePointer())
+		assert.Equal(t, reflect.ValueOf(got[0].Tags[0]).UnsafePointer(), reflect.ValueOf(got[i].Tags[0]).UnsafePointer())
+		assert.Equal(t, len(got[i].Tags), cap(got[i].Tags), "tag lists have no spare room")
+	}
+	assert.Equal(t, assets[2999].Title, got[2999].Title)
 }

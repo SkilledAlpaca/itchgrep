@@ -78,7 +78,7 @@ type simList struct {
 	// noTags is set when the source has no tags, so nothing can be compared.
 	noTags bool
 
-	data []models.Asset
+	src  listSource
 	once sync.Once
 	ids  []string
 }
@@ -101,7 +101,7 @@ func (l *simList) gameIDs() []string {
 	l.once.Do(func() {
 		l.ids = make([]string, len(l.pos))
 		for i, p := range l.pos {
-			l.ids[i] = l.data[p].GameId
+			l.ids[i] = l.src.ID(int(p))
 		}
 	})
 	return l.ids
@@ -170,9 +170,9 @@ func (h bestHeap) sorted() []scored {
 
 // similarTo builds the list for the listing at position src: one pass over the
 // tags of every listing, no index.
-func (e *engine) similarTo(src int, data []models.Asset) *simList {
+func (e *engine) similarTo(src int, ids listSource) *simList {
 	srcTags := e.tagList[e.tagOff[src]:e.tagOff[src+1]]
-	out := &simList{data: data}
+	out := &simList{src: ids}
 	if len(srcTags) == 0 {
 		out.noTags = true
 		return out
@@ -247,7 +247,7 @@ const simSlotCount = 2
 // build takes a slot only a build takes.
 func (v *view) similar(ctx context.Context, src int) (*simList, error) {
 	if v.sims == nil {
-		return v.eng.similarTo(src, v.data), nil
+		return v.eng.similarTo(src, v.src), nil
 	}
 	ent, err := v.sims.getContext(ctx, strconv.Itoa(src), func(ctx context.Context) (*hitEntry, error) {
 		release, err := v.simSlots.acquire(ctx)
@@ -255,7 +255,7 @@ func (v *view) similar(ctx context.Context, src int) (*simList, error) {
 			return nil, err
 		}
 		defer release()
-		return &hitEntry{sim: v.eng.similarTo(src, v.data)}, nil
+		return &hitEntry{sim: v.eng.similarTo(src, v.src)}, nil
 	})
 	if err != nil {
 		return nil, err

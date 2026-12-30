@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"itchgrep/internal/storage"
-	"itchgrep/pkg/models"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,9 +27,9 @@ func TestTheGamesPublishMarksTheIndexStaleBeforeItsFirstWriteAndClearsItAfterThe
 		atIndex = storage.IndexMarkedStale()
 		return origIndex()
 	}
-	putAssets = func(a []models.Asset) error {
+	putAssets = func(src storage.AssetSource) error {
 		atAssets = storage.IndexMarkedStale()
-		return origPut(a)
+		return origPut(src)
 	}
 
 	require.NoError(t, fetchAndStoreAssets())
@@ -44,7 +43,7 @@ func TestAKillBetweenTheIndexAndAssetsJSONLeavesAMarkerTheNextStartRepairs(t *te
 	gamesToPublish(t)
 	origPut := putAssets
 	t.Cleanup(func() { putAssets = origPut })
-	putAssets = func([]models.Asset) error {
+	putAssets = func(storage.AssetSource) error {
 		panic("killed between the two writes")
 	}
 

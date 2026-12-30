@@ -2,6 +2,7 @@ package models
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -147,4 +148,20 @@ func TestCountReadCountsOnlyIndexedGamesWithAPage(t *testing.T) {
 
 func TestJoinSlugsSortsDedupesAndValidates(t *testing.T) {
 	assert.Equal(t, "a b c", JoinSlugs([]string{"c", "a", "b", "a", "Bad", ""}))
+}
+
+func TestInternerSharesRepeatedStringsAndLeavesValuesAlone(t *testing.T) {
+	in := NewInterner()
+	first := Asset{Author: string([]byte("ann")), Price: string([]byte("$1.00")), Genre: "Action", Kind: KindGames, Tags: []string{string([]byte("a")), "b"}}
+	second := Asset{Author: string([]byte("ann")), Price: string([]byte("$1.00")), Genre: "Action", Kind: KindGames, Tags: []string{string([]byte("a")), "b"}}
+	want := second
+	want.Tags = []string{"a", "b"}
+
+	in.Asset(&first)
+	in.Asset(&second)
+
+	assert.Equal(t, want, second, "values are unchanged")
+	assert.Equal(t, reflect.ValueOf(first.Author).UnsafePointer(), reflect.ValueOf(second.Author).UnsafePointer())
+	assert.Equal(t, reflect.ValueOf(first.Price).UnsafePointer(), reflect.ValueOf(second.Price).UnsafePointer())
+	assert.Equal(t, reflect.ValueOf(first.Tags[0]).UnsafePointer(), reflect.ValueOf(second.Tags[0]).UnsafePointer())
 }

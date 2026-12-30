@@ -15,6 +15,11 @@ type Results struct {
 	Tags    []models.Tag
 	Page    int64
 	HasMore bool
+	// PageSize is how many results a full page holds. The count of results
+	// shown so far comes from it and the page number, not from how many records
+	// the page came back with: a record that could not be read is left out of
+	// its page and must not shrink the count.
+	PageSize int64
 
 	// AllTags is the whole tag vocabulary of these results, set only for the
 	// no-script "Show all tags" page (Filters.AllTags). With scripting on the

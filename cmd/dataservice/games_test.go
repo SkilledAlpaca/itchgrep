@@ -78,6 +78,20 @@ func seedPublished(t *testing.T, assets, games []models.Asset) {
 	require.NoError(t, storage.PutAssets(append(append([]models.Asset(nil), assets...), games...)))
 }
 
+// splitByKind separates a list into its assets and its games. An entry with no
+// Kind is an asset: everything published before games were indexed came from the
+// asset catalog.
+func splitByKind(all []models.Asset) (assets, games []models.Asset) {
+	for _, a := range all {
+		if a.KindOrAsset() == models.KindGames {
+			games = append(games, a)
+		} else {
+			assets = append(assets, a)
+		}
+	}
+	return assets, games
+}
+
 func publishedKinds(t *testing.T) (assets, games []models.Asset) {
 	t.Helper()
 	all, err := storage.GetAssets()
@@ -586,6 +600,33 @@ func TestACheckpointFromTheOlderBuildStillResumesAsAssets(t *testing.T) {
 	assert.Equal(t, "Old pack", c.assets[0].Title)
 	assert.Contains(t, c.doneSlices, "tag-fonts")
 	assert.EqualValues(t, 4, c.recency["1"])
+}
+
+func TestAnAssetsCrawlResumesWhenTheCatalogMovedALittle(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		then, now int64
+		resumed   bool
+	}{
+		{"a day of new assets", 176_000, 177_500, true},
+		{"a few removed", 176_000, 175_900, true},
+		{"2 percent more", 100_000, 102_000, true},
+		{"over 2 percent more", 100_000, 102_001, false},
+		{"over 2 percent fewer", 100_000, 97_999, false},
+		{"size not recorded", 0, 176_000, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			require.NoError(t, storage.PutCheckpoint(storage.Checkpoint{
+				Assets: assetEntries("a", 2), DoneSlices: []string{"root"}, TotalAssets: tc.then,
+			}))
+			c := newCrawler(crawlConfig{}, fetcher.CatalogAssets, 36, tc.now, 0, 10)
+
+			c.resume(time.Hour)
+
+			assert.Equal(t, tc.resumed, c.resumed)
+		})
+	}
 }
 
 func TestAnAssetsCrawlDropsTheGamesAnOlderBuildCheckpointed(t *testing.T) {

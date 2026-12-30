@@ -105,7 +105,7 @@ func TestARebuildAfterAFailedGamesAssetsWriteRunsUnderTheGamesPublishLock(t *tes
 	seedPublished(t, assetEntries("a", 2), gameEntries("g", 4))
 	origPut := putAssets
 	t.Cleanup(func() { putAssets = origPut })
-	putAssets = func([]models.Asset) error { return os.ErrPermission }
+	putAssets = func(storage.AssetSource) error { return os.ErrPermission }
 
 	status, err := publishGames(gamesResult{games: gameEntries("n", 4), totalGames: 100, pages: 1})
 

@@ -797,6 +797,7 @@ func (h *handler) find(ctx context.Context, filters templates.Filters, page int6
 		Total:         found.Total,
 		Tags:          found.Tags,
 		Page:          page,
+		PageSize:      h.cache.PageSize(),
 		Rates:         found.Dataset.Rates,
 		Generation:    generation(found.Dataset.Updated),
 		HasRecency:    found.Dataset.HasRecencyFor(filters.Kind),

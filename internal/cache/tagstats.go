@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"slices"
 	"sort"
 
 	"itchgrep/pkg/models"
@@ -14,8 +15,10 @@ func kindHistograms(assets []models.Asset) map[string]map[string]int64 {
 	}
 	for _, a := range assets {
 		hist := out[a.KindOrAsset()]
-		for _, t := range a.Tags {
-			hist[t]++
+		for i, t := range a.Tags {
+			if !slices.Contains(a.Tags[:i], t) {
+				hist[t]++
+			}
 		}
 	}
 	return out
@@ -30,6 +33,33 @@ func gameTotalsOf(universe []models.Tag) map[string]int64 {
 	for _, t := range universe {
 		if t.Catalog == models.KindGames && t.Count > 0 {
 			out[t.Slug] = t.Count
+		}
+	}
+	return out
+}
+
+// tagHistogram is the engine's count of how many listings carry each tag: the
+// histogram of the whole dataset, for a dataset loaded from listings.dat, which
+// has no asset list to count (tagHistogram, the function, counts one). The two
+// agree when no listing repeats a tag, which the lists hold.
+func (e *engine) tagHistogram() map[string]int64 {
+	counts := make([]int32, len(e.tagSlugs))
+	for _, t := range e.tagList {
+		counts[t]++
+	}
+	return e.countMap(counts)
+}
+
+// kindHistograms is kindHistograms, the function, over the engine's columns.
+func (e *engine) kindHistograms() map[string]map[string]int64 {
+	out := map[string]map[string]int64{
+		models.KindAssets: make(map[string]int64, 1024),
+		models.KindGames:  make(map[string]int64, 1024),
+	}
+	for i := 0; i < e.n; i++ {
+		hist := out[e.kind[i]]
+		for _, t := range e.tagList[e.tagOff[i]:e.tagOff[i+1]] {
+			hist[e.tagSlugs[t]]++
 		}
 	}
 	return out

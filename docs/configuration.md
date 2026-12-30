@@ -61,6 +61,10 @@ Change safety:
 | [`SCRAPE_MAX_PAGES`](#scrape_max_pages) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` | No | Unset (unlimited) | Positive integer | Caps pages fetched per phase, for a fast partial "smoke" crawl | Change only if you understand the consequences |
 | [`GAMES_MAX_PAGES`](#games_max_pages) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `5000` | Non-negative integer; `0` turns games off | Page budget for the games phase, which bounds both the crawl and the index | Change only if you understand the consequences |
 | [`GAME_TAGS_MAX_PAGES`](#game_tags_max_pages) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `30000` | Non-negative integer; `0` turns the stage off | Page budget per run of the game details stage, which reads each game's own page for its full tags | Change only if you understand the consequences |
+| [`LIGHT_CRAWL`](#light_crawl) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `false` | Boolean | Makes the scheduled crawl a light update that reads the newest listings and one part of the rest | Safe to change; set it back to `false` and trigger a full crawl to roll back |
+| [`LIGHT_CRAWL_WEEKS`](#light_crawl_weeks) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `8` | Integer from 1 to 52 | Parts in the light rotation, which is how many weeks an older listing waits for a refresh | Safe to change |
+| [`LIGHT_CRAWL_REMOVE`](#light_crawl_remove) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `false` | Boolean | Lets a light run remove the listings its page checks confirm are gone | Check the log by hand before turning it on |
+| [`DAILY_NEW`](#daily_new) | `docker-compose.yml`, `.env.example`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `true` | Boolean | With `LIGHT_CRAWL` on, reads the newest games and assets daily, adds the newest view of every game tag to the weekly update, and checks each weekly publish | Safe to change; has no effect while `LIGHT_CRAWL` is `false` |
 | [`COVERAGE_TARGET`](#coverage_target) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `0.95` | Non-negative float | Stops the crawl once this fraction of the catalog is collected | Safe to change |
 | [`COVERAGE_FLOOR`](#coverage_floor) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `0.75` | Non-negative float | Refuses to publish a crawl that covers less than this fraction | Change only if you understand the consequences |
 | [`SLICE_MIN_YIELD`](#slice_min_yield) | `docker-compose.yml`, `.env.example`, `internal/config/config.go`, `cmd/dataservice/main.go` (`loadCrawlConfig`) | No | `0.05` | Non-negative float | Abandons a crawl view once it stops finding new assets | Change only if you understand the consequences |
@@ -220,6 +224,78 @@ Read only by the dataservice, in `cmd/dataservice/main.go`'s `loadCrawlConfig()`
 - **`0`**: turns the stage off. The readings already stored are still merged at every publish.
 - **Manual run**: `dataservice game-tags [-limit N] [-no-rebuild]` runs the stage alone against the published data and exits. Without `-limit` it reads everything the plan holds, whatever this variable says. See [deployment.md](deployment.md#reading-the-game-pages-by-hand).
 
+### `LIGHT_CRAWL`
+
+Read only by the dataservice, in `cmd/dataservice/main.go`'s `loadCrawlConfig()`, through `EnvBool`. Turns the scheduled crawl into a light update ([ADR 0016](architecture/decisions/0016-light-weekly-crawl.md)): the root and newest views of the assets, the newest view of every tag, one part of the rest of the full plan, the sitemap, the games phase, and one publish. It needs about 27,600 requests a week where a full crawl needs about 88,700, and builds the index once instead of three times.
+
+- **Format**: a boolean (`true`, `false`, `1`, `0`).
+- **If missing, or invalid**: `false`. Every code path is then the full crawl's, and an invalid value is ignored with a logged warning.
+- **Full crawls**: `POST /trigger-fetch` is always a full crawl. Run one about every three months: it is the only run that drops an old tag, and the best check for drift. With no published assets, a scheduled crawl is a full crawl as well.
+- **Trial**: with this on, `POST /trigger-fetch?mode=light` starts a light run at once, and it is refused (`400`) with this off.
+- **Catalog scan**: a light run holds the scan lock for its whole length. If a scan holds it, the run is not a failure and is tried again at every 15-minute check until the scan ends, which can take days. No full crawl takes its place, and the game details stage goes on as usual. The log warns when the wait starts, repeats the warning at most every 6 hours, and warns once more, plainly, when the published data is older than two crawl intervals. To end the wait, let the scan finish or stop it.
+- **Restarts**: a light run that a restart cut short is resumed at startup at most 3 times, and its checkpoint (`checkpoint-light.json`) keeps the results of the page checks, so a retry after a failed publish does not read those pages again. The checkpoint's age for [`CHECKPOINT_MAX_AGE`](#checkpoint_max_age) counts from when the run began, not from the last time a retry wrote the file.
+- **See what it reads**: `dataservice light-plan [-weeks N]` prints the views and pages of each part from `tags.json`, and sends nothing.
+- **Roll back**: set it to `false` and trigger a full crawl.
+
+### `LIGHT_CRAWL_WEEKS`
+
+Read only by the dataservice, through `EnvInt` in `loadCrawlConfig()`. The number of parts the rest of the full plan is split into. A run reads one part, so an older listing's price or title can be as old as this many runs; at the default `CRAWL_INTERVAL` of 168 hours, that is this many weeks.
+
+- **Format**: an integer from 1 to 52.
+- **If missing, or invalid** (`0`, negative, over 52, not a number): `8`, with a logged warning for an invalid value.
+- **Total requests a week** (an estimate; `light-plan` has the exact reading): about 37,200 at 4 weeks, 27,600 at 8 and 24,400 at 12.
+- **Changing it** restarts the rotation at part 1 and drops a light checkpoint of another part count.
+
+### `LIGHT_CRAWL_REMOVE`
+
+Read only by the dataservice, through `EnvBool` in `loadCrawlConfig()`. It decides whether a light run drops anything the sitemap says is gone: published assets and published scanned games.
+
+For assets, a light run nominates a listing for removal when the sitemap dropped it (it was missing from two complete reads in a row), or, once a cycle, when it was never in the sitemap. The listing's own page decides: a `404` or `410`, a page that asks not to be indexed, another listing id or a Category row that names another category removes it, and every other answer keeps it. A page with no recognizable Category row keeps the listing, because that points to a markup change and not to a change in the listing. Nothing is checked until the sitemap has been read twice (generation 2), or while the read that began the catalog has failed files. Before and after the checks the run reads a page it knows is good, and removes nothing unless that page reads as its own asset page both times.
+
+For scanned games, a light run publishes the games the catalog holds that the sitemap still lists. A published scanned game that the sitemap has dropped is a game missing from two complete reads in a row.
+
+- **Format**: a boolean.
+- **If missing, or invalid**: `false`. The run then logs each nominated asset and what its page answered, counts them in the log summary and removes no asset. It also keeps every published scanned game the sitemap dropped, and logs how many it would have dropped.
+- **`true`**: the run removes the assets its page checks confirm, and drops the scanned games the sitemap dropped, logging how many. A full crawl, the games publish and `catalog-publish` always drop those scanned games, whatever this setting says.
+- **Before turning it on**: read the log lines `Light crawl: nominated` of a few runs and check about 50 of the nominated pages by hand. The first dropped listings need sitemap generation 3, so expect none for the first weeks.
+
+### `DAILY_NEW`
+
+Read only by the dataservice, through `EnvBool` in `loadCrawlConfig()`. Turns on the daily new-listings features of the light crawl ([ADR 0018](architecture/decisions/0018-daily-new-listings.md)). It has no effect while [`LIGHT_CRAWL`](#light_crawl) is `false`: every code path is then today's, and `LIGHT_CRAWL=true` alone turns both on.
+
+- **Format**: a boolean.
+- **If missing, or invalid**: `true`, with a logged warning for an invalid value.
+- **Daily read**: about every 24 hours the dataservice reads `/games/newest` and `/game-assets/newest` from page 1, back to the point where two batches of pages in a row are older than the median id of page 1 at the last complete read (all 200 pages with no mark), and stores the listings in `catalog.db`. It makes about 180 requests a day, takes under two minutes at two requests a second, builds no index and publishes nothing. The marks and times are in `daily.json` in the data directory. A read that did not complete is tried again after 6 hours, and when the weekly run is due, it does the daily read first. The log line says the pages read and the share of new listings.
+- **Weekly update**: reads the newest view of every game tag in `tags.json`, back to the mark of that tag (each tag has its own, saved when its view is stored), the longest untried tags first, within 12,000 pages a run (separate from [`GAMES_MAX_PAGES`](#games_max_pages)); adds the stored assets that the published list lacks; publishes the stored games; and writes the weekly check to the log and to the `Check` field of the history record. About 8,700 more requests a week, 37,500 in all against about 88,700 for the full crawl.
+- **Missed listings**: nothing reads the page of a listing the daily reads missed. The sitemap read adds its link to the queue, and a manual `dataservice catalog-scan` reads the page.
+- **Catalog scan**: a daily read takes the same lock as a light run. A scan that holds it is not a failure; the read waits for the scheduler's next check.
+- **A failed crawl**: while a scheduled crawl backs off, the scheduler checks every 15 minutes, and the daily read runs. With `LIGHT_CRAWL=false` it sleeps the backoff, as it always did.
+- **`false`**: a light run does not read the newest views daily or the game tags, adds no stored assets, and writes no weekly check. The finds that earlier daily reads stored are still published: the games, through the scanned-games merge, which counts a found game the sitemap has not listed as listed. The stored data stays in `catalog.db` and `daily.json`, and the marks of an old `daily.json` make a later read start from where it stopped, so delete the file to read whole views again.
+- **Roll back**: set it to `false`, or delete `daily.json`; the next daily read then has no marks and reads whole views.
+
+### The full catalog scan (`dataservice catalog-scan`)
+
+The full catalog scan ([ADR 0017](architecture/decisions/0017-full-catalog-scan.md)) has no setting of its own. It is a command, `dataservice catalog-scan [-limit N [-sample]] [-retry OUTCOMES] [-details rated|all]`, that reads every listing's own page and keeps what it finds in `catalog.db` in `DATA_DIR`. Without `-limit` it reads the whole queue, newest listings first. `-limit N -sample` reads N pages picked at random from the whole queue instead, which shows what the pages are like before a full run; they leave the queue like any other page.
+
+`-retry rejected,failed` puts the pages whose last outcome was one of those (any of `gone`, `restricted`, `noindex`, `nopanel`, `failed`, `rejected`, `refused`) back in the queue, with their failure count reset, before the scan starts. The old record stays, marked as waiting for another read, so an opt-out (`noindex`, `gone`) is not forgotten: copying the published listings never replaces it, and only a completed read clears the mark. `-retry` is a one-time flag for a run you start by hand. Don't put it in a service definition or an automatic restart: every restart would put the same pages back and read them again.
+
+Each page the scan reads also gives the record its details ([ADR 0020](architecture/decisions/0020-listing-page-details.md)): the score in tenths (`q`), the status (`e`), the platforms (`l`), the engine or tool (`m`), the license (`z`), the average session (`j`), the languages (`lg`), the inputs (`in`), the accessibility options (`ac`), the published, updated, and release dates in unix seconds (`dp`, `du`, `dr`), and the version `v` that says the page was read with them. Every key is left out when the page doesn't say, and nothing shows or publishes them yet. `-details rated` puts the pages that hold no details and have ratings, and the copies of published listings, back in the queue, and `-details all` every page that holds none, behind every page never read, with the old answers kept and published until a new read is saved. The command logs how many each choice would queue before it queues anything, and `catalog-report` prints the same numbers. It is safe to repeat, can't be used with `-retry` or `-sample`, and, like `-retry`, belongs in a run you start by hand, not in a service definition. `-details all` grows `catalog.db` by roughly 200 MB, so check the free space first.
+
+Give the service that runs the scan a stop timeout of 180 seconds (`docker stop -t 180`, `stop_grace_period: 180s`, or `TimeoutStopSec=180`). After a signal the scan finishes the pages in flight and makes one last save of up to 60 seconds, lock waits included; the default 10 seconds would kill it first and lose the pages not yet saved, which then stay queued and are read again.
+
+- **`SCRAPE_RPS`** sets the pace and the number of workers (as many as the rate, at most 64). The scan shares the limiter's pace only within its own process: a scan and a crawl are separate processes, so their request rates add up. Don't run both at once.
+- **`GAMES_MAX_PAGES`, `GAME_TAGS_MAX_PAGES` and the other crawl settings** don't apply to it.
+- **Streaks and the check**: five refusals or server errors in a row, ten pages in a row that answer 200 with no listing id, or 50 answers in a row without a page read in full make the scan read a page that is known to be good: the last page that read in full in this run, then published games (about 20 links, read once when the scan starts and never again), up to three. When one reads, the trouble is the pages': panel-less answers are recorded as attempts, and refused pages go to the end of the run's queue with their ask count kept. After three asks in a run a refused page is stored as `refused`, which is final and never published. The scan does not pause. After 20 checks in a row that pass while no page of the queue reads in full, it pauses anyway; at the end of the queue, when only retries are left, that limit does not apply.
+- **Pauses**: only when no known good page reads. The scan puts the held pages back and waits 15 minutes, then 30, 60 and 120, and then 2 hours at a time, and checks a known good page again before it hands out any more pages. A run that has reached `-limit` ends instead of pausing, and pages a pause puts back do not count against the limit twice.
+- **Stops early** after 48 hours of pauses without a good page, when the queue can't be read for 30 minutes, or when the last save does not work in five minutes (60 seconds in total after a signal). The command then exits with an error. It also does when no links are known. A signal or `-limit` is a normal end. With 5,000 results unsaved the scan stops handing out pages until a save works. At the end it logs how many pages stay queued because their answers were still held.
+- **`dataservice catalog-report`** prints the counts by outcome, category and source, one line with the pages that hold details and a score and what `-details rated` and `-details all` would queue, and 20 random records of each outcome, after it has closed the catalog file. **`dataservice catalog-publish [-allow-fewer | -remove-scanned]`** merges the catalog into the published dataset (index first, `assets.json` last, under the publish lock), and so does every games publish. With no `catalog.db` and no scanned games published before, a publish is what it was before the scan existed. A missing, unreadable or damaged catalog, or one that yields under half as many scanned games as are published, keeps the scanned games already published; `catalog-publish` refuses that last case unless `-allow-fewer` says it is meant.
+- **`catalog-publish -remove-scanned`** republishes without any scanned games, with or without a catalog file, and keeps that choice in the file `scanned-games-removed` in `DATA_DIR`. While the file exists every games publish adds no scanned games and logs a warning saying so. `catalog-publish` run again without the flag merges the catalog and deletes the file; deleting the file by hand has the same effect on the next games publish.
+- **Refusal rate**: when more than 5% of the last 500 page reads were refused (429 replies that a retry got past count), the scan logs a warning and pauses as for a failed check, then starts a new window. At the end of the queue, with only retries left, this does not apply.
+- **A fresh process** with little or nothing published takes about 20 random pages that an earlier run read in full from `catalog.db` as its check pages. With no check page at all, pages a pause puts back go to the end of the queue.
+- **Sitemap**: the first complete read needs at least 1,000,000 links to become the baseline, and it may have up to two files that failed when it passes that minimum (their names are logged as a warning, and the sitemap is read again every six hours until a read is complete); later reads need every file. After a read that did not complete the next waits six hours.
+- **Authors**: a name that holds an email address anywhere in it is replaced by the creator's subdomain (or by nothing, when the listing has none) in every listing a publish writes, in the index and in `assets.json`, whichever way the listing was found. A name that only contains `@`, such as `@studio`, is left as it is.
+- **Disk and memory**: the catalog file holds about 2.2 million records after a full scan, and a publish that merges them holds the scanned games in memory while it builds the index (see the memory notes in ADR 0017).
+
 ### `COVERAGE_TARGET`
 
 Read only by the dataservice, via `internal/config/config.go`'s
@@ -299,7 +375,8 @@ the discovered vocabulary is cached and only refreshed once it's this old.
 Read only by the dataservice, via `EnvDuration`. A crawl checkpoints itself
 periodically so a killed run can resume instead of restarting from zero;
 this bounds how old a checkpoint may be before it's ignored and the crawl
-starts fresh instead.
+starts fresh instead. The age of a light crawl checkpoint counts from when
+that light run began.
 
 - **Format**: a Go duration string.
 - **Example**: `CHECKPOINT_MAX_AGE=12h`
@@ -339,6 +416,24 @@ Read by both binaries, in `internal/storage/storage.go`'s `Dir()`. The single
 directory both processes treat as the entire storage layer:
 `assets.json`, `firstseen.json`, `tags.json`, `checkpoint.json`, `rates.json`,
 `stats.json`, `traffic.json`, `history.json`, and the `index.bleve/` search index.
+
+It also holds `publish-tmp/`, the temporary files of the publish or repair in
+progress ([ADR 0015](architecture/decisions/0015-publishes-stream-through-temporary-files.md)).
+A publish streams its list through files there instead of holding it in memory,
+so the volume needs about 5 GB free beyond the data for a publish of 2.2 million
+listings (the temporary files, the new index with its `listings.dat`, and the new
+`assets.json`, which exist beside the old ones until the publish ends); a publish
+that finds less refuses with "not enough free disk space" and changes nothing.
+It checks three times: before its first temporary file, when the list file is
+built, and once more after the index is built and just before it is published,
+so a disk that filled during the build still stops the publish before anything
+published changes. A scheduled repair that the disk refuses does not count as an
+attempt: the `index-stale` marker and the listings repair record keep their
+counts, the repair is tried again every 30 minutes, and the refusal is logged
+as a warning once every 6 hours. The folder is emptied when the
+publish ends, whether it worked or not, and at every dataservice start for a
+process that died. The dataservice's memory peaks at about 1 GB of anonymous
+memory in a publish, so `DATASERVICE_GOMEMLIMIT` does not bind at its default.
 
 - **Format**: a filesystem path, relative or absolute.
 - **Not a secret.**

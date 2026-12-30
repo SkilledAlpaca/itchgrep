@@ -29,7 +29,7 @@ The images follow your system's light or dark setting. The site has its own ligh
 
 ## Features
 
-- **Games and assets.** Search both, or use the All, Assets, and Games tabs to pick one. Each tab shows how many results it holds for your current search and filters. If a tab shows 0, opening it can still list looser matches that have only some of your words. Games are a smaller selection that leans toward popular ones, so a game you can't find may still be on itch.io.
+- **Games and assets.** Search both, or use the All, Assets, and Games tabs to pick one. Each tab shows how many results it holds for your current search and filters. If a tab shows 0, opening it can still list looser matches that have only some of your words. Games are still being added, so a game you can't find may still be on itch.io.
 - **Text search.** One search matches titles, authors, descriptions, and tags. Small typos are fine, and quotation marks match an exact phrase.
 - **Hashtag search.** Type `#` to find a tag, and `-#` to hide one. `knight #low poly -#horror` searches for "knight" in listings tagged "low poly" and hides listings tagged "horror". You can combine up to four shown and four hidden tags.
 - **Explicit listings.** Listings with an explicit tag (adult, nsfw, porn, hentai, sex, erotic, futa, or futanari) are hidden by default, and every count leaves them out. The line under the results offers a Show link, and `explicit=show` in the address does the same. A search for one of those tags shows its listings without asking.
@@ -61,7 +61,7 @@ itchgrep aims to conform to WCAG 2.2 Level AA. The [accessibility statement](ACC
 
 Two Go programs share one data directory and nothing else:
 
-- **`dataservice`** crawls itch.io on a schedule, builds a search index, and publishes it. It collects assets first and publishes them, then collects a bounded sample of games and publishes again, so a games problem never costs the site its assets.
+- **`dataservice`** crawls itch.io on a schedule, builds a search index, and publishes it. It collects assets first and publishes them, then refreshes the popular games and publishes again, so a games problem never costs the site its assets. A separate scan, started by hand, reads itch.io's sitemap to add the rest of the games. An optional light mode reads new listings daily and refreshes the older ones in turn, with far fewer requests.
 - **`webserver`** serves the pages from the index that `dataservice` last published. It never contacts itch.io.
 
 In production, a Cloudflare Tunnel sits in front of `webserver`, so the origin has no open inbound port. [docs/architecture.md](docs/architecture.md) has the full picture.

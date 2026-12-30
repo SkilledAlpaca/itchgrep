@@ -235,6 +235,9 @@ func noResultsNoun(f Filters, r Results) string {
 // page has loaded them all.
 func shownCount(r Results) int64 {
 	if r.HasMore {
+		if r.PageSize > 0 {
+			return r.Page * r.PageSize
+		}
 		return r.Page * int64(len(r.Assets))
 	}
 	if r.ShownCap > 0 && r.Total > r.ShownCap {

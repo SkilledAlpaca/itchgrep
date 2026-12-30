@@ -136,6 +136,12 @@ type Slice struct {
 	// below what its count implies. Only the games plan sets it: it takes a
 	// shallow, equal-depth window onto many tags rather than all of a few.
 	PageCap int64
+
+	// StopBelowID, when positive, is set on the light plan's newest-first tag
+	// views: the walk stops after the first batch of pages whose median listing id
+	// is under it, because everything deeper is older than what the last publish
+	// already holds. Zero never stops on an id, which is every view of a full crawl.
+	StopBelowID uint64
 }
 
 // Valid reports whether this slice satisfies the URL grammar above. A slice

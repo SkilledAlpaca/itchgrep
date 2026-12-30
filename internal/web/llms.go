@@ -22,7 +22,7 @@ var llmsTxt = `# itchgrep
 
 > itchgrep is an independent search index of the games and game assets listed on itch.io. It is free, has no accounts or ads, and is not affiliated with itch.io. Every listing belongs to itch.io and to the creator who published it. itchgrep holds only a title, an author, a short description, tags, and a cover link for each one, and every result links to its page on itch.io, where the listing is downloaded or bought.
 
-Search matches titles, authors, descriptions, and tags at the same time and forgives small typos. The index holds a large share of itch.io game assets and a smaller selection of its games that leans toward popular ones, so a listing missing here may still be on itch.io. It is rebuilt from itch.io about once a week, so a listing can be new, changed, or removed on itch.io for up to about a week before itchgrep shows it.
+Search matches titles, authors, descriptions, and tags at the same time and forgives small typos. The index holds a large share of itch.io game assets and a growing share of its games, so a listing missing here may still be on itch.io. It is rebuilt from itch.io about once a week, so a listing can be new, changed, or removed on itch.io for up to about a week before itchgrep shows it.
 
 ## Main pages
 
