@@ -634,7 +634,8 @@ func TestStatsHeadlineFiguresAndTheirOrder(t *testing.T) {
 	}
 	assert.IsIncreasing(t, at)
 	assert.Contains(t, figs, "of itch.io’s assets indexed")
-	assert.Contains(t, figs, "searches in 90 days, bots included")
+	assert.Contains(t, figs, "searches since ")
+	assert.NotContains(t, figs, "bots", "the note on bots is under the chart")
 }
 
 func TestStatsLeavesOutFiguresItDoesNotKnow(t *testing.T) {
@@ -684,7 +685,7 @@ func TestStatsChartsAreSVGWithNoInlineStyleAndNameThemselves(t *testing.T) {
 
 func TestStatsChartsExplainThemselves(t *testing.T) {
 	html := chartPage(t)
-	assert.Contains(t, html, "The scale starts at 120K, not at zero.")
+	assert.Contains(t, html, "The scale starts at 120K.")
 	assert.Contains(t, html, "Dates are UTC")
 	assert.Equal(t, 2, strings.Count(html, "<summary>Show the numbers</summary>"))
 	assert.Contains(t, html, "<summary>Show every update</summary>")

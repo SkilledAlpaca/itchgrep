@@ -62,8 +62,9 @@ templ StatsPage(tr Traffic, history History, cov Coverage, age Freshness) {
 							<tr>
 								<th scope="col">Date</th>
 								<th scope="col" class="num">Assets</th>
-								<th scope="col" class="num">Assets change</th>
+								<th scope="col" class="num">New assets</th>
 								<th scope="col" class="num">Games</th>
+								<th scope="col" class="num">New games</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -77,6 +78,13 @@ templ StatsPage(tr Traffic, history History, cov Coverage, age Freshness) {
 											{ count }
 										} else {
 											<span aria-hidden="true">–</span><span class="visually-hidden">{ row.GamesMissing() }</span>
+										}
+									</td>
+									<td class="num">
+										if delta := row.GamesDeltaLabel(); delta != "" {
+											{ delta }
+										} else {
+											<span aria-hidden="true">–</span><span class="visually-hidden">change not known</span>
 										}
 									</td>
 								</tr>
@@ -230,7 +238,7 @@ templ searchesChart(s SearchSeries, v string) {
 		if len(c.Cols) == 0 || (s.Limit != "" && s.Total == 0) {
 			<p class="chart-empty">{ s.EmptyText() }</p>
 		} else {
-			<p class="chart-sum" id={ "chart-searches-sum-" + v }>{ s.Summary() } Dates are UTC, and today’s count is still growing. { s.CountingNote() }</p>
+			<p class="chart-sum" id={ "chart-searches-sum-" + v }>{ s.Summary() } { s.Notes() }</p>
 			<div class="chart-frame">
 				<div class="chart-y" aria-hidden="true">
 					for _, t := range c.Ticks {

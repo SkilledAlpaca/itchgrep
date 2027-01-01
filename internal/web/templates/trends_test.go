@@ -288,9 +288,63 @@ func TestTrendsPageEarlyStateIsStillUseful(t *testing.T) {
 
 	assert.Contains(t, body, "Trends need two weekly counts")
 	assert.Contains(t, raw, `href="/tag/2d"`)
-	assert.Contains(t, body, "itchgrep saved its first tag counts on Dec 28, 2026. Rising and new tags appear after the next update, about Jan 4, 2027. Most used tags are shown now.")
-	assert.Contains(t, body, "Not enough data yet.")
+	assert.Contains(t, body, "itchgrep saved its first tag counts on Dec 28, 2026. Rising and new tags start after the next weekly update, about Jan 4, 2027.")
+	assert.NotContains(t, body, "Not enough data yet")
 	assert.Contains(t, body, "Listings with each tag at the Dec 28, 2026 update.")
+}
+
+func TestTrendsBeforeTwoWeeksShowOnlyTheNoticeAndTheMostUsedTags(t *testing.T) {
+	live := week(time.Time{}, set(0, map[string]int64{"2d": 50}), set(0, map[string]int64{"puzzle": 9}))
+	one := week(day(time.December, 28), set(100, map[string]int64{"2d": 80}), set(10, map[string]int64{"puzzle": 7}))
+	unavailable := NewTrends(nil, live, anyPage)
+	unavailable.Unavailable = true
+	for name, tr := range map[string]Trends{
+		"none":        NewTrends(nil, live, anyPage),
+		"one week":    NewTrends([]TrendWeek{one}, TrendWeek{}, anyPage),
+		"unavailable": unavailable,
+	} {
+		body := render(t, TrendsPage(tr))
+		assert.Contains(t, body, `aria-labelledby="t-used"`, name)
+		assert.Contains(t, body, `class="trend-banner"`, name)
+		assert.NotContains(t, body, `id="t-rising"`, name)
+		assert.NotContains(t, body, `id="t-new"`, name)
+		assert.NotContains(t, body, "Rising Tags", name)
+		assert.NotContains(t, body, "New Tags", name)
+		assert.NotContains(t, body, "Not enough data yet", name)
+		assert.Equal(t, 1, strings.Count(body, "Listings with each tag in the current index.")+strings.Count(body, "Listings with each tag at the"), name, "one line, not one per column")
+		assert.NotContains(t, body, "Bars start at zero", name)
+		assert.NotContains(t, body, `class="trend-axis"`, name)
+	}
+}
+
+func TestTrendsAfterTwoWeeksShowAllThreeSections(t *testing.T) {
+	older := week(day(time.December, 21), set(1000, map[string]int64{"grow": 100, "fresh": 10}), set(0, nil))
+	newer := week(day(time.December, 28), set(1100, map[string]int64{"grow": 150, "fresh": 55}), set(0, nil))
+	body := render(t, TrendsPage(NewTrends([]TrendWeek{older, newer}, TrendWeek{}, anyPage)))
+	for _, id := range []string{"t-rising", "t-used", "t-new"} {
+		assert.Contains(t, body, `id="`+id+`"`)
+	}
+	assert.Less(t, strings.Index(body, `id="t-rising"`), strings.Index(body, `id="t-used"`))
+	assert.Less(t, strings.Index(body, `id="t-used"`), strings.Index(body, `id="t-new"`))
+	assert.Contains(t, body, `class="trend-axis"`, "the change axis keeps its caption")
+}
+
+func TestTrendsNoticeSaysWhenTrendsStart(t *testing.T) {
+	live := week(time.Time{}, set(0, map[string]int64{"2d": 50}), set(0, nil))
+	none := NewTrends(nil, live, anyPage)
+	assert.Equal(t, "Rising and new tags start after two weekly updates.", none.StartNote(), "no date without a next update")
+	none.NextUpdate = time.Date(2027, 1, 5, 6, 0, 0, 0, time.UTC)
+	assert.Equal(t, "Rising and new tags start after two weekly updates, about Jan 12, 2027.", none.StartNote())
+	assert.Contains(t, plain(render(t, TrendsPage(none))), "Rising and new tags start after two weekly updates, about Jan 12, 2027.")
+}
+
+func TestMostUsedTagsKeepsWhatScreenReadersNeed(t *testing.T) {
+	live := week(time.Time{}, set(0, map[string]int64{"2d": 50}), set(0, map[string]int64{"puzzle": 9}))
+	body := render(t, TrendsPage(NewTrends(nil, live, anyPage)))
+	assert.Equal(t, 2, strings.Count(body, `<caption class="visually-hidden">Most used`), "each table keeps its caption")
+	assert.Regexp(t, `<span class="visually-hidden">\s*listings</span>`, body, "each count says what it counts")
+	assert.Contains(t, body, `class="trend-ticks" aria-hidden="true"`, "the axis labels are decoration over the numbers")
+	assert.Equal(t, 2, strings.Count(body, "<h3>"), "each column is named")
 }
 
 func TestTrendsPageWithNothingStoredUsesTheCurrentIndex(t *testing.T) {
@@ -307,8 +361,8 @@ func TestTrendsWithoutTwoWeeksNeverPrintsADate(t *testing.T) {
 	live := week(time.Time{}, set(0, map[string]int64{"2d": 50}), set(0, nil))
 	body := plain(render(t, TrendsPage(NewTrends(nil, live, anyPage))))
 	assert.NotContains(t, body, "0001")
-	assert.Contains(t, body, "grew the most in percent over the past week")
-	assert.Contains(t, body, "Tags that are new this week.")
+	assert.NotContains(t, body, "grew the most in percent", "rising tags wait for two weeks")
+	assert.NotContains(t, body, "Tags that are new")
 }
 
 func TestNoStateOfTheTrendsPageEverPrintsAZeroDate(t *testing.T) {

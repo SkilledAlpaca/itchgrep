@@ -113,10 +113,10 @@ func TestListingsChartAxisFitsTheChosenLineAndSaysWhenItIsNotZero(t *testing.T) 
 	require.Len(t, all.Panels, 2)
 	assert.Equal(t, "100K", all.Panels[0].Floor, "each panel has its own scale, and says so")
 	assert.Equal(t, "250K", all.Panels[1].Floor)
-	assert.Equal(t, "The Assets scale starts at 100K, not at zero. The Games scale starts at 250K, not at zero.", all.FloorNote())
+	assert.Equal(t, "The assets scale starts at 100K. The games scale starts at 250K.", all.FloorNote())
 	assert.Equal(t, "250K", games.Floor)
 	assert.Equal(t, "100K", assets.Floor)
-	assert.Equal(t, "The scale starts at 250K, not at zero.", games.FloorNote())
+	assert.Equal(t, "The scale starts at 250K.", games.FloorNote())
 	assert.Equal(t, []string{"Games"}, games.Headers)
 	assert.Equal(t, "350,000", games.Rows[0].Value)
 }
@@ -240,7 +240,7 @@ func TestIndexDatesAreWrittenForTheReadersZoneAndSayUTCOnlyWithoutIt(t *testing.
 
 	searches := html[strings.Index(html, `id="chart-searches-sum-all"`):]
 	searches = searches[:strings.Index(searches, "</p>")]
-	assert.Contains(t, searches, "Dates are UTC, and today’s count is still growing.", "the searches stay UTC and say so")
+	assert.Contains(t, searches, "Days are in UTC; today is still counting. Counts include bots.", "the searches stay UTC and say so")
 	assert.NotContains(t, searches, "data-local")
 }
 
@@ -285,5 +285,5 @@ func TestSummaryAgreesWithACountOfOne(t *testing.T) {
 	today := dayOf(gridNow)
 	snap := metrics.Snapshot{TabsSince: today}
 	snap.Days[0] = models.DayBucket{EpochDay: today, Searches: 1, GameSearches: 1}
-	assert.Contains(t, NewTraffic(snap, gridNow).TabSeries(models.KindGames).Summary(), "1 search limited to games in one day.")
+	assert.Contains(t, NewTraffic(snap, gridNow).TabSeries(models.KindGames).Summary(), "1 search limited to games since ")
 }

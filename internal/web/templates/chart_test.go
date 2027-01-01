@@ -142,7 +142,7 @@ func hp(day int, v int64) HistoryPoint {
 func TestLineChartStartsAboveZeroAndSaysSo(t *testing.T) {
 	c := NewLinesChart("assets", []HistoryPoint{hp(4, 120000), hp(11, 150000), hp(18, 175834)}, nil)
 	assert.Equal(t, "120K", c.Floor)
-	assert.Equal(t, "The scale starts at 120K, not at zero.", c.FloorNote())
+	assert.Equal(t, "The scale starts at 120K.", c.FloorNote())
 	require.Len(t, c.Dots, 3)
 	require.Len(t, c.Segs, 2)
 	assert.Equal(t, 0.0, c.Dots[0].X)

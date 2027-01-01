@@ -74,8 +74,9 @@ func TestTrendsAfterOneWeekSaysWhenTheRestStarts(t *testing.T) {
 
 	body := get(t, r, "/trends").Body.String()
 	text := trendsText(body)
-	assert.Contains(t, text, "itchgrep saved its first tag counts on Dec 28, 2026. Rising and new tags appear after the next update, about Jan 4, 2027.")
-	assert.Contains(t, text, "Not enough data yet.")
+	assert.Contains(t, text, "itchgrep saved its first tag counts on Dec 28, 2026. Rising and new tags start after the next weekly update, about Jan 4, 2027.")
+	assert.NotContains(t, text, "Not enough data yet.")
+	assert.NotContains(t, text, "Rising Tags")
 	assert.Contains(t, text, "Listings with each tag at the Dec 28, 2026 update.")
 	assert.Contains(t, body, `href="/tag/pixel-art"`)
 }

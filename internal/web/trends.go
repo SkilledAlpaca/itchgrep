@@ -90,6 +90,9 @@ func (h *handler) buildTrends() templates.Trends {
 	}
 	t := templates.NewTrends(weeks, live, h.cache.HasTag)
 	t.Unavailable = err != nil
+	if f := h.freshness(); f.DueKnown() && f.Due.After(time.Now()) {
+		t.NextUpdate = f.Due
+	}
 	return t
 }
 

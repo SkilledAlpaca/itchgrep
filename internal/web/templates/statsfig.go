@@ -15,7 +15,7 @@ func statsFigures(cov Coverage, s SearchSeries) []Figure {
 	if cov.Known() {
 		figs = append(figs, Figure{fmt.Sprintf("%d%%", cov.Percent()), "of itch.io’s assets indexed"})
 	}
-	return append(figs, Figure{figureCount(s.Total), "searches in 90 days, bots included"})
+	return append(figs, Figure{figureCount(s.Total), "searches " + s.Window()})
 }
 
 // figureCount writes a big count short enough for a headline: 85,312,445 is

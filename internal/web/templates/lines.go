@@ -88,10 +88,10 @@ func (c LineChart) Line() templ.Component {
 			}
 			b.WriteString(`<time datetime="` + rfc3339(p.When) + `" data-local-date>` + html.EscapeString(p.Text) + `</time>`)
 		}
-		b.WriteString(` <span data-local-note="Dates are in your time zone.">Dates are UTC.</span>`)
 		if note := c.FloorNote(); note != "" {
 			b.WriteString(" " + html.EscapeString(note))
 		}
+		b.WriteString(` <span data-local-note="Dates are in your time zone.">Dates are UTC.</span>`)
 		_, err := io.WriteString(w, b.String())
 		return err
 	})
@@ -166,7 +166,7 @@ func (c LineChart) FloorNote() string {
 		var notes []string
 		for _, p := range c.Panels {
 			if p.Floor != "" {
-				notes = append(notes, "The "+p.Title+" scale starts at "+p.Floor+", not at zero.")
+				notes = append(notes, "The "+strings.ToLower(p.Title)+" scale starts at "+p.Floor+".")
 			}
 		}
 		return strings.Join(notes, " ")
@@ -174,7 +174,43 @@ func (c LineChart) FloorNote() string {
 	if c.Floor == "" {
 		return ""
 	}
-	return "The scale starts at " + c.Floor + ", not at zero."
+	return "The scale starts at " + c.Floor + "."
+}
+
+// kindSum is the sentence on one line of the chart: how it moved from its first
+// point to its last. A series whose growth is mostly one step, and a big one
+// (the games import), is said as a jump to the new count on the date of the
+// step; a steady one as growing, or falling, from its first count.
+func kindSum(name string, pts []HistoryPoint) Sum {
+	first, last := pts[0], pts[len(pts)-1]
+	net := last.Indexed - first.Indexed
+	var step int64
+	var at int
+	for i := 1; i < len(pts); i++ {
+		if d := pts[i].Indexed - pts[i-1].Indexed; d > step {
+			step, at = d, i
+		}
+	}
+	switch {
+	case net > 0 && step*2 > net && step*2 > pts[at-1].Indexed:
+		return sum(name, " jumped to ", humanizeCount(pts[at].Indexed), " on ", pts[at].When, ".")
+	case net > 0:
+		return sum(name, " grew from ", humanizeCount(first.Indexed), " on ", first.When, ", to ", humanizeCount(last.Indexed), ".")
+	case net < 0:
+		return sum(name, " fell from ", humanizeCount(first.Indexed), " on ", first.When, ", to ", humanizeCount(last.Indexed), ".")
+	}
+	return sum(name, " stayed at ", humanizeCount(first.Indexed), " since ", first.When, ".")
+}
+
+func joinSums(parts ...Sum) Sum {
+	var out Sum
+	for i, p := range parts {
+		if i > 0 {
+			out = append(out, SumPart{Text: " "})
+		}
+		out = append(out, p...)
+	}
+	return out
 }
 
 // Points turns the history into chart input, oldest first.
@@ -343,8 +379,7 @@ func buildSingle(pts []HistoryPoint, name, noun string) LineChart {
 	case n == 1:
 		c.Summary = sum(name, " were first indexed on ", first.When, ": ", humanizeCount(first.Indexed), " ", noun, ".")
 	default:
-		c.Summary = sum("Counted at each update, from ", humanizeCount(first.Indexed), " ", noun, " on ", first.When,
-			", to ", humanizeCount(last.Indexed), " on ", last.When, ".")
+		c.Summary = kindSum(name, pts)
 	}
 	for i := n - 1; i >= 0; i-- {
 		c.Rows = append(c.Rows, TableRow{Label: shortDate(pts[i].When), Value: humanizeCount(pts[i].Indexed), When: pts[i].When})
@@ -419,15 +454,15 @@ func buildStack(assets, games []HistoryPoint) LineChart {
 	top.Dense, bottom.Dense = dense, dense
 
 	c := LineChart{Panels: []LineChart{top, bottom}, Name: "Assets", Dense: dense, Headers: []string{"Assets", "Games"}}
-	if gn == 1 {
-		c.Summary = sum("Assets: counted at each update, from ", humanizeCount(assets[0].Indexed), " on ", assets[0].When,
-			", to ", humanizeCount(assets[n-1].Indexed), " on ", assets[n-1].When, ". Games were first indexed on ", games[0].When, ".")
-	} else {
-		c.Summary = sum("Assets: from ", humanizeCount(assets[0].Indexed), " on ", assets[0].When,
-			", to ", humanizeCount(assets[n-1].Indexed), " on ", assets[n-1].When,
-			". Games: from ", humanizeCount(games[0].Indexed), " on ", games[0].When,
-			", to ", humanizeCount(games[gn-1].Indexed), " on ", games[gn-1].When, ".")
+	assetSum := sum("Assets were first indexed on ", assets[0].When, ": ", humanizeCount(assets[0].Indexed), ".")
+	if n > 1 {
+		assetSum = kindSum("Assets", assets)
 	}
+	gameSum := sum("Games were first indexed on ", games[0].When, ".")
+	if gn > 1 {
+		gameSum = kindSum("Games", games)
+	}
+	c.Summary = joinSums(assetSum, gameSum)
 	for i := n - 1; i >= 0; i-- {
 		row := TableRow{Label: shortDate(assets[i].When), Value: humanizeCount(assets[i].Indexed), When: assets[i].When}
 		if gi[i] >= 0 {

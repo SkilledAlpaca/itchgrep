@@ -94,13 +94,28 @@ func (k TrendKind) hasChange() bool {
 	return false
 }
 
-// notEnoughText finishes "Not enough data yet." for a list that needs two
-// weeks: what will show, and when, if a first week is stored.
-func notEnoughText(t Trends, what string) string {
-	if t.State == TrendsFirstWeek {
-		return what + " once there are two weekly counts, about " + t.NextText() + "."
+// StartNote says when rising and new tags start, for the notice shown until
+// there are two weekly counts. The date is the second count: a week after the
+// stored one, or, when none is stored, a week after the next update (the
+// first count). Without that date the sentence just leaves it out.
+func (t Trends) StartNote() string {
+	switch t.State {
+	case TrendsFirstWeek:
+		return "itchgrep saved its first tag counts on " + t.LatestText() + ". Rising and new tags start after the next weekly update, about " + t.NextText() + "."
+	case TrendsNoCounts:
+		if !t.NextUpdate.IsZero() {
+			return "Rising and new tags start after two weekly updates, about " + t.NextUpdate.UTC().AddDate(0, 0, 7).Format(trendDate) + "."
+		}
 	}
-	return what + " once there are two weekly counts."
+	return "Rising and new tags start after two weekly updates."
+}
+
+// UsedNote is the one line under Most Used Tags.
+func (t Trends) UsedNote() string {
+	if t.Live() {
+		return "Listings with each tag in the current index."
+	}
+	return "Listings with each tag at the " + t.LatestText() + " update."
 }
 
 // TrendsTitle and TrendsDescription are the page's title and meta description.
@@ -161,6 +176,10 @@ type Trends struct {
 	Previous time.Time
 	// Days is the gap between them.
 	Days int
+
+	// NextUpdate is when the next update is due, when that is known. It only
+	// dates the notice shown before any week is stored.
+	NextUpdate time.Time
 
 	Assets TrendKind
 	Games  TrendKind

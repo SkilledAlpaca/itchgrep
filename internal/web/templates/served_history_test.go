@@ -122,6 +122,33 @@ func derivedStatsHTML(t *testing.T) string {
 	return render(t, StatsPage(NewTraffic(metrics.Snapshot{}, gridNow), h, Coverage{Indexed: 178832, GamesIndexed: 838665}, Freshness{}))
 }
 
+func TestRecentUpdatesShowNewAssetsAndNewGames(t *testing.T) {
+	html := derivedStatsHTML(t)
+	recent := html[strings.Index(html, "Recent Updates"):strings.Index(html, `<details class="history-more">`)]
+	assert.Contains(t, recent, `<th scope="col" class="num">New assets</th>`)
+	assert.NotContains(t, recent, "Assets change")
+	assert.Regexp(t, `>Games</th><th scope="col" class="num">New games</th>`, recent, "beside Games")
+
+	rows := NewHistory(crawlsBeforeImport()).WithServed(Served{Indexed: 178832, Games: 838665, When: importAt}).Rows()
+	assert.Equal(t, "+746,383", rows[0].GamesDeltaLabel())
+	assert.Equal(t, "−105", rows[1].GamesDeltaLabel())
+	assert.Equal(t, "", rows[2].GamesDeltaLabel(), "the oldest row has nothing before it")
+	assert.Contains(t, recent, `<td class="num">+746,383</td>`)
+	assert.Contains(t, recent, `<span class="visually-hidden">change not known</span>`)
+
+	noGames := NewHistory([]models.CrawlRecord{
+		{When: lastCrawl.AddDate(0, 0, -7), Indexed: 100},
+		{When: lastCrawl, Indexed: 110, GamesIndexed: 5, GamesStatus: models.GamesStatusFresh},
+	}).Rows()
+	assert.Equal(t, "", noGames[0].GamesDeltaLabel(), "no games count before it, so the change is not known")
+}
+
+func TestListingsNoteIsTwoShortSentences(t *testing.T) {
+	h := NewHistory(crawlsBeforeImport()).WithServed(Served{Indexed: 178832, Games: 838665, When: importAt})
+	c := NewLinesChart("all", h.Points(), h.GamePoints())
+	assert.Equal(t, "Assets grew from 170,000 on Dec 15, 2026, to 178,832. Games jumped to 838,665 on Dec 31, 2026.", c.Summary.String())
+}
+
 func TestDerivedRowShowsInBothTablesWithUnrecordedCells(t *testing.T) {
 	html := derivedStatsHTML(t)
 	assert.Contains(t, html, `<th scope="col" class="num">Assets change</th>`)

@@ -167,6 +167,16 @@ func (r HistoryRow) GamesCount() string {
 	return humanizeCount(r.rec.GamesIndexed)
 }
 
+// GamesDeltaLabel is the change in published games since the previous recorded
+// crawl, signed like DeltaLabel. Empty when it is not known: this crawl or the
+// one before it published no games count, or there is no one before it.
+func (r HistoryRow) GamesDeltaLabel() string {
+	if r.prev == nil || !hasPublishedGames(r.rec) || !hasPublishedGames(*r.prev) {
+		return ""
+	}
+	return formatDelta(r.rec.GamesIndexed - r.prev.GamesIndexed)
+}
+
 // hasPublishedGames reports whether a record states a number of games that were
 // live: not a record from before games, not one with the phase off, and not one
 // whose count is zero. A zero is what a pending, failed or kept phase leaves on

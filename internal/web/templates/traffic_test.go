@@ -23,6 +23,33 @@ func snapWith(days ...models.DayBucket) metrics.Snapshot {
 	return s
 }
 
+func TestHeadlineNamesTheRealWindowOfTheCounts(t *testing.T) {
+	today := dayOf(gridNow)
+	short := NewTraffic(snapWith(models.DayBucket{EpochDay: today - 62, Searches: 3}, models.DayBucket{EpochDay: today, Searches: 4}), gridNow).Series()
+	assert.Len(t, short.Days, 63)
+	assert.Equal(t, "since Aug 30, 2026", short.Window())
+	assert.Equal(t, Figure{"7", "searches since Aug 30, 2026"}, statsFigures(Coverage{}, short)[1])
+
+	var days []models.DayBucket
+	for i := 0; i < models.DaysKept; i++ {
+		days = append(days, models.DayBucket{EpochDay: today - int64(i), Searches: 1})
+	}
+	full := NewTraffic(snapWith(days...), gridNow).Series()
+	assert.Equal(t, "in the last 90 days", full.Window())
+	figs := statsFigures(Coverage{}, full)
+	assert.Equal(t, "searches in the last 90 days", figs[len(figs)-1].Label)
+	assert.Contains(t, full.Summary(), "90 searches in the last 90 days.")
+
+	assert.Equal(t, "searches so far", statsFigures(Coverage{}, SearchSeries{})[1].Label)
+}
+
+func TestSearchNotesAreShortSentencesAndSayBotsAreCounted(t *testing.T) {
+	today := dayOf(gridNow)
+	s := NewTraffic(snapWith(models.DayBucket{EpochDay: today - 4, Searches: 10}), gridNow).Series()
+	assert.Equal(t, "Days are in UTC; today is still counting. Counts include bots.", s.Notes())
+	assert.Equal(t, s.Notes(), NewTraffic(snapWith(), gridNow).Series().Notes())
+}
+
 func TestSeriesIsEmptyWithNoRecords(t *testing.T) {
 	s := NewTraffic(metrics.Snapshot{}, gridNow).Series()
 	assert.True(t, s.Empty())
@@ -41,7 +68,7 @@ func TestSeriesRunsFromTheFirstRecordedDayToTodayAndFillsGapsWithZero(t *testing
 	assert.EqualValues(t, 45, s.Total)
 	assert.EqualValues(t, 30, s.Peak)
 	assert.Equal(t, "Oct 30, 2026", s.PeakDay.Format("Jan 2, 2006"))
-	assert.Equal(t, "45 searches in five days. Busiest day: Oct 30, 2026, with 30.", s.Summary())
+	assert.Equal(t, "45 searches since Oct 27, 2026. Busiest day: Oct 30, with 30.", s.Summary())
 	assert.Equal(t, "Oct 27, 2026: 10 searches", s.Days[0].Label())
 	assert.Equal(t, "Oct 31, 2026: 5 searches", s.Days[4].Label())
 	assert.Equal(t, "Oct 29, 2026: 1 search", SearchDay{Day: s.Days[2].Day, Count: 1}.Label())

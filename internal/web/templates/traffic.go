@@ -94,15 +94,31 @@ func (s SearchSeries) Summary() string {
 	case s.Total == 0:
 		return "No searches were recorded on any of these days."
 	}
-	return fmt.Sprintf("%s in %s. Busiest day: %s, with %s.",
-		s.countPhrase(), dayCount(len(s.Days)), s.PeakDay.Format("Jan 2, 2006"), humanizeCount(s.Peak))
+	return fmt.Sprintf("%s %s. Busiest day: %s, with %s.",
+		s.countPhrase(), s.Window(), s.PeakDay.Format("Jan 2"), humanizeCount(s.Peak))
 }
 
-func dayCount(n int) string {
-	if n == 1 {
-		return "one day"
+// Window is the span the counts cover, named by what it really is: "since Oct
+// 31, 2026" while fewer than models.DaysKept days are counted, and "in the last
+// 90 days" once the window is full.
+func (s SearchSeries) Window() string {
+	switch {
+	case s.Empty():
+		return "so far"
+	case len(s.Days) >= models.DaysKept:
+		return "in the last " + itoa(models.DaysKept) + " days"
 	}
-	return numberWord(n) + " days"
+	return "since " + s.Days[0].Day.Format("Jan 2, 2006")
+}
+
+// Notes are the sentences under the chart's summary: when counting by tab
+// began, when that applies, then how the days are cut and what is counted.
+func (s SearchSeries) Notes() string {
+	notes := "Days are in UTC; today is still counting. Counts include bots."
+	if n := s.CountingNote(); n != "" {
+		return n + " " + notes
+	}
+	return notes
 }
 
 // Series lays the snapshot's daily ring out as one run of UTC days ending
@@ -229,13 +245,11 @@ func (s SearchSeries) EmptyText() string {
 }
 
 // CountingNote says, under a chart by tab, when counting began and why the
-// numbers are small beside the total. Nothing for the total.
+// numbers are small beside the total. Nothing for the total, whose summary
+// already names the first day.
 func (s SearchSeries) CountingNote() string {
 	if s.Limit == "" {
-		if s.Empty() {
-			return ""
-		}
-		return "Counts start on " + s.Days[0].Day.Format("Jan 2, 2006") + "."
+		return ""
 	}
 	return "Counting by tab began on " + s.SinceLabel() + ", so earlier days are not shown. Most searches use the All tab and appear only in the total."
 }
