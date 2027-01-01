@@ -34,7 +34,7 @@ cd tools && go get -tool golang.org/x/vuln/cmd/govulncheck@latest && go mod tidy
 cd tools && go get -tool github.com/evanw/esbuild/cmd/esbuild@latest && go mod tidy
 ```
 
-`esbuild` runs only in `Dockerfile.webserver`, which builds it from this module (the versions and checksums in `tools/go.mod` and `tools/go.sum` are the pin) and uses it to strip comments and extra whitespace from `app.css`, `app.js`, and `width.js` in the image build. It is never part of the application's module graph or of the final image. CI scans the module with `govulncheck` (see [ci-cd.md](ci-cd.md)), and Dependabot proposes new versions with the rest of the Go modules. After a bump, build the image and look at the three served files before merging: the flags (`--minify-whitespace`, `--target=esnext`, `--charset=utf8`, `--legal-comments=inline`) must still change nothing but whitespace and comments.
+`esbuild` runs only in `Dockerfile.webserver`, which builds it from this module (the versions and checksums in `tools/go.mod` and `tools/go.sum` are the pin) and uses it to strip comments and extra whitespace from `app.css`, `app.js`, `collections.js`, and `width.js` in the image build. It is never part of the application's module graph or of the final image. CI scans the module with `govulncheck` (see [ci-cd.md](ci-cd.md)), and Dependabot proposes new versions with the rest of the Go modules. After a bump, build the image and look at the three served files before merging: the flags (`--minify-whitespace`, `--target=esnext`, `--charset=utf8`, `--legal-comments=inline`) must still change nothing but whitespace and comments.
 
 ### bleve's index format tie
 

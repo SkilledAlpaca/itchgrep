@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -148,7 +149,8 @@ func statusOr200(status int) int {
 
 // isSearchRequest reports whether r asks for the first page of results narrowed
 // by something the visitor chose: a query or at least one filter (tags,
-// exclusions, similar-to, author, price). Later pages are the same search
+// exclusions, similar-to, author, price, a detail filter, or a limit to one of the
+// six more categories). Later pages are the same search
 // continued, and a request carrying only a currency or a sort is the same
 // results re-displayed, so neither counts. Only the presence of a value is
 // read; it is not stored.
@@ -181,17 +183,28 @@ func isSearchRequest(r *http.Request, routePattern string) bool {
 }
 
 // narrowingKey reduces a query string to what narrows the catalog - the query,
-// tags, exclusions, similar-to, author and price - parsed exactly as the
+// tags, exclusions, similar-to, author, price, the detail filters of the More
+// filters panel, and a limit to one of the six more categories (tools, books,
+// comics, soundtracks, physical games, game mods) - parsed exactly as the
 // handlers parse them and with the lists sorted, so two spellings of the same
-// narrowing compare equal. Empty means nothing narrows.
+// narrowing compare equal. Empty means nothing narrows. The Assets and Games tabs
+// are not narrowing, as they were not before the categories: they and the
+// categories are all counted in the total, as All is.
 func narrowingKey(v url.Values) string {
 	f := parseFilterValues(v, money.Fallback())
 	tags := append([]string(nil), f.Tags...)
 	not := append([]string(nil), f.NotTags...)
 	sort.Strings(tags)
 	sort.Strings(not)
-	key := strings.Join([]string{f.Query, strings.Join(tags, ","), strings.Join(not, ","), f.Like, f.Author, f.Price, f.Min, f.Max}, "\x00")
-	if key == strings.Repeat("\x00", 7) {
+	more := ""
+	if slices.Contains(models.MoreKinds, f.Kind) {
+		more = f.Kind
+	}
+	d := f.Details
+	parts := []string{f.Query, strings.Join(tags, ","), strings.Join(not, ","), f.Like, f.Author, f.Price, f.Min, f.Max,
+		d.Platform, d.Engine, d.License, d.Session, d.Input, d.Language, d.Access, more}
+	key := strings.Join(parts, "\x00")
+	if key == strings.Repeat("\x00", len(parts)-1) {
 		return ""
 	}
 	return key

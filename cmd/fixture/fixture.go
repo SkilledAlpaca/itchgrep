@@ -35,6 +35,12 @@ type options struct {
 	// assets only, an index with no Kind or Genre field, and history and stats
 	// that know nothing of games. Games is forced to zero.
 	Legacy bool
+	// More is how many listings each of the six more categories gets; zero adds
+	// none. Details gives about a third of every kind the page details. Both
+	// draw from their own random stream, so with them off the dataset is
+	// exactly what it was.
+	More    int
+	Details bool
 }
 
 // run writes the whole dataset in the order a crawl publishes one: the index,
@@ -108,6 +114,8 @@ func generate(o options) []models.Asset {
 	out = append(out, g.catalog(o.Assets, models.KindAssets, assetWorstCases(), 100_000, 0)...)
 	out = append(out, g.catalog(o.Games, models.KindGames, gameWorstCases(), 5_000_000, 200)...)
 	addTagTail(out[:min(o.Assets, len(out))], o.TagTail)
+	out = addMore(out, o)
+	addDetails(out, o)
 	return out
 }
 
@@ -281,7 +289,7 @@ func (g *generator) price(a *models.Asset) {
 func firstSeenOf(all []models.Asset) storage.FirstSeenMap {
 	m := make(storage.FirstSeenMap)
 	for _, a := range all {
-		if a.KindOrAsset() == models.KindGames {
+		if !a.IsAsset() {
 			continue
 		}
 		m[a.GameId] = storage.FirstSeenRecord{FirstSeen: a.FirstSeen}
@@ -295,6 +303,9 @@ func firstSeenOf(all []models.Asset) storage.FirstSeenMap {
 func tagsOf(all []models.Asset, now time.Time) []models.Tag {
 	counts := map[string]map[string]int64{models.KindAssets: {}, models.KindGames: {}}
 	for _, a := range all {
+		if a.IsMore() {
+			continue
+		}
 		for _, t := range a.Tags {
 			counts[a.KindOrAsset()][t]++
 		}

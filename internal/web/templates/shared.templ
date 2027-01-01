@@ -1,0 +1,109 @@
+package templates
+
+import "itchgrep/pkg/models"
+import "itchgrep/pkg/money"
+
+// PageShared is the shared collection page. It is not a nav item, so no link is
+// marked as the current page.
+const PageShared Page = "shared"
+
+// SharedDescription is what the page says about itself. It is not indexed.
+const SharedDescription = "A collection of itch.io listings shared by link."
+
+// Shared is what the cards of a shared collection are drawn from: the listings
+// found for the ids a page asked about, and the counts that go with them.
+type Shared struct {
+	Assets []models.Asset
+	Rates  money.Rates
+	// Missing is how many ids matched no listing.
+	Missing int
+	// ExplicitHidden is how many listings were left out for being explicit.
+	ExplicitHidden int
+	// ExplicitShown is set when the visitor asked to see explicit listings, and
+	// ExplicitCount is how many of the cards are.
+	ExplicitShown bool
+	ExplicitCount int
+}
+
+// SharedMissingLine is the one plain line that counts the listings that are gone.
+func SharedMissingLine(n int) string {
+	if n == 1 {
+		return "1 listing is no longer available."
+	}
+	return humanizeCount(int64(n)) + " listings are no longer available."
+}
+
+// SharedPage is /shared. The collection is in the link after the #, which the
+// browser keeps to itself, so the server has nothing to put here: it renders
+// the places app.js fills in, and says what to do without a script. The name
+// from the link is only ever written with textContent.
+templ SharedPage() {
+	<div class="prose" data-shared-page>
+		<h1 class="page-title" data-shared-title>Shared Collection</h1>
+		<p data-shared-lede>This page shows a collection that someone shared as a link.</p>
+	</div>
+	<noscript>
+		<div class="notice">
+			<h2>This Page Needs JavaScript.</h2>
+			<p>
+				A shared collection is kept in its link, and a script reads it.
+				Every other page works with scripting off.
+			</p>
+		</div>
+	</noscript>
+	<div class="visually-hidden" role="status" data-shared-live></div>
+	<div class="notice" tabindex="-1" data-shared-problem hidden>
+		<h2 data-shared-problem-title>This Link Doesn’t Open a Collection</h2>
+		<p data-shared-problem-text></p>
+		<p class="panel-actions">
+			<button type="button" class="btn alt sm" data-shared-retry hidden>Try again</button>
+			<a href="/saved">Go to your saved listings</a>
+		</p>
+	</div>
+	<div class="panel shared-banner" data-shared-banner hidden>
+		<div class="sb-text">
+			<h2>Save a Copy to Keep It</h2>
+			<p>A copy is saved in this browser only. Changes you make won’t change the link or anyone else’s copy.</p>
+			<p class="small" data-shared-copy-status></p>
+		</div>
+		<button type="button" class="btn" data-shared-copy>Save a copy</button>
+	</div>
+	<h2 class="visually-hidden">Listings in This Collection</h2>
+	<div data-shared-region hidden></div>
+	<div class="coll-privacy">
+		<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.75"></circle><path d="M12 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path><circle cx="12" cy="7.5" r="1.25" fill="currentColor"></circle></svg>
+		<p>The list is in the part of the link after the #, which your browser doesn’t send. To show the listings, your browser sends their ids to itchgrep in a request. itchgrep doesn’t log or keep them. There are no accounts and no tracking.</p>
+	</div>
+}
+
+// SharedListings is the answer to a request for the cards of a shared
+// collection: the notes, then the cards in the order the link has them. The
+// cards are the ones every other page uses, in a grid that is read only, and
+// htmx is switched off inside it because the answer is placed by app.js, not
+// swapped by htmx.
+templ SharedListings(s Shared) {
+	<div hx-disable="true" data-found={ itoa(len(s.Assets)) } data-missing={ itoa(s.Missing) } data-explicit-hidden={ itoa(s.ExplicitHidden) }>
+		if s.Missing > 0 {
+			<p class="shared-missing" data-shared-missing>{ SharedMissingLine(s.Missing) }</p>
+		}
+		if s.ExplicitHidden > 0 {
+			<p class="results-explicit" data-explicit-note>
+				<span class="explicit-text">{ explicitListings(int64(s.ExplicitHidden)) } hidden</span>
+				<button type="button" class="explicit-link" data-shared-explicit="show">Show<span class="visually-hidden"> explicit listings</span></button>
+			</p>
+		}
+		if s.ExplicitShown && s.ExplicitCount > 0 {
+			<p class="results-explicit" data-explicit-note>
+				<span class="explicit-text">Including { explicitListings(int64(s.ExplicitCount)) }</span>
+				<button type="button" class="explicit-link" data-shared-explicit="hide">Hide<span class="visually-hidden"> explicit listings</span></button>
+			</p>
+		}
+		<div class="asset-list-wrap">
+			<div id="asset-list" class="asset-grid is-readonly" data-shared-grid>
+				for _, a := range s.Assets {
+					@AssetCard(Filters{}, a, s.Rates)
+				}
+			</div>
+		</div>
+	</div>
+}

@@ -48,6 +48,8 @@ func TestSitemapListsFixedPagesAndTags(t *testing.T) {
 	assert.Contains(t, locs, "https://itchgrep.com/privacy")
 	assert.Contains(t, locs, "https://itchgrep.com/new")
 	assert.Contains(t, locs, "https://itchgrep.com/tags")
+	assert.Contains(t, locs, "https://itchgrep.com/trends")
+	assert.Contains(t, locs, "https://itchgrep.com/help")
 	assert.Contains(t, locs, "https://itchgrep.com/tag/pixel-art")
 	assert.Contains(t, locs, "https://itchgrep.com/tag/only-games")
 	assert.Contains(t, locs, "https://itchgrep.com/tag/2d")
@@ -91,7 +93,7 @@ func TestSitemapDatesOnlyThePagesThatComeFromTheData(t *testing.T) {
 	want := h.cache.DataUpdatedTime().UTC().Format(time.RFC3339)
 	for _, u := range doc.URLs {
 		switch u.Loc {
-		case "https://itchgrep.com/about", "https://itchgrep.com/privacy", "https://itchgrep.com/stats":
+		case "https://itchgrep.com/about", "https://itchgrep.com/privacy", "https://itchgrep.com/stats", "https://itchgrep.com/help":
 			assert.Empty(t, u.LastMod, u.Loc+" is fixed text and carries no date")
 		default:
 			assert.Equal(t, want, u.LastMod, u.Loc+" is dated with the last data update")

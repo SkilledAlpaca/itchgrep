@@ -1,0 +1,173 @@
+package templates
+
+import "itchgrep/pkg/models"
+
+// CatalogTabsMore is the catalog tabs with the more categories behind a More
+// toggle (ADR 0022). The categories are tabs like the others and are only listed
+// when the dataset holds one; with none the markup is what CatalogTabs always
+// drew. Without scripting the toggle is not drawn and the categories are always
+// shown (html.js hides them while the strip is closed). The strip is open while a
+// category is the one in force, so the active tab is never hidden.
+templ CatalogTabsMore(f Filters, hasGames bool, more []string, counts *CatalogCounts) {
+	{{ extra := MoreTabs(more, f.Kind) }}
+	if hasGames || len(extra) > 0 {
+		<div class={ "catalog-tabs", templ.KV("has-counts", counts != nil), templ.KV("is-open", models.IsMoreKind(f.Kind)) } role="group" aria-label="Catalog">
+			@catalogTab(f, "", "All", counts)
+			@catalogTab(f, models.KindAssets, "Assets", counts)
+			if hasGames {
+				@catalogTab(f, models.KindGames, "Games", counts)
+			}
+			if len(extra) > 0 {
+				<button type="button" class="cat-tab cat-more-toggle js-only" aria-expanded={ boolText(models.IsMoreKind(f.Kind)) } data-more-tabs>
+					More
+					<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+				</button>
+				for _, kind := range extra {
+					@moreTab(f, kind, counts)
+				}
+			}
+		</div>
+	}
+}
+
+func boolText(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+// moreTab is one of the more categories' tabs: a catalog tab that the strip hides
+// until More is chosen.
+templ moreTab(f Filters, kind string, counts *CatalogCounts) {
+	if f.Kind == kind {
+		@filterLink("cat-tab cat-extra is-active", f.WithKindSet(kind).ShareURL(), f.WithKindSet(kind), activeAttrs) {
+			@catalogLabel(models.KindLabel(kind), counts, kind)
+		}
+	} else {
+		@filterLink("cat-tab cat-extra", f.WithKindSet(kind).ShareURL(), f.WithKindSet(kind), nil) {
+			@catalogLabel(models.KindLabel(kind), counts, kind)
+		}
+	}
+}
+
+// AssetRating is the score line of a card: a star, the score, and how many
+// ratings it comes from. It is only drawn when both are known, and its name is
+// the sentence a screen reader reads instead of the star and the digits.
+templ AssetRating(asset models.Asset) {
+	if asset.Rated() {
+		<p class="asset-rating">
+			<span aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3 6.1 20.6l1.3-6.6L2.5 9.4l6.6-.8z"></path></svg></span>
+			<span class="visually-hidden">Rated </span>
+			<span class="rating-score">{ asset.ScoreText() }</span>
+			<span class="visually-hidden">{ " out of 5, " }</span>
+			<span class="rating-n">{ ratingsText(asset.Ratings) }</span>
+		</p>
+	}
+}
+
+// MoreFiltersToggle opens and closes the More filters panel. It is for scripting
+// only: without it the panel is always shown. The count is how many choices are
+// made, so a closed panel still says it is filtering.
+templ MoreFiltersToggle(f Filters, r Results) {
+	if !r.Details.Empty() {
+		<button type="button" class="text-btn more-filters-toggle js-only" aria-expanded={ boolText(moreFiltersOpen(f)) } aria-controls={ MoreFiltersID } data-toggle={ MoreFiltersID }>
+			{ moreFiltersToggleLabel }
+			if n := f.DetailCount(); n > 0 {
+				<span class="more-filters-count">{ numberOf(n) }<span class="visually-hidden">{ " applied" }</span></span>
+			}
+			<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+		</button>
+	}
+}
+
+// GemsNote is the one line that says what the Hidden gems sort is, under the
+// results count, while it is in force.
+templ GemsNote(f Filters, r Results) {
+	if r.HasGems && f.ResolvedSort() == models.SortGems {
+		<p class="result-note gems-note">{ models.GemsNote() }</p>
+	}
+}
+
+// MoreFiltersPanel is the More filters form: one select for each detail the
+// dataset has, offered the choices the data holds. It is a plain form, so it
+// works without scripting, and it carries the rest of the filter state as hidden
+// fields. A listing with no details is left out once a choice is made, which the
+// note says.
+templ MoreFiltersPanel(f Filters, r Results) {
+	if !r.Details.Empty() {
+		<form class={ "filter-form more-filters", templ.KV("is-closed", !moreFiltersOpen(f)) } id={ MoreFiltersID } method="get" action="/" hx-get="/results" hx-target="#results-region" hx-swap="innerHTML" aria-label="More filters">
+			@hiddenFields(f, fieldsForMore)
+			<div class="more-grid">
+				@detailSelect("Platform", ParamPlatform, f.Details.Platform, r.Details.Platforms)
+				@detailSelect("Engine", ParamEngine, f.Details.Engine, r.Details.Engines)
+				@detailSelect("License", ParamLicense, f.Details.License, r.Details.Licenses)
+				@detailSelect("Session length", ParamSession, f.Details.Session, r.Details.Sessions)
+				@detailSelect("Input", ParamInput, f.Details.Input, r.Details.Inputs)
+				@detailSelect("Language", ParamLanguage, f.Details.Language, r.Details.Languages)
+				@detailSelect("Accessibility", ParamAccess, f.Details.Access, r.Details.Access)
+			</div>
+			<p class="more-note">Not every listing has these details yet. A listing without them is left out when you choose a filter here.</p>
+			<div class="more-foot">
+				<button type="submit" class="btn alt sm">Apply</button>
+				@filterLink("text-btn", f.DetailsCleared().ShareURL(), f.DetailsCleared(), nil) {
+					Clear these filters
+				}
+			</div>
+		</form>
+	}
+}
+
+// detailSelect is one select of the panel. A choice that is in force but not
+// among the options (an address from another day) is still listed, selected, so
+// the control never says "Any" over a filtered list.
+templ detailSelect(label, name, value string, options []DetailOption) {
+	if len(options) > 0 || value != "" {
+		<label class="select-field">
+			<span class="select-label">{ label }</span>
+			<select name={ name } autocomplete="off">
+				<option value="" selected?={ value == "" }>Any</option>
+				for _, o := range options {
+					<option value={ o.Slug } selected?={ value == o.Slug }>{ o.Name }</option>
+				}
+				if value != "" && !hasOption(options, value) {
+					<option value={ value } selected>{ value }</option>
+				}
+			</select>
+		</label>
+	}
+}
+
+func hasOption(options []DetailOption, slug string) bool {
+	for _, o := range options {
+		if o.Slug == slug {
+			return true
+		}
+	}
+	return false
+}
+
+// detailHiddenFields carries the More filters choices through the other forms.
+templ detailHiddenFields(f Filters) {
+	if f.Details.Platform != "" {
+		<input type="hidden" name={ ParamPlatform } value={ f.Details.Platform }/>
+	}
+	if f.Details.Engine != "" {
+		<input type="hidden" name={ ParamEngine } value={ f.Details.Engine }/>
+	}
+	if f.Details.License != "" {
+		<input type="hidden" name={ ParamLicense } value={ f.Details.License }/>
+	}
+	if f.Details.Session != "" {
+		<input type="hidden" name={ ParamSession } value={ f.Details.Session }/>
+	}
+	if f.Details.Input != "" {
+		<input type="hidden" name={ ParamInput } value={ f.Details.Input }/>
+	}
+	if f.Details.Language != "" {
+		<input type="hidden" name={ ParamLanguage } value={ f.Details.Language }/>
+	}
+	if f.Details.Access != "" {
+		<input type="hidden" name={ ParamAccess } value={ f.Details.Access }/>
+	}
+}

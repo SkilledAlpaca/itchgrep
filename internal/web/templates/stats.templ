@@ -62,14 +62,14 @@ templ StatsPage(tr Traffic, history History, cov Coverage, age Freshness) {
 							<tr>
 								<th scope="col">Date</th>
 								<th scope="col" class="num">Assets</th>
-								<th scope="col" class="num">Change</th>
+								<th scope="col" class="num">Assets change</th>
 								<th scope="col" class="num">Games</th>
 							</tr>
 						</thead>
 						<tbody>
 							for _, row := range history.Recent(historyShown) {
 								<tr>
-									<th scope="row">{ row.When() }</th>
+									<th scope="row"><time datetime={ row.DateTime() } data-local-date>{ row.When() }</time></th>
 									<td class="num">{ row.Indexed() }</td>
 									<td class="num">{ row.DeltaLabel() }</td>
 									<td class="num">
@@ -93,7 +93,7 @@ templ StatsPage(tr Traffic, history History, cov Coverage, age Freshness) {
 								<tr>
 									<th scope="col">Date</th>
 									<th scope="col" class="num">Assets</th>
-									<th scope="col" class="num">Change</th>
+									<th scope="col" class="num">Assets change</th>
 									<th scope="col">Coverage</th>
 									<th scope="col" class="num">Duration</th>
 									<th scope="col" class="num">New</th>
@@ -109,18 +109,31 @@ templ StatsPage(tr Traffic, history History, cov Coverage, age Freshness) {
 							<tbody>
 								for _, row := range history.Rows() {
 									<tr>
-										<th scope="row">{ row.When() }</th>
+										<th scope="row"><time datetime={ row.DateTime() } data-local-date>{ row.When() }</time></th>
 										<td class="num">{ row.Indexed() }</td>
 										<td class="num">{ row.DeltaLabel() }</td>
-										<td>{ row.CoverageLabel() }</td>
-										<td class="num">{ row.DurationLabel() }</td>
-										<td class="num">{ row.NewAssetsLabel() }</td>
-										<td class="num">{ row.RemovedAssetsLabel() }</td>
-										<td>{ row.FreePaidLabel() }</td>
-										<td class="num">{ row.PagesLabel() }</td>
-										<td class="num">{ row.SlicesLabel() }</td>
-										<td class="num">{ row.RefusalsLabel() }</td>
-										<td class="num">{ row.TagsLabel() }</td>
+										if row.Derived() {
+											// Counts of the served data between two crawls: none of a crawl's own figures.
+											<td>@notRecorded()</td>
+											<td class="num">@notRecorded()</td>
+											<td class="num">@notRecorded()</td>
+											<td class="num">@notRecorded()</td>
+											<td>@notRecorded()</td>
+											<td class="num">@notRecorded()</td>
+											<td class="num">@notRecorded()</td>
+											<td class="num">@notRecorded()</td>
+											<td class="num">@notRecorded()</td>
+										} else {
+											<td>{ row.CoverageLabel() }</td>
+											<td class="num">{ row.DurationLabel() }</td>
+											<td class="num">{ row.NewAssetsLabel() }</td>
+											<td class="num">{ row.RemovedAssetsLabel() }</td>
+											<td>{ row.FreePaidLabel() }</td>
+											<td class="num">{ row.PagesLabel() }</td>
+											<td class="num">{ row.SlicesLabel() }</td>
+											<td class="num">{ row.RefusalsLabel() }</td>
+											<td class="num">{ row.TagsLabel() }</td>
+										}
 										<td>{ row.Notes() }</td>
 									</tr>
 								}
@@ -136,57 +149,78 @@ templ StatsPage(tr Traffic, history History, cov Coverage, age Freshness) {
 templ listingsChart(c LineChart, v string) {
 	<section class={ "chart", "chart-line", "chart-variant", "v-" + v } aria-labelledby={ "chart-assets-h-" + v }>
 		<h2 id={ "chart-assets-h-" + v }>Listings in the Index</h2>
-		if len(c.Dots) == 0 {
+		if len(c.Dots) == 0 && !c.Stacked() {
 			<p class="chart-empty">No updates are recorded yet, so there is nothing to chart.</p>
 		} else {
-			<p class="chart-sum" id={ "chart-assets-sum-" + v }>{ c.Summary } Dates are UTC. { c.FloorNote() }</p>
-			if len(c.Legend) > 1 {
-				<ul class="chart-legend">
-					for _, l := range c.Legend {
-						<li><span class={ "swatch", templ.KV("games", l.Class == "games") } aria-hidden="true"></span>{ l.Name }</li>
+			// The dates of an update are the reader's own once app.js has run, the
+			// same as the "Updated" line (data-local-date); the page says UTC until then.
+			<p class="chart-sum" id={ "chart-assets-sum-" + v }>@c.Line()</p>
+			if c.Stacked() {
+				<div class="chart-frame chart-panels" role="img" aria-label="Two line charts of the listings in the index at each update, assets above and games below" aria-describedby={ "chart-assets-sum-" + v } data-chart data-name="Listings in the Index">
+					for i, p := range c.Panels {
+						<div class="chart-y" aria-hidden="true">
+							for _, t := range p.Ticks {
+								<span>{ t.Label }</span>
+							}
+						</div>
+						<div class="chart-plot" data-panel>
+							<svg class="chart-svg" width="100%" height={ chartPx(p.SVGHeight()) }>
+								if i == len(c.Panels)-1 {
+									@lineMarks(p, c.XL)
+								} else {
+									@lineMarks(p, nil)
+								}
+							</svg>
+						</div>
 					}
-				</ul>
+				</div>
+			} else {
+				<div class="chart-frame">
+					<div class="chart-y" aria-hidden="true">
+						for _, t := range c.Ticks {
+							<span>{ t.Label }</span>
+						}
+					</div>
+					<div class="chart-plot" data-chart data-name="Listings in the Index">
+						<svg class="chart-svg" width="100%" height={ chartPx(chartHeight) } role="img" aria-label="Line chart of the listings in the index at each update" aria-describedby={ "chart-assets-sum-" + v }>
+							@lineMarks(c, c.XL)
+						</svg>
+					</div>
+				</div>
 			}
-			<div class="chart-frame">
-				<div class="chart-y" aria-hidden="true">
-					for _, t := range c.Ticks {
-						<span>{ t.Label }</span>
-					}
-				</div>
-				<div class="chart-plot" data-chart data-name="Listings in the Index">
-					<svg class="chart-svg" width="100%" height={ chartPx(chartHeight) } role="img" aria-label="Line chart of the listings in the index at each update" aria-describedby={ "chart-assets-sum-" + v }>
-						for i, t := range c.Ticks {
-							<line class={ "grid", templ.KV("axis", i == len(c.Ticks)-1) } x1="0" x2="100%" y1={ chartPx(t.Y) } y2={ chartPx(t.Y) }></line>
-						}
-						for _, s := range c.Segs {
-							<line class={ "series", templ.KV("games", c.Class == "games") } x1={ chartPct(s.X1) } x2={ chartPct(s.X2) } y1={ chartPx(s.Y1) } y2={ chartPx(s.Y2) }></line>
-						}
-						if c.Games != nil {
-							for _, s := range c.Games.Segs {
-								<line class="series games" x1={ chartPct(s.X1) } x2={ chartPct(s.X2) } y1={ chartPx(s.Y1) } y2={ chartPx(s.Y2) }></line>
-							}
-						}
-						for _, d := range c.Dots {
-							<circle class={ "dot", templ.KV("games", c.Class == "games") } cx={ d.XPos() } cy={ chartPx(d.Y) } r="5" data-tip={ d.Tip }></circle>
-						}
-						if c.Games != nil {
-							for _, d := range c.Games.Dots {
-								<circle class="dot games" cx={ d.XPos() } cy={ chartPx(d.Y) } r="5"></circle>
-							}
-						}
-						<text class="value" x={ chartPct(c.LastX) } y={ valueY(c) } text-anchor={ c.LastAnchor }>{ c.LastLabel }</text>
-						if c.Games != nil {
-							<text class="value" x={ chartPct(c.Games.LastX) } y={ endLabelY(c.Games.LastY, c.Games.LastBelow) } text-anchor={ c.Games.LastAnchor }>{ c.Games.LastLabel }</text>
-						}
-						for _, l := range c.XL {
-							<text class={ "xl", templ.KV("xl-wide", l.Wide) } x={ l.Pos() } y={ chartPx(chartHeight - 8) } text-anchor={ l.Anchor }>{ l.Text }</text>
-						}
-					</svg>
-				</div>
-			</div>
 			@listingNumbers(c)
 		}
 	</section>
+}
+
+// lineMarks is the inside of one line chart's SVG: gridlines, the line, its
+// markers, the title of a panel, the last value, and the dates when given. A
+// marker with a Link belongs to a stacked chart (data-i).
+templ lineMarks(c LineChart, xl []XLabel) {
+	for i, t := range c.Ticks {
+		<line class={ "grid", templ.KV("axis", i == len(c.Ticks)-1) } x1="0" x2="100%" y1={ chartPx(t.Y) } y2={ chartPx(t.Y) }></line>
+	}
+	for _, s := range c.Segs {
+		<line class={ "series", templ.KV("games", c.Class == "games") } x1={ chartPct(s.X1) } x2={ chartPct(s.X2) } y1={ chartPx(s.Y1) } y2={ chartPx(s.Y2) }></line>
+	}
+	for _, d := range c.Dots {
+		if d.Link >= 0 {
+			<circle class={ "dot", templ.KV("games", c.Class == "games"), templ.KV("dense", c.Dense) } cx={ d.XPos() } cy={ chartPx(d.Y) } r={ c.DotR() } data-tip={ d.Tip } data-when={ d.WhenAttr() } data-i={ d.LinkAttr() }></circle>
+		} else {
+			<circle class={ "dot", templ.KV("games", c.Class == "games"), templ.KV("dense", c.Dense) } cx={ d.XPos() } cy={ chartPx(d.Y) } r={ c.DotR() } data-tip={ d.Tip } data-when={ d.WhenAttr() }></circle>
+		}
+	}
+	if c.Title != "" {
+		<text class="ptitle" x="0" y="12">{ c.Title }</text>
+	}
+	<text class="value" x={ chartPct(c.LastX) } y={ valueY(c) } text-anchor={ c.LastAnchor }>{ c.LastLabel }</text>
+	for _, l := range xl {
+		<text class={ "xl", templ.KV("xl-wide", l.Wide) } x={ l.Pos() } y={ chartPx(c.SVGHeight() - 8) } text-anchor={ l.Anchor } data-when={ l.WhenAttr() } data-local-date={ l.Fmt }>{ l.Text }</text>
+	}
+}
+
+templ notRecorded() {
+	<span aria-hidden="true">–</span><span class="visually-hidden">not recorded</span>
 }
 
 templ searchesChart(s SearchSeries, v string) {
@@ -232,7 +266,7 @@ templ listingNumbers(c LineChart) {
 		<summary>Show the numbers</summary>
 		<div class="table-scroll" role="region" aria-label="Listings at each update, scrolls sideways" tabindex="0">
 			<table class="history-table">
-				<caption class="visually-hidden">Listings in the index at each update (UTC)</caption>
+				<caption class="visually-hidden">Listings in the index at each update <span data-local-note="(your time zone)">(UTC)</span></caption>
 				<thead>
 					<tr>
 						<th scope="col">Date</th>
@@ -244,7 +278,7 @@ templ listingNumbers(c LineChart) {
 				<tbody>
 					for _, r := range c.Rows {
 						<tr>
-							<th scope="row">{ r.Label }</th>
+							<th scope="row"><time datetime={ r.DateTime() } data-local-date>{ r.Label }</time></th>
 							<td class="num">{ r.Value }</td>
 							if len(c.Headers) > 1 {
 								<td class="num">

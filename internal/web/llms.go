@@ -29,6 +29,8 @@ Search matches titles, authors, descriptions, and tags at the same time and forg
 - [Search](` + templates.BaseURL + `/): the front page, with the search box and the most used tags.
 - [All Tags](` + templates.BaseURL + `/tags): every tag with at least ` + minListings + ` listings, from A to Z, each linking to its page.
 - [New](` + templates.BaseURL + `/new): the newest game assets itchgrep has found.
+- [Trends](` + templates.BaseURL + `/trends): the tags that grew the most, the tags on the most listings, and the new tags, compared week to week.
+- [How to Search](` + templates.BaseURL + `/help): examples and notes on words, phrases, tags, and filters.
 - [About](` + templates.BaseURL + `/about): what is indexed, how search works, and credits.
 - [Privacy](` + templates.BaseURL + `/privacy): what the server logs and what stays in the browser.
 - [Stats](` + templates.BaseURL + `/stats): how much of itch.io is indexed and how often the site is used.
@@ -44,7 +46,7 @@ Search matches titles, authors, descriptions, and tags at the same time and forg
 
 ## Access
 
-- Open to automated readers: /tag/ pages, /tags, /new, /about, /privacy, /stats, /feed, /sitemap.xml, and /robots.txt.
+- Open to automated readers: /tag/ pages, /tags, /trends, /help, /new, /about, /privacy, /stats, /feed, /sitemap.xml, and /robots.txt.
 - Searches at /?q= and the other query-string pages are checked for bots, and an automated client may get a challenge instead of results. Use a tag page or the feed to read listings, and link people to the search for anything else.
 - The site rate limits every client, so please keep to no more than a few requests a second.
 - The listing data is itch.io content. Link to the itch.io page for any listing you cite, and credit its creator.

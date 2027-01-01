@@ -186,6 +186,13 @@ func TestLineChartNamesTheYearOnlyWhenTheSpanNeedsIt(t *testing.T) {
 	assert.Equal(t, "Oct 2026", long.XL[len(long.XL)-1].Text)
 }
 
+func TestLineScaleStartsAtZeroWhenTheLowestIsUnderHalfTheHighest(t *testing.T) {
+	assert.Equal(t, 0.0, lineScale(92282, 838665, 2).Lo)
+	assert.Equal(t, 0.0, lineScale(0, 10, 2).Lo)
+	assert.Equal(t, 120000.0, lineScale(120000, 175834, 4).Lo, "a modest rise is zoomed, as before")
+	assert.Equal(t, 0.0, lineScale(5, 5, 2).Lo)
+}
+
 func TestHistoryPointsRunOldestFirst(t *testing.T) {
 	h := NewHistory([]models.CrawlRecord{{When: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Indexed: 1}, {When: time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC), Indexed: 2}})
 	pts := h.Points()

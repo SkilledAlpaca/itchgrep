@@ -638,7 +638,7 @@ func weeklyCheck(in checkInput, state storage.DailyState) *models.WeeklyCheck {
 			if ok && in.gamesIDs != nil && in.gamesIDs.has(id) {
 				gamesMatched++
 			}
-		} else {
+		} else if a.IsAsset() {
 			chk.AssetsAfter++
 		}
 		untagged := len(a.Tags) == 0

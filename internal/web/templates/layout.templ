@@ -20,6 +20,8 @@ const (
 	PageStats   Page = "stats"
 	PagePrivacy Page = "privacy"
 	PageTags    Page = "tags"
+	PageTrends  Page = "trends"
+	PageHelp    Page = "help"
 )
 
 // Shell is what the page frame needs to know that is not page content: the
@@ -194,6 +196,7 @@ templ LayoutHead(title string, head templ.Component, shell Shell, content templ.
 			<script src={ Asset("htmx.min.js") } defer></script>
 			<script src={ chromeAsset("toggle.js") } defer></script>
 			<script src={ Asset("app.js") } defer></script>
+			<script src={ Asset("collections.js") } defer></script>
 		</head>
 		<body>
 			<a class="ff-skip" href={ templ.SafeURL(shell.skipHref()) }>{ shell.skipLabel() }</a>

@@ -126,13 +126,39 @@ function formatLocalDate(when) {
 	return MONTH_NAMES[when.getMonth()] + ' ' + when.getDate() + ', ' + when.getFullYear();
 }
 
+// The Stats page uses the same rewrite for the dates of an index update, so one
+// update has one date everywhere on it. An element that cannot hold a datetime
+// attribute (an SVG label) says its instant in data-when, and its form in
+// data-local-date: "md" for "Dec 27", "my" for "Dec 2026", empty for the whole
+// date. A chart tip (data-tip with data-when) starts with its date and a colon.
+// A span with data-local-note holds a phrase about the dates that is only true
+// in UTC ("Dates are UTC."), and takes the phrase for the reader's zone.
+function formatLocalDateAs(when, form) {
+	if (form === 'md') return MONTH_NAMES[when.getMonth()] + ' ' + when.getDate();
+	if (form === 'my') return MONTH_NAMES[when.getMonth()] + ' ' + when.getFullYear();
+	return formatLocalDate(when);
+}
+
 function localizeDates(root) {
-	var nodes = root.querySelectorAll('time[data-local-date]');
+	var nodes = root.querySelectorAll('[data-local-date]');
 	for (var i = 0; i < nodes.length; i++) {
-		var when = new Date(nodes[i].getAttribute('datetime'));
+		var when = new Date(nodes[i].getAttribute('datetime') || nodes[i].getAttribute('data-when'));
 		if (isNaN(when.getTime())) continue;
-		var text = formatLocalDate(when);
+		var text = formatLocalDateAs(when, nodes[i].getAttribute('data-local-date'));
 		if (nodes[i].textContent !== text) nodes[i].textContent = text;
+	}
+	var tips = root.querySelectorAll('[data-tip][data-when]');
+	for (var j = 0; j < tips.length; j++) {
+		var at = new Date(tips[j].getAttribute('data-when'));
+		var tip = tips[j].getAttribute('data-tip');
+		var colon = tip.indexOf(': ');
+		if (isNaN(at.getTime()) || colon < 0) continue;
+		tips[j].setAttribute('data-tip', formatLocalDate(at) + tip.slice(colon));
+	}
+	var notes = root.querySelectorAll('[data-local-note]');
+	for (var k = 0; k < notes.length; k++) {
+		var note = notes[k].getAttribute('data-local-note');
+		if (notes[k].textContent !== note) notes[k].textContent = note;
 	}
 }
 
@@ -265,13 +291,22 @@ function cleanSavedEntry(key, raw) {
 
 // The same cap everywhere the list is read or written: the oldest go first, by
 // savedAt, so the list, the count in the nav and what is stored agree.
-function capSavedStore(store) {
+//
+// keepId names an entry that is never dropped: the one being saved. Entries kept
+// with a later savedAt than the clock now gives (the clock was set back, or the
+// list came from another device) sort after a new save, and would otherwise drop
+// the save that was just made.
+function capSavedStore(store, keepId) {
 	var ids = Object.keys(store);
-	if (ids.length <= SAVED_CAP) return store;
+	var excess = ids.length - SAVED_CAP;
+	if (excess <= 0) return store;
+	ids = ids.filter(function (id) {
+		return id !== keepId;
+	});
 	ids.sort(function (a, b) {
 		return store[a].savedAt - store[b].savedAt;
 	});
-	for (var i = 0; i < ids.length - SAVED_CAP; i++) {
+	for (var i = 0; i < excess && i < ids.length; i++) {
 		delete store[ids[i]];
 	}
 	return store;
@@ -300,10 +335,18 @@ function readSavedStore() {
 	return capSavedStore(store);
 }
 
+// The error of the last write that storage refused, null when the last write
+// went through or none was tried. The message for a save that did not stick
+// reads it (collections.js), so that a refusal of the list itself is not told as
+// a storage problem.
+var lastSavedWriteError = null;
+
 function writeSavedStore(store) {
+	lastSavedWriteError = null;
 	try {
 		window.localStorage.setItem(SAVED_KEY, JSON.stringify(store));
 	} catch (err) {
+		lastSavedWriteError = err || true;
 		// Storage disabled, full, or blocked by the browser - the toggle
 		// still updates on screen for this load, it just will not persist.
 	}
@@ -318,11 +361,12 @@ function isGameSaved(id) {
 // keys by the JS engine regardless of insertion order, so key order is not
 // insertion order and cannot be trusted to find the oldest entry.
 function saveGame(entry) {
+	lastSavedWriteError = null;
 	var store = readSavedStore();
 	var clean = cleanSavedEntry(String(entry.id), entry);
 	if (!clean) return;
 	store[clean.id] = clean;
-	writeSavedStore(capSavedStore(store));
+	writeSavedStore(capSavedStore(store, clean.id));
 }
 
 function unsaveGame(id) {
@@ -392,6 +436,8 @@ function renderSavedGrid() {
 	if (!grid || !template) return;
 
 	var store = readSavedStore();
+	// collections.js narrows the list to the collection being viewed.
+	if (window.itchgrepSavedView) store = window.itchgrepSavedView(store);
 	var entries = Object.keys(store).map(function (id) {
 		return store[id];
 	});
@@ -473,6 +519,8 @@ function fillSavedCard(card, entry) {
 	btn.setAttribute('data-thumb', entry.thumb || '');
 	btn.setAttribute('data-price', entry.price || '');
 	markSaveButton(btn, true);
+	var collect = card.querySelector('[data-collect-toggle]');
+	if (collect) collect.setAttribute('aria-label', 'Add ' + shownTitle(entry.title) + ' to a collection');
 
 	var link = card.querySelector('.asset-link');
 	var safeLink = safeHTTPURL(entry.link || '');
@@ -550,12 +598,12 @@ function hideUndo() {
 	if (text) text.textContent = '';
 }
 
-function showUndo(entry) {
+function showUndo(entry, alsoRemoved) {
 	var bar = document.getElementById('saved-undo');
 	if (!bar || !entry) return;
 	lastRemoved = entry;
 	var text = bar.querySelector('[data-undo-text]');
-	if (text) text.textContent = 'Removed \u201c' + shownTitle(entry.title) + '\u201d.';
+	if (text) text.textContent = 'Removed \u201c' + shownTitle(entry.title) + '\u201d.' + (alsoRemoved ? ' ' + alsoRemoved : '');
 	bar.hidden = false;
 	updateTop();
 }
@@ -565,6 +613,7 @@ function undoRemoval() {
 	if (!entry) return;
 	hideUndo();
 	saveGame(entry);
+	if (window.itchgrepRestoreSave) window.itchgrepRestoreSave(entry.id);
 	renderSavedGrid();
 	updateSavedCount();
 	var buttons = document.querySelectorAll('[data-saved-grid] [data-save-toggle]');
@@ -594,6 +643,10 @@ document.addEventListener('click', function (e) {
 		var removed = readSavedStore()[id];
 		unsaveGame(id);
 		markSaveButton(btn, false);
+		// A listing that is in collections leaves them with its save, and the
+		// visitor is told which (collections.js). On /saved the sentence joins
+		// the Undo bar below; elsewhere collections.js shows its own.
+		var alsoRemoved = window.itchgrepUnsaved ? window.itchgrepUnsaved(removed) : '';
 		// On /saved itself, unsaving is also "remove from this list" - the
 		// card just rendered is the only server-free record of the entry
 		// that existed, so leaving it on screen after unsaving would show a
@@ -613,7 +666,7 @@ document.addEventListener('click', function (e) {
 				}
 				card.remove();
 				refreshSavedEmptyState();
-				showUndo(removed);
+				showUndo(removed, alsoRemoved);
 				var target = sibling && sibling.querySelector('[data-save-toggle]');
 				if (!target) target = document.getElementById('saved-empty');
 				if (target) target.focus();
@@ -631,6 +684,13 @@ document.addEventListener('click', function (e) {
 			price: btn.getAttribute('data-price') || '',
 			savedAt: Date.now()
 		});
+		// The save swallows a full or refused store, so it is read back. A star
+		// that did not keep its listing stays off and says why (collections.js).
+		if (!isGameSaved(id)) {
+			markSaveButton(btn, false);
+			if (window.itchgrepSaveFailed) window.itchgrepSaveFailed();
+			return;
+		}
 		markSaveButton(btn, true);
 	}
 });
@@ -2312,9 +2372,29 @@ function chartHideNow() {
 	window.clearTimeout(chartHideTimer);
 	if (!chartTip) return;
 	chartTip.hidden = true;
-	if (chartCurrent && chartCurrent.marks[chartCurrent.index]) {
-		chartCurrent.marks[chartCurrent.index].classList.remove('is-active');
+	chartUnlight(chartCurrent);
+}
+
+// The marks of the chart that are lit: the one shown, and in a stacked chart the
+// marker of the same update on the other panel.
+function chartUnlight(state) {
+	if (!state || !state.lit) return;
+	for (var i = 0; i < state.lit.length; i++) state.lit[i].classList.remove('is-active');
+	state.lit = [];
+}
+
+function chartLight(state, mark, index) {
+	chartUnlight(state);
+	state.lit = [mark];
+	if (state.groups.length > 1) {
+		for (var g = 0; g < state.groups.length; g++) {
+			for (var i = 0; i < state.groups[g].length; i++) {
+				var other = state.groups[g][i];
+				if (other !== mark && other.getAttribute('data-i') === String(index)) state.lit.push(other);
+			}
+		}
 	}
+	for (var k = 0; k < state.lit.length; k++) state.lit[k].classList.add('is-active');
 }
 
 function chartHideSoon() {
@@ -2332,22 +2412,23 @@ function chartAnchor(mark) {
 	return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
 }
 
-function chartShow(state, index, speak) {
+// anchor is the mark the tip is placed on when that is not the mark of the
+// index: the pointer is over the games panel, and the tip is the update's.
+function chartShow(state, index, speak, anchor) {
 	var marks = state.marks;
 	if (index < 0) index = 0;
 	if (index > marks.length - 1) index = marks.length - 1;
 	window.clearTimeout(chartHideTimer);
-	if (chartCurrent && chartCurrent.marks[chartCurrent.index]) {
-		chartCurrent.marks[chartCurrent.index].classList.remove('is-active');
-	}
+	if (chartCurrent && chartCurrent !== state) chartUnlight(chartCurrent);
 	chartCurrent = state;
 	state.index = index;
 	var mark = marks[index];
 	var text = mark.getAttribute('data-tip');
-	mark.classList.add('is-active');
+	chartLight(state, anchor || mark, index);
+	state.anchor = anchor || null;
 	chartTip.textContent = text;
 	chartTip.hidden = false;
-	var at = chartAnchor(mark);
+	var at = chartAnchor(anchor || mark);
 	var w = chartTip.offsetWidth;
 	var h = chartTip.offsetHeight;
 	var left = Math.max(8, Math.min(window.innerWidth - w - 8, at.x - w / 2));
@@ -2359,14 +2440,14 @@ function chartShow(state, index, speak) {
 }
 
 function chartPlace() {
-	if (chartTip && !chartTip.hidden && chartCurrent) chartShow(chartCurrent, chartCurrent.index, false);
+	if (chartTip && !chartTip.hidden && chartCurrent) chartShow(chartCurrent, chartCurrent.index, false, chartCurrent.anchor);
 }
 
-function chartNearest(state, x) {
+function chartNearest(marks, x) {
 	var best = 0;
 	var bestDist = Infinity;
-	for (var i = 0; i < state.marks.length; i++) {
-		var box = state.marks[i].getBoundingClientRect();
+	for (var i = 0; i < marks.length; i++) {
+		var box = marks[i].getBoundingClientRect();
 		var dist = Math.abs(box.left + box.width / 2 - x);
 		if (dist < bestDist) {
 			bestDist = dist;
@@ -2390,20 +2471,51 @@ function chartKey(state, evt) {
 	chartShow(state, to >= 0 ? to : state.index + step, true);
 }
 
+// The panel the pointer is over, by height: the nearest when it is between them.
+function chartPanelAt(panels, y) {
+	var best = 0;
+	var bestDist = Infinity;
+	for (var i = 0; i < panels.length; i++) {
+		var box = panels[i].getBoundingClientRect();
+		var dist = y < box.top ? box.top - y : (y > box.bottom ? y - box.bottom : 0);
+		if (dist < bestDist) {
+			bestDist = dist;
+			best = i;
+		}
+	}
+	return best;
+}
+
 function setUpChart(plot) {
-	var marks = Array.prototype.slice.call(plot.querySelectorAll('[data-tip]'));
+	// A stacked chart has a panel for each line. The first holds a mark for every
+	// value, so the keyboard walks it alone; the pointer takes the nearest mark of
+	// the panel it is over, and a mark's data-i is the value it belongs to.
+	var panels = Array.prototype.slice.call(plot.querySelectorAll('[data-panel]'));
+	var groups = panels.map(function (p) { return Array.prototype.slice.call(p.querySelectorAll('[data-tip]')); });
+	if (!groups.length) groups = [Array.prototype.slice.call(plot.querySelectorAll('[data-tip]'))];
+	var marks = groups[0];
 	if (!marks.length) return;
-	var state = { plot: plot, marks: marks, index: marks.length - 1 };
-	var svg = plot.querySelector('svg');
+	var state = { plot: plot, marks: marks, groups: groups, lit: [], anchor: null, index: marks.length - 1 };
+	var svgs = plot.querySelectorAll('svg');
 	var section = plot.closest('.chart');
 	var sum = section ? section.querySelector('.chart-sum') : null;
-	if (svg) svg.setAttribute('aria-hidden', 'true');
+	for (var s = 0; s < svgs.length; s++) svgs[s].setAttribute('aria-hidden', 'true');
 	plot.tabIndex = 0;
 	plot.setAttribute('role', 'group');
 	plot.setAttribute('aria-roledescription', 'chart');
 	plot.setAttribute('aria-label', (plot.getAttribute('data-name') || 'Chart') + '. Use the left and right arrow keys to read each value.');
 	if (sum && sum.id) plot.setAttribute('aria-describedby', sum.id);
-	var move = function (evt) { chartShow(state, chartNearest(state, evt.clientX), false); };
+	var move = function (evt) {
+		var group = panels.length > 1 ? chartPanelAt(panels, evt.clientY) : 0;
+		var list = groups[group] && groups[group].length ? groups[group] : marks;
+		var near = chartNearest(list, evt.clientX);
+		if (list === marks) {
+			chartShow(state, near, false, null);
+			return;
+		}
+		var index = parseInt(list[near].getAttribute('data-i'), 10);
+		chartShow(state, isNaN(index) ? near : index, false, list[near]);
+	};
 	plot.addEventListener('pointermove', move);
 	plot.addEventListener('pointerdown', move);
 	plot.addEventListener('pointerleave', function (evt) {
@@ -2777,6 +2889,96 @@ if (window.matchMedia) {
 }
 document.addEventListener('DOMContentLoaded', function () {
 	startHint(null);
+});
+
+// Details and categories (ADR 0022): the More toggle of the catalog tabs and
+// the More filters toggle. Both only add or remove a class, so the markup the
+// server sent is the whole state, and a swapped-in page needs no setup.
+//
+// Each also closes on Escape (focus goes back to its toggle) and on a click
+// outside it. The More menu closes after a category is picked too; the picked
+// category's tab stays in view (the stylesheet never hides the active one).
+var morePicked = false;
+
+function setMoreTabs(toggle, open) {
+	toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+	var strip = toggle.closest('.catalog-tabs');
+	if (strip) strip.classList.toggle('is-open', open);
+}
+
+function setFilterPanel(toggle, show) {
+	toggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+	var panel = document.getElementById(toggle.getAttribute('data-toggle'));
+	if (panel) panel.classList.toggle('is-closed', !show);
+}
+
+// Closes every open More menu and More filters panel that the event is not
+// inside (all of them when inside is null). Returns the toggle of the first one
+// it closed.
+function closeOpenPanels(inside) {
+	var closed = null;
+	var toggles = document.querySelectorAll('[data-more-tabs][aria-expanded="true"], [data-toggle][aria-expanded="true"]');
+	for (var i = 0; i < toggles.length; i++) {
+		var tog = toggles[i];
+		var isMore = tog.hasAttribute('data-more-tabs');
+		var scope = isMore ? tog.closest('.catalog-tabs') : document.getElementById(tog.getAttribute('data-toggle'));
+		if (inside && (tog.contains(inside) || (scope && scope.contains(inside)))) continue;
+		if (isMore) setMoreTabs(tog, false);
+		else setFilterPanel(tog, false);
+		if (!closed) closed = tog;
+	}
+	return closed;
+}
+
+document.addEventListener('click', function (e) {
+	var more = e.target.closest && e.target.closest('[data-more-tabs]');
+	if (more) {
+		setMoreTabs(more, more.getAttribute('aria-expanded') !== 'true');
+		closeOpenPanels(more);
+		return;
+	}
+	var tog = e.target.closest && e.target.closest('[data-toggle]');
+	if (tog) {
+		setFilterPanel(tog, tog.getAttribute('aria-expanded') !== 'true');
+		closeOpenPanels(tog);
+		return;
+	}
+	morePicked = !!(e.target.closest && e.target.closest('.catalog-tabs .cat-extra'));
+	closeOpenPanels(e.target);
+});
+
+// A request that fails never settles, so the flag would stay up and close the
+// menu of some later, unrelated swap.
+document.addEventListener('htmx:responseError', function () {
+	morePicked = false;
+});
+document.addEventListener('htmx:sendError', function () {
+	morePicked = false;
+});
+
+// The swap that follows a picked category brings the strip back open (the server
+// marks it open while a category is in force); it is closed again.
+document.addEventListener('htmx:afterSettle', function () {
+	if (!morePicked) return;
+	morePicked = false;
+	var toggles = document.querySelectorAll('[data-more-tabs][aria-expanded="true"]');
+	for (var i = 0; i < toggles.length; i++) setMoreTabs(toggles[i], false);
+});
+
+document.addEventListener('keydown', function (e) {
+	if (e.key !== 'Escape' || e.defaultPrevented || !e.target.closest) return;
+	var at = e.target;
+	var toggles = document.querySelectorAll('[data-more-tabs][aria-expanded="true"], [data-toggle][aria-expanded="true"]');
+	for (var i = 0; i < toggles.length; i++) {
+		var tog = toggles[i];
+		var scope = tog.hasAttribute('data-more-tabs') ? tog.closest('.catalog-tabs') : document.getElementById(tog.getAttribute('data-toggle'));
+		if (!tog.contains(at) && !(scope && scope.contains(at))) continue;
+		e.preventDefault();
+		if (tog.hasAttribute('data-more-tabs')) setMoreTabs(tog, false);
+		else setFilterPanel(tog, false);
+		tog.focus();
+		return;
+	}
 });
 
 // The last statement, so that it is reached only when everything above ran

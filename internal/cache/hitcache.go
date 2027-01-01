@@ -120,6 +120,10 @@ func hitKey(opts SearchOptions) string {
 	field(opts.Author)
 	field(opts.resolvedKind())
 	field(opts.Like)
+	// Each detail filter on its own, so the same word in two filters is two keys.
+	for _, d := range [...]string{opts.Details.Platform, opts.Details.Engine, opts.Details.License, opts.Details.Session, opts.Details.Input, opts.Details.Language, opts.Details.Access} {
+		field(d)
+	}
 	field(strconv.FormatInt(opts.MinFirstSeen, 10))
 	// The two modes answer differently from the same words: a list that hides
 	// explicit listings must never be served to one that shows them, or the other

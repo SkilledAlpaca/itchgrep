@@ -204,7 +204,15 @@ func writeListings(dir string, assets AssetSource, pops []int64, rates money.Rat
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", listings.FileName, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ListingsBuildFileName), fmt.Appendf(nil, "%s %d\n", build, len(order)), 0o644); err != nil {
+	// A third word says a details file was written with this listings.dat, so the
+	// data service can tell one that has gone missing from one that never was. A
+	// build that does not know the word reads the first two and ignores it, and
+	// the files of a publish that wrote no details file never have it.
+	line := fmt.Sprintf("%s %d", build, len(order))
+	if _, err := os.Stat(filepath.Join(dir, listings.DetailsFileName)); err == nil {
+		line += " " + listingsHaveDetails
+	}
+	if err := os.WriteFile(filepath.Join(dir, ListingsBuildFileName), []byte(line+"\n"), 0o644); err != nil {
 		return fmt.Errorf("writing %s: %w", ListingsBuildFileName, err)
 	}
 	logging.Info("Wrote %s for %d listings", listings.FileName, len(order))
@@ -221,6 +229,22 @@ const ListingsBuildFileName = "listings.build"
 // listingsUnsupported is what the file holds for a list that listings.dat
 // cannot hold (see listings.ErrUnsupported).
 const listingsUnsupported = "unsupported"
+
+// listingsHaveDetails is the word listings.build holds after the count when a
+// details file was written beside listings.dat.
+const listingsHaveDetails = "details"
+
+// ListingsBuildHasDetails reports whether listings.build in dir says a details
+// file was written with the listings. A file with no such word, such as every one
+// written before details existed, says no.
+func ListingsBuildHasDetails(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, ListingsBuildFileName))
+	if err != nil {
+		return false
+	}
+	f := strings.Fields(string(raw))
+	return len(f) >= 3 && f[2] == listingsHaveDetails
+}
 
 // ErrListingsUnsupported is returned by ReadListingsBuild for an index built from
 // a list that listings.dat cannot hold: it has none on purpose.

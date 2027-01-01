@@ -127,6 +127,8 @@ type pageHandler interface {
 	HandleResults(w http.ResponseWriter, r *http.Request)
 	HandleResultsTags(w http.ResponseWriter, r *http.Request)
 	HandleTags(w http.ResponseWriter, r *http.Request)
+	HandleTrends(w http.ResponseWriter, r *http.Request)
+	HandleHelp(w http.ResponseWriter, r *http.Request)
 	HandleAbout(w http.ResponseWriter, r *http.Request)
 	HandlePrivacy(w http.ResponseWriter, r *http.Request)
 	HandleStats(w http.ResponseWriter, r *http.Request)
@@ -134,6 +136,8 @@ type pageHandler interface {
 	HandleFeed(w http.ResponseWriter, r *http.Request)
 	HandleTag(w http.ResponseWriter, r *http.Request)
 	HandleSaved(w http.ResponseWriter, r *http.Request)
+	HandleShared(w http.ResponseWriter, r *http.Request)
+	HandleSharedListings(w http.ResponseWriter, r *http.Request)
 	HandleSitemap(w http.ResponseWriter, r *http.Request)
 	HandleReadyz(w http.ResponseWriter, r *http.Request)
 	HandleNotFound(w http.ResponseWriter, r *http.Request)
@@ -227,6 +231,18 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 		// does not change.
 		r.Get("/tags", h.HandleTags)
 		r.Head("/tags", h.HandleTags)
+		// Pages like /tags: they are not searches, so /stats counts them under
+		// "other" and its bucket list does not change.
+		r.Get("/trends", h.HandleTrends)
+		r.Head("/trends", h.HandleTrends)
+		r.Get("/help", h.HandleHelp)
+		r.Head("/help", h.HandleHelp)
+		// A shared collection: the shell a share link opens, and the one POST that
+		// turns the ids in the link into cards. Outside the marker group like
+		// /tags: neither is a search, so /stats counts them under "other".
+		r.Get("/shared", h.HandleShared)
+		r.Head("/shared", h.HandleShared)
+		r.Post("/shared/listings", h.HandleSharedListings)
 		r.Get("/opensearch.xml", web.HandleOpenSearch)
 		r.Head("/opensearch.xml", web.HandleOpenSearch)
 		// NotFound set from inside this group, not at the root: chi.Mux.NotFound

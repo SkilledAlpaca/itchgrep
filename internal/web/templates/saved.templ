@@ -5,7 +5,9 @@ package templates
 // server to begin with - see AssetCard's save button. The handler therefore
 // has nothing to look up: the grid starts empty, and a <template> skeleton
 // plus app.js are what turn it into cards, from localStorage, in the browser
-// that saved them.
+// that saved them. Collections (collections.js) are drawn over the same grid:
+// they fill the tabs and the heading above it and choose which saved listings
+// the grid shows.
 //
 // This is the one page on the site that requires scripting. Every other page
 // here works with it off by design; a saved list kept off the server has
@@ -15,8 +17,10 @@ templ SavedPage() {
 	<div class="prose">
 		<h1 class="page-title">Saved</h1>
 		<p>
-			Saves never leave this browser: nothing is sent to itchgrep,
-			logged, or synced, and clearing site data clears the list.
+			Your saved listings and collections are kept in this browser.
+			Saving them, or putting them in collections, sends nothing to
+			itchgrep. They aren’t synced to other devices, and clearing site
+			data clears them.
 		</p>
 	</div>
 	<noscript>
@@ -29,15 +33,60 @@ templ SavedPage() {
 			</p>
 		</div>
 	</noscript>
-	// The live region is in the markup from the start and only its content
-	// changes, which is what makes assistive technology announce it. The bar
-	// sticks to the top of the viewport while the list scrolls, and sits
-	// before the list in the tab order so Undo is the first thing a keyboard
-	// user reaches after removing a card.
+	// The tabs, the heading and the share box are filled in by collections.js,
+	// and stay hidden until it has something to put in them.
+	<div class="coll-tabs" data-coll-tabs hidden>
+		<div class="catalog-tabs has-counts" role="group" aria-label="Collections" data-coll-tablist></div>
+	</div>
+	<form class="coll-form" data-coll-new-form hidden>
+		<label class="visually-hidden" for="coll-new-name">New collection name</label>
+		<input id="coll-new-name" type="text" maxlength="60" autocomplete="off" placeholder="Collection name" data-coll-new-input/>
+		<button type="submit" class="btn sm">Create</button>
+		<button type="button" class="btn alt sm" data-coll-cancel>Cancel</button>
+	</form>
+	// Present from the start and only its content changes, so assistive
+	// technology announces what a collection action did.
+	<div class="visually-hidden" role="status" data-coll-live></div>
+	<div class="notice coll-notice" data-coll-notice hidden>
+		<p></p>
+	</div>
+	<div class="coll-head" data-coll-head hidden>
+		<h2 tabindex="-1" data-coll-name></h2>
+		<div class="coll-actions">
+			<button type="button" class="text-btn" aria-expanded="false" aria-controls="share-panel" data-coll-share>Share link</button>
+			<button type="button" class="text-btn" data-coll-rename>Rename</button>
+			<button type="button" class="text-btn" data-coll-delete>Delete</button>
+		</div>
+	</div>
+	<form class="coll-form" data-coll-rename-form hidden>
+		<label class="visually-hidden" for="coll-rename-name">Collection name</label>
+		<input id="coll-rename-name" type="text" maxlength="60" autocomplete="off" data-coll-rename-input/>
+		<button type="submit" class="btn sm">Save</button>
+		<button type="button" class="btn alt sm" data-coll-cancel>Cancel</button>
+	</form>
+	<p class="coll-meta" data-coll-meta hidden></p>
+	<section class="panel follow-panel" id="share-panel" aria-labelledby="share-h" data-coll-share-panel hidden>
+		<h3 id="share-h" data-coll-share-title>Share Link</h3>
+		<p data-coll-share-text></p>
+		<div class="copy-row">
+			<label class="visually-hidden" for="share-url">Share link</label>
+			<input id="share-url" type="text" readonly data-coll-share-url/>
+			<button type="button" class="btn sm" data-coll-copy>Copy link</button>
+		</div>
+		<p class="copy-status" data-coll-copy-status></p>
+		<p class="small">The list is in the part of the link after the #, which browsers don’t send when they open a page.</p>
+	</section>
+	// The bar sticks to the top of the viewport while the list scrolls, and
+	// sits before the list in the tab order so Undo is the first thing a
+	// keyboard user reaches after removing a card or deleting a collection.
 	<div class="undo-live" role="status">
 		<div id="saved-undo" class="undo" hidden>
 			<span data-undo-text></span>
 			<button type="button" class="btn sm undo-button" data-undo>Undo</button>
+		</div>
+		<div class="undo" hidden data-coll-undo>
+			<span data-coll-undo-text></span>
+			<button type="button" class="btn sm undo-button" data-coll-undo-button>Undo</button>
 		</div>
 	</div>
 	// The cards are h3, so the list needs the h2 between them and the page's
@@ -48,18 +97,31 @@ templ SavedPage() {
 		<div id="asset-list" class="asset-grid" data-saved-grid>
 			<div id="saved-empty" class="notice" tabindex="-1" hidden>
 				<h2>Nothing saved yet.</h2>
-				<p>Select ☆ on any result to keep it here.</p>
+				<p>Select ☆ on any result to keep it here. Use the folder button to put it in a collection.</p>
 			</div>
 		</div>
 	</div>
+	<div class="coll-privacy">
+		<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.75"></circle><path d="M12 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path><circle cx="12" cy="7.5" r="1.25" fill="currentColor"></circle></svg>
+		<p>A share link holds the name and listing ids after the #, which your browser doesn’t send. When someone opens the link, their browser sends those ids to itchgrep to get the listings. itchgrep doesn’t log or keep them. There are no accounts and no tracking.</p>
+	</div>
 	<template id="saved-card-template">
 		<article class="asset">
-			<button
-				type="button"
-				class="asset-save js-only"
-				data-save-toggle
-				aria-pressed="true"
-			>★</button>
+			<div class="asset-tools">
+				<button
+					type="button"
+					class="asset-collect js-only"
+					data-collect-toggle
+					aria-haspopup="true"
+					aria-expanded="false"
+				>@collectIcon()</button>
+				<button
+					type="button"
+					class="asset-save js-only"
+					data-save-toggle
+					aria-pressed="true"
+				>★</button>
+			</div>
 			<a class="asset-link" target="_blank" rel="noopener">
 				<div class="asset-cover">
 					<span class="asset-cover-empty" aria-hidden="true">No preview</span>

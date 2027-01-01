@@ -1,0 +1,41 @@
+package templates
+
+// noResultsTips is the advice on an empty page that is not about explicit
+// listings or a similarity list: what to change in the search, the tags close to
+// the words typed, and the way to the full guide. The tag grid is the one the
+// tag list uses, so it lays out the same at every width. A search with no words
+// and no filter has nothing to advise and says so.
+templ noResultsTips(f Filters, r Results) {
+	if f.Query == "" && !narrowedBeyondTab(f) {
+		<p>There is nothing to show yet.</p>
+	} else {
+		<p>Here are some ways to find more.</p>
+		<ul class="tip-list">
+			if f.Query != "" {
+				<li><span><strong>Check the spelling.</strong> Small typos are fine, but not every one.</span></li>
+				<li><span><strong>Use fewer or broader words.</strong> Every word has to match. Put words in quotation marks to match them as a phrase.</span></li>
+			}
+			if narrowedBeyondTab(f) {
+				<li>
+					<span><strong>Remove a filter.</strong> Every filter narrows the results. Try removing one.</span>
+					@control("clear-filters", f.Cleared(), "Clear filters")
+				</li>
+			}
+			if len(r.TagSuggestions) > 0 {
+				<li><span><strong>Try a tag.</strong> These tags are close to your words:</span></li>
+			}
+		</ul>
+		if len(r.TagSuggestions) > 0 {
+			<ul class="tag-grid">
+				for _, s := range r.TagSuggestions {
+					<li class="tag-row">
+						<a class="tag-pick" href={ templ.SafeURL("/tag/" + s.Slug) }>
+							@tagLabel(TagName(s.Slug), s.Count)
+						</a>
+					</li>
+				}
+			</ul>
+		}
+		<p><a class="help-more" href={ templ.SafeURL(GuidePath) }>Read the full search guide</a></p>
+	}
+}

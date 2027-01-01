@@ -75,15 +75,42 @@ type Asset struct {
 	FirstSeen time.Time
 
 	// Kind says which itch.io catalog this entry came from: a game asset pack
-	// (KindAssets) or a game itself (KindGames). Empty means the entry
-	// predates the field and is an asset - every entry indexed before games
-	// were crawled came from the asset catalog.
+	// (KindAssets), a game itself (KindGames), or one of the more categories
+	// (MoreKinds: tools, books, comics, soundtracks, physical games, game mods;
+	// ADR 0022). Empty means the entry predates the field and is an asset - every
+	// entry indexed before games were crawled came from the asset catalog.
 	Kind string
 
 	// Genre is itch.io's own genre label for a game ("Visual Novel", "Action",
 	// ...), read from the browse cell. Empty for assets and for games whose
 	// cell carried no genre.
 	Genre string
+
+	// The details of the listing's own page (ADR 0020, 0022), published from the
+	// catalog and carried through every later publish. All are omitted when empty,
+	// so a listing without them is the same bytes as before, and an older build
+	// ignores them. Details.go says how each is normalized.
+	//
+	// Score is the average rating in tenths (1 to 50) and Ratings the count of
+	// ratings; the card shows them only when both are known. Platforms, Inputs,
+	// Languages and Access hold the slugs of the vocabularies in details.go;
+	// Session is one slug; Engines and Licenses hold cleaned names.
+	Score     int      `json:",omitempty"`
+	Ratings   int      `json:",omitempty"`
+	Platforms []string `json:",omitempty"`
+	Engines   []string `json:",omitempty"`
+	Licenses  []string `json:",omitempty"`
+	Session   string   `json:",omitempty"`
+	Inputs    []string `json:",omitempty"`
+	Languages []string `json:",omitempty"`
+	Access    []string `json:",omitempty"`
+	// Dated is the one date known for the listing, as a day count from
+	// 1970-01-01 UTC: the page's Published date, else its Released date, else the
+	// day a browse read found it. Zero when none is known. It is never a guess and
+	// never later than the publish that wrote it. It is not FirstSeen, which games
+	// do not keep (see ADR 0017), and nothing about /new or the recency rank reads
+	// it. models.SortDated is the search option that uses it.
+	Dated int `json:",omitempty"`
 }
 
 // The values Kind takes, and the values the ?kind= parameter accepts. They
@@ -234,6 +261,12 @@ const (
 // beside the rest of the vocabulary because the same resolvedSort/sortOrder
 // machinery in internal/cache implements it.
 const SortNew = "new"
+
+// SortGems is the hidden gems ordering (ADR 0022): listings that pass IsGem,
+// best first by GemWeight. It is offered only when the dataset has enough scored
+// listings (listings.DetailColumns), and a request for it against one that has
+// not shows the default order.
+const SortGems = "gems"
 
 // SortSimilar orders a ?like= list by how much its listings resemble the source:
 // the default while a similarity filter is on, and only then. A request for it

@@ -38,7 +38,7 @@ func first(re *regexp.Regexp, body string) string {
 func TestEveryIndexablePageHasItsOwnTitleDescriptionAndCanonical(t *testing.T) {
 	r, _ := seoRouter(t)
 	titles, descriptions := map[string]string{}, map[string]string{}
-	for _, path := range []string{"/", "/tags", "/new", "/about", "/privacy", "/stats", "/tag/pixel-art", "/tag/at-limit", "/tag/only-games"} {
+	for _, path := range []string{"/", "/tags", "/new", "/about", "/privacy", "/stats", "/trends", "/help", "/tag/pixel-art", "/tag/at-limit", "/tag/only-games"} {
 		w := get(t, r, path)
 		require.Equal(t, http.StatusOK, w.Code, path)
 		body := w.Body.String()

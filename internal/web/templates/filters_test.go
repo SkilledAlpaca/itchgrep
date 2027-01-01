@@ -167,6 +167,14 @@ func TestLikeJoinsTheCanonicalParameterOrder(t *testing.T) {
 	assert.Equal(t, "/?like=42&q=tiles&tags=2d", f.ShareURL())
 }
 
+func TestASimilarityListIsNarrowedByADetailFilterOrTheGemsSort(t *testing.T) {
+	assert.False(t, Filters{Like: "42"}.LikeNarrowed())
+	assert.True(t, Filters{Like: "42", Details: models.DetailFilter{Engine: "godot"}}.LikeNarrowed())
+	assert.True(t, Filters{Like: "42", Sort: models.SortGems}.LikeNarrowed())
+	assert.False(t, Filters{Like: "42", Sort: models.SortSimilar}.LikeNarrowed())
+	assert.False(t, Filters{Details: models.DetailFilter{Engine: "godot"}}.LikeNarrowed(), "no similarity list, nothing to narrow")
+}
+
 func TestWithLikeStartsANewListInTheSourcesCatalog(t *testing.T) {
 	f := Filters{Query: "tiles", Author: "ana", Price: models.PricingFree, Currency: "EUR", Sort: models.SortTitle, Kind: models.KindAssets, Like: "7", AllTags: true}.WithTag("2d").WithNotTag("3d")
 	next := f.WithLike("42", models.KindGames)

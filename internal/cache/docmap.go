@@ -266,7 +266,12 @@ func (t *topHits) worse(a, b hit) bool {
 	if t.byScore && a.score != b.score {
 		return a.score < b.score
 	}
-	return a.rank > b.rank
+	if a.rank != b.rank {
+		return a.rank > b.rank
+	}
+	// The same rank (a tie in the hidden gems ordering) is told apart by position,
+	// so the same request gives the same page every time.
+	return a.pos > b.pos
 }
 func (t *topHits) Len() int           { return len(t.h) }
 func (t *topHits) Less(i, j int) bool { return t.worse(t.h[i], t.h[j]) }
@@ -301,8 +306,8 @@ type collected struct {
 // when empty) are ranked, counted in total and have their tags counted. So one
 // search answers for the tab it is on and for the others.
 type catalogSplit struct {
-	only          string
-	assets, games int64
+	only string
+	n    [models.NumKinds]int64
 }
 
 // rankKind is the index into docMap.rank for a sort.
@@ -335,9 +340,21 @@ func rankKind(sortKey string) int {
 // bleve's collector calls for each match. That collector reads the sort keys
 // and tags of every match from the index (a doc value read per match, the cost
 // this avoids) and has no use for them here.
-func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like *simList, k int, wantTags bool, split *catalogSplit, hide bool) (collected, error) {
+func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like *simList, k int, wantTags bool, split *catalogSplit, hide bool, post *detailPred) (collected, error) {
 	e, dm := v.eng, v.docs
+	if post != nil && post.none {
+		// An engine, license or other choice that nothing in the data has matches
+		// no listing, whatever the text says: no search is run, and every count is
+		// the zero the pass would have found.
+		var out collected
+		if wantTags {
+			out.counts = make([]int32, len(e.tagSlugs))
+		}
+		return out, nil
+	}
 	rank := dm.rank[rankKind(sortKey)]
+	byGems := sortKey == models.SortGems
+	byDated := sortKey == models.SortDated
 	// The likeness is a ranking of the similarity list alone, so it is read from
 	// the list rather than from the ordering every asset has.
 	byLikeness := sortKey == models.SortSimilar && like != nil
@@ -368,6 +385,9 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 				out.dropped++
 				return nil
 			}
+			if post != nil && !post.ok(e, int(p)) {
+				return nil
+			}
 			x := e.isExplicit(int(p))
 			if split != nil {
 				if x && hide {
@@ -376,11 +396,7 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 					}
 					return nil
 				}
-				if e.kind[p] == models.KindGames {
-					split.games++
-				} else {
-					split.assets++
-				}
+				split.n[e.kindNo[p]]++
 				if split.only != "" && e.kind[p] != split.only {
 					return nil
 				}
@@ -388,6 +404,8 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 			} else if x && hide {
 				out.explicit++
 				return nil
+			} else if post != nil {
+				out.total++
 			}
 			if x {
 				out.explicit++
@@ -403,6 +421,12 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 			h := hit{score: score, rank: rank[p], pos: p}
 			if byLikeness {
 				h.rank = like.rankOf(p)
+			}
+			if byGems {
+				h.rank = e.gemRank(p)
+			}
+			if byDated {
+				h.rank = e.datedRank(p)
 			}
 			if len(top.h) < k {
 				heap.Push(top, h)
@@ -421,7 +445,7 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 		}
 		return collected{}, err
 	}
-	if split == nil {
+	if split == nil && post == nil {
 		// Hidden matches are in the index's total and not in the answer.
 		out.total = int64(res.Total)
 		if hide {
@@ -469,6 +493,47 @@ func (v *view) countMatches(ctx context.Context, q query.Query, hide bool) (int6
 		return 0, err
 	}
 	return int64(res.Total) - hidden, nil
+}
+
+// countKinds is how many matches of q each catalog holds, in one search that
+// ranks nothing: the tab counts of a request whose answer did not count them. An
+// explicit match is left out when hide is set, and a match that fails post is
+// not counted.
+//
+// dropped is how many matches have no asset behind them, which no catalog can be
+// told for.
+func (v *view) countKinds(ctx context.Context, q query.Query, hide bool, post *detailPred) (n [models.NumKinds]int64, dropped int, err error) {
+	e, dm := v.eng, v.docs
+	if post != nil && post.none {
+		return n, 0, nil // see collect: nothing matches, so no search is run
+	}
+	maker := search.MakeDocumentMatchHandler(func(sc *search.SearchContext) (search.DocumentMatchHandler, bool, error) {
+		return func(d *search.DocumentMatch) error {
+			if d == nil {
+				return nil
+			}
+			id, err := docNumber(d.IndexInternalID)
+			sc.DocumentMatchPool.Put(d)
+			if err != nil {
+				return err
+			}
+			if id >= uint64(len(dm.pos)) {
+				return errNoDocument
+			}
+			p := dm.pos[id]
+			if p < 0 {
+				dropped++
+				return nil
+			}
+			if (post != nil && !post.ok(e, int(p))) || (hide && e.isExplicit(int(p))) {
+				return nil
+			}
+			n[e.kindNo[p]]++
+			return nil
+		}, false, nil
+	})
+	_, err = v.indexSearch(context.WithValue(ctx, search.MakeDocumentMatchHandlerKey, maker), bleve.NewSearchRequestOptions(q, 0, 0, false))
+	return n, dropped, err
 }
 
 // countMapped is how many assets have a document.

@@ -16,7 +16,7 @@ import (
 
 func TestLiveRoutesAreNeverProbes(t *testing.T) {
 	for _, path := range []string{
-		"/", "/results", "/about", "/privacy", "/stats", "/new", "/feed", "/saved",
+		"/", "/results", "/about", "/privacy", "/stats", "/new", "/feed", "/saved", "/tags", "/trends", "/shared", "/help",
 		"/sitemap.xml", "/opensearch.xml", "/robots.txt", "/favicon.ico",
 		"/healthz", "/readyz",
 		"/static/app.css", "/static/app.0123456789ab.css", "/static/htmx.min.0123456789ab.js",

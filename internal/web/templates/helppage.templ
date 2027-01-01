@@ -1,0 +1,114 @@
+package templates
+
+// GuidePage is /help: examples that run, what each filter does, common
+// questions, and the shortcuts. It uses the About page's row layout, so it needs
+// no script: the examples are links, and the questions are native <details>.
+templ GuidePage(d GuideData) {
+	<div class="help-page">
+		<h1 class="page-title">How to Search</h1>
+		<p class="about-lede">Type what you want and press Search. These examples and notes cover the rest.</p>
+		<ul class="help-jumps">
+			<li><a href="#h-examples">Examples</a></li>
+			<li><a href="#h-filters">Filters</a></li>
+			<li><a href="#h-faq">Questions</a></li>
+			<li><a href="#h-keys">Shortcuts</a></li>
+		</ul>
+		<section class="about-row" aria-labelledby="h-examples">
+			<h2 id="h-examples">Examples</h2>
+			<div class="about-text">
+				<p>Choose an example to run that search.</p>
+				<ul class="guide-list">
+					for _, ex := range GuideExamples() {
+						<li>
+							<a class="help-ex" href={ templ.SafeURL(ex.Href()) }>
+								<code>
+									for _, part := range ex.Parts {
+										if part.Mark {
+											<i>{ part.Text }</i>
+										} else {
+											{ part.Text }
+										}
+									}
+								</code>
+								<span class="arrow" aria-hidden="true">→</span>
+								<span class="visually-hidden">Search for this</span>
+							</a>
+							<span class="help-says">{ ex.Text }</span>
+						</li>
+					}
+				</ul>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="h-filters">
+			<h2 id="h-filters">What Each Filter Does</h2>
+			<div class="about-text">
+				<dl class="guide-terms">
+					for _, term := range GuideFilters(d) {
+						<div>
+							<dt>{ term.Term }</dt>
+							<dd>{ term.Text }</dd>
+						</div>
+					}
+				</dl>
+			</div>
+		</section>
+		<section class="about-row faq" aria-labelledby="h-faq">
+			<h2 id="h-faq">Common Questions</h2>
+			<div class="about-text">
+				<details>
+					<summary>Why can’t I find a game I know exists?</summary>
+					<div class="answer">
+						<p>itchgrep holds a large share of itch.io’s assets and a growing share of its games. A new or very small listing may not be here yet. Look for it on itch.io.</p>
+					</div>
+				</details>
+				<details>
+					<summary>Why do I see results that don’t have all my words?</summary>
+					<div class="answer">
+						<p>When no listing has every word, itchgrep shows listings that match any word, and says so above the results. Use fewer words, or put a phrase in quotation marks.</p>
+					</div>
+				</details>
+				<details>
+					<summary>Can I leave a word out?</summary>
+					<div class="answer">
+						<p>Not for words. You can hide a tag with -#, such as -#horror.</p>
+					</div>
+				</details>
+				<details>
+					<summary>Why are some results missing?</summary>
+					<div class="answer">
+						<p>Listings with an explicit tag are hidden until you choose Show. Listings removed from itch.io can stay in the index for up to a week, until the next update.</p>
+					</div>
+				</details>
+				<details>
+					<summary>What does Follow this search do?</summary>
+					<div class="answer">
+						<p>It gives you the address of an RSS feed for the search you are looking at. Paste it into a feed reader, an app that checks sites for you, to see new listings that match without coming back to look. The feed follows the same filters as the search: its words, tags, price, and the rest.</p>
+					</div>
+				</details>
+				<details>
+					<summary>What are collections?</summary>
+					<div class="answer">
+						<p>A collection is a named group of saved listings. Select the folder button on a result to put it in one. Your collections are on the <a href="/saved">Saved</a> page, where Share link makes a link anyone can open to see the same listings. Collections stay in your browser, and a share link holds the listing ids, so nothing is stored on itchgrep.</p>
+					</div>
+				</details>
+				<details>
+					<summary>Are my searches saved?</summary>
+					<div class="answer">
+						<p>The words you type are never logged, and there are no accounts to save them to. The tags and filters you choose can appear in the server logs, which are deleted after about a month. Saved listings stay in your browser. See the <a href="/privacy">privacy policy</a>.</p>
+					</div>
+				</details>
+			</div>
+		</section>
+		<section class="about-row" aria-labelledby="h-keys">
+			<h2 id="h-keys">Shortcuts</h2>
+			<div class="about-text">
+				<p>These work on pages with a search box.</p>
+				<ul class="tip-list">
+					<li><span><kbd>Shift</kbd> + <kbd>/</kbd> opens the short guide.</span></li>
+					<li><span><kbd data-mod-key>Ctrl</kbd> + <kbd>F</kbd> goes to the search box. Press it again to find on the page.</span></li>
+					<li><span>The infinity button above the results turns infinite scroll on or off.</span></li>
+				</ul>
+			</div>
+		</section>
+	</div>
+}

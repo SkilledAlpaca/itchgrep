@@ -24,21 +24,50 @@ import (
 // cleanAuthors' rule on its way in.
 type listWriter struct {
 	w *storage.AssetFileWriter
+	// details are the page details every listing takes on its way in (ADR 0022).
+	details *storage.DetailTable
+	// released says the writer has let go of the details table.
+	released bool
+	// run is the publish the details table belongs to.
+	run *spool.Run
+	// catalogErr is why the catalog's details are not in the table, nil when they
+	// are. It stays after release, so a publish that needs the catalog can ask at
+	// any time.
+	catalogErr error
 }
 
 func newListWriter(run *spool.Run, name string) (*listWriter, error) {
-	w, err := storage.NewAssetFileWriter(run.Path(name))
+	details, catalogErr, err := detailsFor(run)
 	if err != nil {
 		return nil, err
 	}
-	return &listWriter{w: w}, nil
+	w, err := storage.NewAssetFileWriter(run.Path(name))
+	if err != nil {
+		releaseDetails(run)
+		return nil, err
+	}
+	return &listWriter{w: w, details: details, run: run, catalogErr: catalogErr}, nil
 }
 
-// add writes a, with the author replaced as cleanAuthors replaces it, and leaves
-// a as it was given.
+// release lets go of the details table, once. The list is finished or dropped, so
+// no listing is added after it, and the table does not stay in memory through the
+// index build.
+func (l *listWriter) release() {
+	if !l.released {
+		l.released = true
+		l.details = nil
+		releaseDetails(l.run)
+	}
+}
+
+// add writes a, with the author replaced as cleanAuthors replaces it and the
+// page details the publish knows for it, and leaves a as it was given.
 func (l *listWriter) add(a *models.Asset) error {
 	c := *a
 	c.Author = fetcher.SafeAuthor(c.Author, c.Link)
+	if id, ok := numericID(c.GameId); ok {
+		l.details.Apply(id, &c)
+	}
 	return l.w.Add(&c)
 }
 
@@ -48,11 +77,17 @@ func (l *listWriter) addRaw(a *models.Asset) error { return l.w.Add(a) }
 func (l *listWriter) Len() int { return l.w.Len() }
 
 // finish ends the file and opens it for reading.
-func (l *listWriter) finish() (*storage.AssetFile, error) { return l.w.Finish() }
+func (l *listWriter) finish() (*storage.AssetFile, error) {
+	defer l.release()
+	return l.w.Finish()
+}
 
 // abort drops the file. It is for the failure paths: the run's folder is removed
 // anyway, and this closes the handle first.
-func (l *listWriter) abort() { l.w.Abort() }
+func (l *listWriter) abort() {
+	l.release()
+	l.w.Abort()
+}
 
 // publishedBytes is the size of the published assets.json, which is what the
 // estimate of the space a publish needs starts from. Zero when there is none.
@@ -119,6 +154,10 @@ type publishedSummary struct {
 	nAssets   int
 	nRanked   int
 	nScanned  int
+	// nMore is how many listings of each of models.MoreKinds are published, in
+	// that order. They are not copied: a publish adds the categories as
+	// carryCategories or catalogCategories say.
+	nMore [models.NumKinds - 2]int
 }
 
 // copyPublishedAssets reads the published assets.json once. The assets are
@@ -134,7 +173,9 @@ func copyPublishedAssets(assets, ranked *listWriter) (publishedSummary, error) {
 	}
 	err := storage.StreamAssets(func(a *models.Asset) error {
 		switch {
-		case a.KindOrAsset() != models.KindGames:
+		case a.IsMore():
+			sum.nMore[models.KindIndex(a.Kind)-2]++
+		case a.IsAsset():
 			sum.nAssets++
 			sum.assetIDs[a.GameId] = struct{}{}
 			return assets.add(a)
@@ -244,6 +285,9 @@ func readPreviousSnapshotWith(light bool) (previousSnapshot, error) {
 			}
 			return nil
 		}
+		if a.IsMore() {
+			return nil
+		}
 		kept := models.Asset{GameId: a.GameId, FirstSeen: a.FirstSeen, Kind: a.Kind}
 		if light {
 			kept.Link, kept.InvRecency = a.Link, a.InvRecency
@@ -259,7 +303,7 @@ func readPreviousSnapshotWith(light bool) (previousSnapshot, error) {
 func hasPublishedAssets() bool {
 	found := false
 	_ = storage.StreamAssets(func(a *models.Asset) error {
-		if a.KindOrAsset() != models.KindGames {
+		if a.IsAsset() {
 			found = true
 			return errStopStream
 		}

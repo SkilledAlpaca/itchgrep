@@ -29,6 +29,32 @@ const (
 	FlagGames = 1 << 1 // Asset.KindOrAsset() is models.KindGames
 )
 
+// The catalog of a listing in one of the six more categories is kept in the
+// three bits above the two flags: the position of the category in
+// models.MoreKinds, plus one (ADR 0022). Zero is a game asset or, with FlagGames,
+// a game. A build from before the categories reads only the two flags above and
+// takes such a listing for an asset, which is why the categories are removed
+// (catalog-publish -remove-scanned) before going back to it.
+const flagKindShift = 2
+
+func moreKindBits(kind string) uint8 {
+	if i := models.KindIndex(kind); i >= 2 {
+		return uint8(i-1) << flagKindShift
+	}
+	return 0
+}
+
+// KindOfFlags is the catalog a listing's flags name.
+func KindOfFlags(f uint8) string {
+	if f&FlagGames != 0 {
+		return models.KindGames
+	}
+	if v := int(f>>flagKindShift) & 7; v >= 1 && v <= len(models.MoreKinds) {
+		return models.MoreKinds[v-1]
+	}
+	return models.KindAssets
+}
+
 // Columns is what the engine reads about every listing, one entry per listing
 // in popularity order: the position of a listing is its number everywhere.
 type Columns struct {
@@ -62,6 +88,10 @@ type Columns struct {
 	TagSlugs []string
 	TagOff   []int32
 	TagList  []uint32
+
+	// Details are the columns of the page details, nil when no listing has any or
+	// the details file was not usable.
+	Details *DetailColumns
 }
 
 // AuthorKey is the key of the keyed hash that turns a folded author name into

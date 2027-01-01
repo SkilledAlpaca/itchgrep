@@ -80,7 +80,7 @@ func TestHistorySectionRendersRowsNewestFirstWithDeltas(t *testing.T) {
 	html := render(t, StatsPage(NewTraffic(metrics.Snapshot{}, time.Now()), history, Coverage{}, Freshness{}))
 
 	assert.Contains(t, html, "Recent Updates")
-	assert.Contains(t, html, `<th scope="row">Aug 29, 2026</th><td class="num">96,903</td><td class="num">+1,204</td>`,
+	assert.Contains(t, html, `<th scope="row"><time datetime="2026-08-29T00:00:00Z" data-local-date>Aug 29, 2026</time></th><td class="num">96,903</td><td class="num">+1,204</td>`,
 		"the newest crawl's delta is against the previous one")
 	assert.Contains(t, html, "first recorded crawl",
 		"the oldest row has nothing to diff against")
@@ -378,7 +378,7 @@ func TestSavedPageStatesItsPrivacyPosture(t *testing.T) {
 	// is sent to, or knowable by, the server.
 	html := render(t, SavedPage())
 
-	assert.Contains(t, html, "never")
+	assert.Contains(t, html, "sends nothing to itchgrep")
 	assert.Contains(t, html, "this browser")
 }
 
@@ -580,7 +580,8 @@ func TestAPageBeyondTheEndOffersAWayBackToPageOne(t *testing.T) {
 func TestEmptySearchSuggestsABroaderTermNotTheSidebar(t *testing.T) {
 	html := render(t, AssetPage(Filters{Query: "zzqq"}, Results{Page: 1}))
 
-	assert.Contains(t, html, "Check the spelling, try fewer or broader words")
+	assert.Contains(t, html, "Check the spelling.")
+	assert.Contains(t, html, "Use fewer or broader words.")
 	assert.Contains(t, html, "Browse assets")
 	assert.NotContains(t, html, "sidebar")
 	assert.NotContains(t, html, "Clear filters", "it would keep the query that matched nothing")
@@ -713,7 +714,7 @@ func TestStatsWithNoDataSaysSoInsteadOfDrawingCharts(t *testing.T) {
 func TestStatsWithOneUpdateAndAllZeroDays(t *testing.T) {
 	snap := snapWith(models.DayBucket{EpochDay: dayOf(gridNow), Searches: 0})
 	html := render(t, StatsPage(NewTraffic(snap, gridNow), NewHistory([]models.CrawlRecord{{When: time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC), Indexed: 5000}}), Coverage{}, Freshness{}))
-	assert.Contains(t, html, "One update so far: 5,000 assets on Oct 3, 2026.")
+	assert.Contains(t, html, `One update so far: 5,000 assets on <time datetime="2026-10-03T00:00:00Z" data-local-date>Oct 3, 2026</time>.`)
 	assert.Contains(t, html, "No searches were recorded on any of these days.")
 	assert.NotContains(t, html, "not at zero")
 	assert.Equal(t, 1, strings.Count(html, `<circle class="dot"`))

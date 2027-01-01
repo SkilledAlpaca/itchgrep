@@ -25,9 +25,9 @@ func TestAListingWithNoTitleReadsUntitled(t *testing.T) {
 }
 
 func TestAFeedEntryWithNoTitleReadsUntitled(t *testing.T) {
-	feed := NewFeed(Filters{}, []models.Asset{{GameId: "1", Title: "  ", Link: "https://a.itch.io/x"}}, money.Fallback(), time.Unix(1700000000, 0), "")
+	feed := NewFeed(Filters{}, []models.Asset{{GameId: "1", Title: "  ", Link: "https://a.itch.io/x", FirstSeen: time.Unix(1700000000, 0)}}, money.Fallback(), time.Unix(1700000000, 0), "", nil)
 	assert.Equal(t, "Untitled", feed.Entries[0].Title)
-	assert.Equal(t, "itchgrep — similar to Untitled", feedTitle(Filters{Like: "1"}, " "))
+	assert.Equal(t, "itchgrep — similar to Untitled", feedTitle(Filters{Like: "1"}, " ", nil))
 }
 
 func TestSavedPageHeadingsDescendOneLevelAtATime(t *testing.T) {

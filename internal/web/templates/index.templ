@@ -35,8 +35,8 @@ templ IndexNote(f Freshness, c Coverage) {
 // document's own self-referential id and links, which must be absolute.
 // likeTitle is passed straight through to feedTitle - see NewFeed for why the
 // results page's own ?like= lookup is what supplies it.
-templ FeedLink(f Filters, likeTitle string) {
-	<link rel="alternate" type="application/atom+xml" title={ feedTitle(f, likeTitle) } href={ f.FeedURL() }/>
+templ FeedLink(f Filters, likeTitle string, choices *DetailChoices) {
+	<link rel="alternate" type="application/atom+xml" title={ feedTitle(f, likeTitle, choices) } href={ f.FeedURL() }/>
 }
 
 // navAttrs marks the nav item for the current page. Exactly one item carries

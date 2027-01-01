@@ -118,7 +118,7 @@ func assertShell(t *testing.T, name, body string) {
 		}
 		scripts = append(scripts, s)
 	}
-	require.Len(t, scripts, 5, name)
+	require.Len(t, scripts, 6, name)
 	assert.Contains(t, scripts[0], "/vendor/fleeceforge-chrome/theme.", name)
 	assert.NotContains(t, scripts[0], "defer", name+": theme.js must block")
 	assert.NotContains(t, scripts[0], "async", name)
@@ -127,6 +127,7 @@ func assertShell(t *testing.T, name, body string) {
 	assert.Contains(t, scripts[2], "htmx.min.", name)
 	assert.Contains(t, scripts[3], "/vendor/fleeceforge-chrome/toggle.", name)
 	assert.Contains(t, scripts[4], "app.", name)
+	assert.Contains(t, scripts[5], "collections.", name)
 	for _, s := range scripts[2:] {
 		assert.Contains(t, s, "defer", name)
 	}

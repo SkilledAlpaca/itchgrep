@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 
 	"itchgrep/internal/spool"
@@ -48,6 +49,27 @@ var damages = map[string]func(t *testing.T){
 			raw[i] = 0
 		}
 		require.NoError(t, os.WriteFile(storage.CatalogPath(), raw, 0o644))
+	},
+	// The file opens, its buckets and meta are read, and then a read of the records
+	// fails: one page, found by trying each, is zeroed.
+	"a page that cannot be read after the file opens": func(t *testing.T) {
+		raw, err := os.ReadFile(storage.CatalogPath())
+		require.NoError(t, err)
+		for p := 3; (p+1)*4096 <= len(raw); p++ {
+			broken := slices.Clone(raw)
+			clear(broken[p*4096 : (p+1)*4096])
+			require.NoError(t, os.WriteFile(storage.CatalogPath(), broken, 0o644))
+			c, err := storage.OpenCatalogReadOnly()
+			if err != nil {
+				continue
+			}
+			err = c.EachRecord(func(storage.CatalogRecord, bool) error { return nil })
+			c.Close()
+			if err != nil {
+				return
+			}
+		}
+		t.Fatal("no page of the catalog can be damaged so that it opens and a read fails")
 	},
 	"a bbolt file with no buckets": func(t *testing.T) {
 		require.NoError(t, os.Remove(storage.CatalogPath()))

@@ -36,7 +36,7 @@ func TestHelpPopupHoldsTheFiveExamplesAndTheOffSwitch(t *testing.T) {
 	assert.Contains(t, body, `<input type="checkbox" data-help-shortcut checked> Use both keyboard shortcuts`)
 	assert.Contains(t, body, `<li><kbd>Shift</kbd> + <kbd>/</kbd> opens this popup.</li>`)
 	assert.Contains(t, body, `<li><kbd data-mod-key>Ctrl</kbd> + <kbd>F</kbd> goes to the search box. Press again to find on the page.</li>`)
-	assert.Contains(t, body, `<a href="/about">More about itchgrep</a>`)
+	assert.Contains(t, body, `<a href="/help">Read the full guide</a>`, "the popup is the short guide; the long one is a page")
 
 	queries := regexp.MustCompile(`data-help-q="([^"]*)"`).FindAllStringSubmatch(body, -1)
 	var got []string

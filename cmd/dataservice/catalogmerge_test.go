@@ -243,6 +243,53 @@ func TestAGamesTagsAreCappedAtThirtyTheMostSharedFirst(t *testing.T) {
 	}
 }
 
+// An explicit tag is what keeps a listing out of the results of a visitor who hides
+// explicit content, so neither the shared-by-enough rule nor the cap of thirty may
+// drop it, for the games or for any category.
+func TestAnExplicitTagIsKeptWhateverFewListingsShareItAndWhateverTheCap(t *testing.T) {
+	for _, kind := range append([]string{models.KindGames}, models.MoreKinds...) {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			category := ""
+			if kind != models.KindGames {
+				category = models.CategoryOfKind(kind)
+			}
+			var big []string
+			for i := 0; i < 35; i++ {
+				big = append(big, fmt.Sprintf("big%02d", i))
+			}
+			var seeds []catSeed
+			for i := 0; i < 12; i++ {
+				s := slices.Clone(big)
+				switch i {
+				case 0:
+					s = append(s, "futanari") // only this listing has it: under the five
+				case 1, 2, 3, 4, 5, 6:
+					s = append(s, "nsfw") // six listings, over the five, but after thirty others
+				}
+				seeds = append(seeds, catSeed{id: fmt.Sprint(10 + i), slugs: strings.Join(s, " "), category: category})
+			}
+			seedCatalog(t, seeds...)
+			games, err := catalogGamesFor(nil, mergePolicy{kind: kind})
+			require.NoError(t, err)
+			require.Len(t, games, 12)
+			for _, g := range games {
+				n, _ := strconv.Atoi(g.GameId)
+				switch {
+				case n == 10:
+					assert.True(t, slices.Contains(g.Tags, "futanari"), "a tag one listing has is kept when it is explicit")
+				case n >= 11 && n <= 16:
+					assert.True(t, slices.Contains(g.Tags, "nsfw"), "an explicit tag is not cut by the cap: %s", g.GameId)
+				default:
+					assert.False(t, g.Explicit(), g.GameId)
+				}
+				assert.LessOrEqual(t, len(g.Tags), models.MaxTagsPerGame, g.GameId)
+				assert.True(t, slices.IsSorted(g.Tags), g.GameId)
+			}
+		})
+	}
+}
+
 func TestTheScannedGamesKeepThePriceAuthorAndGenreOfTheirPage(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	require.NoError(t, storage.WithCatalog(func(c *storage.Catalog) error {

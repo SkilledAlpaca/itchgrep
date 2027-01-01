@@ -3,8 +3,8 @@ package templates
 // PrivacyUpdated is the date shown on the privacy policy, and PrivacyUpdatedISO
 // the same date for machines. Change both whenever the text below changes.
 const (
-	PrivacyUpdated    = "December 29, 2026"
-	PrivacyUpdatedISO = "2026-12-29"
+	PrivacyUpdated    = "December 30, 2026"
+	PrivacyUpdatedISO = "2026-12-30"
 )
 
 // ContactEmail is the address every FleeceForge site gives for questions.
@@ -38,7 +38,8 @@ templ Privacy() {
 		<section class="about-row" aria-labelledby="privacy-browser">
 			<h2 id="privacy-browser">What Stays in Your Browser</h2>
 			<div class="about-text">
-				<p>Your saved items and display choices, such as light or dark, are stored in your browser and never sent to itchgrep. Clearing this site’s data in your browser removes them.</p>
+				<p>Your saved listings, collections, and display choices, such as light or dark, are stored in your browser. Saving a listing or making a collection sends nothing to itchgrep. Clearing this site’s data in your browser removes them.</p>
+				<p>A collection’s share link holds its name and listing ids after the #, which your browser doesn’t send. When someone opens the link, their browser sends those ids to itchgrep, in the body of a request, to get the listings. itchgrep doesn’t log or keep the ids, and the name stays in the link. Cloudflare, which delivers the site, handles that request like any other.</p>
 			</div>
 		</section>
 		<section class="about-row" aria-labelledby="privacy-others">

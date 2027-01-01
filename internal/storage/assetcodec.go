@@ -61,6 +61,16 @@ func encodeAsset(b []byte, a *models.Asset) []byte {
 	}
 	b = appendString(b, a.Kind)
 	b = appendString(b, a.Genre)
+	b = binary.AppendVarint(b, int64(a.Score))
+	b = binary.AppendVarint(b, int64(a.Ratings))
+	b = binary.AppendVarint(b, int64(a.Dated))
+	b = appendString(b, a.Session)
+	for _, list := range [][]string{a.Platforms, a.Engines, a.Licenses, a.Inputs, a.Languages, a.Access} {
+		b = binary.AppendUvarint(b, uint64(len(list)))
+		for _, s := range list {
+			b = appendString(b, s)
+		}
+	}
 	return b
 }
 
@@ -163,6 +173,19 @@ func decodeAsset(b []byte, a *models.Asset) error {
 	}
 	a.Kind = r.str()
 	a.Genre = r.str()
+	a.Score = int(r.varint())
+	a.Ratings = int(r.varint())
+	a.Dated = int(r.varint())
+	a.Session = r.str()
+	for _, list := range []*[]string{&a.Platforms, &a.Engines, &a.Licenses, &a.Inputs, &a.Languages, &a.Access} {
+		n := r.uvarint()
+		if r.err == nil && n > uint64(len(r.b)) {
+			return errCodec
+		}
+		for i := uint64(0); i < n && r.err == nil; i++ {
+			*list = append(*list, r.str())
+		}
+	}
 	if r.err != nil {
 		return r.err
 	}

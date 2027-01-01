@@ -215,6 +215,7 @@ func designPages(t *testing.T) map[string]string {
 		"new":           render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(arrivals, designResults().Rates, NewExplicit{}, false))),
 		"new empty":     render(t, Layout("New — itchgrep", designShell(Shell{Current: PageNew}), ArrivalsPage(nil, designResults().Rates, NewExplicit{}, false))),
 		"saved":         render(t, Layout("Saved — itchgrep", designShell(Shell{Current: PageSaved}), SavedPage())),
+		"shared":        render(t, Layout("Shared Collection — itchgrep", designShell(Shell{Current: PageShared}), SharedPage())),
 		"all tags":      render(t, Layout(TagsTitle, designShell(Shell{Current: PageTags, Meta: PageMeta("/tags", TagsDescription())}), TagIndex(GroupTags(designTagListings), len(designTagListings)))),
 		"all tags none": render(t, Layout(TagsTitle, designShell(Shell{Current: PageTags}), TagIndex(nil, 0))),
 		"front page":    render(t, Layout(HomeTitle, designShell(Shell{Search: true, Home: true, Heading: "Search itch.io", Meta: Meta{Description: HomeDescription, Canonical: BaseURL + "/", JSONLD: HomeJSONLD()}}), Index(Filters{}, designResults()))),
@@ -318,7 +319,7 @@ func TestGoStringsAndFeedsUseCurlyMarks(t *testing.T) {
 	}
 
 	f := Filters{Query: "knight", Tags: []string{"2d"}}
-	for _, title := range []string{feedTitle(f, ""), feedTitle(Filters{}, ""), NewOpenSearch().Description, NewOpenSearch().ShortName} {
+	for _, title := range []string{feedTitle(f, "", nil), feedTitle(Filters{}, "", nil), NewOpenSearch().Description, NewOpenSearch().ShortName} {
 		assert.False(t, strings.ContainsAny(title, `"'`), title)
 	}
 }
@@ -496,6 +497,7 @@ var widthCapOK = map[string]string{}
 var nowrapOK = map[string]string{
 	`.num`:                    "numbers and units may not split (kit rule)",
 	`.chart-y span`:           "axis tick values are numbers",
+	`.trend-val`:              "a count and its percent are numbers",
 	`.history-table tbody th`: "a date is a value; each reads on one line like a number",
 }
 

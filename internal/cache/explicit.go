@@ -41,8 +41,9 @@ type visible struct {
 	// listings (see dataset.tagCatalog and dataset.kindCatalog).
 	tagCatalog  map[string]int64
 	kindCatalog map[string]map[string]int64
-	// assets and games are how many visible listings each catalog holds.
-	assets, games int64
+	// byKind is how many visible listings each catalog holds, in the order of
+	// models.KindIndex.
+	byKind [models.NumKinds]int64
 }
 
 // buildVisible works out the default view of the dataset with its explicit
@@ -58,17 +59,13 @@ func buildVisible(e *engine) *visible {
 	vis := &visible{
 		n:           e.n - e.nExplicit,
 		tagCatalog:  make(map[string]int64, 1024),
-		kindCatalog: map[string]map[string]int64{models.KindAssets: make(map[string]int64, 1024), models.KindGames: make(map[string]int64, 1024)},
+		kindCatalog: emptyKindHistograms(),
 	}
 	for i := 0; i < e.n; i++ {
 		if e.isExplicit(i) {
 			continue
 		}
-		if e.kind[i] == models.KindGames {
-			vis.games++
-		} else {
-			vis.assets++
-		}
+		vis.byKind[e.kindNo[i]]++
 		hist := vis.kindCatalog[e.kind[i]]
 		for _, t := range e.tagList[e.tagOff[i]:e.tagOff[i+1]] {
 			slug := e.tagSlugs[t]
@@ -173,9 +170,9 @@ func (v *view) defaultTags(hide bool) []models.Tag {
 // explicit one.
 func (v *view) catalogCounts(hide bool) *Catalogs {
 	if hide && v.vis != nil {
-		return &Catalogs{Assets: v.vis.assets, Games: v.vis.games}
+		return catalogsOf(v.vis.byKind)
 	}
-	return &Catalogs{Assets: v.eng.assets, Games: v.eng.games}
+	return catalogsOf(v.eng.byKind)
 }
 
 // tagHistogramFor is the whole-dataset tag histogram a request is counted from.

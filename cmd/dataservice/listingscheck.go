@@ -61,6 +61,15 @@ func listingsProblem(dir string) string {
 	if id != want || n != wantN {
 		return fmt.Sprintf("it is from build %s with %d listings, the index's is %s with %d", id, n, want, wantN)
 	}
+	// A details file that was written with this build and is gone is damage: the
+	// page details would be off until the next publish. Only a build that wrote one
+	// says so (listings.build), so today's files, which have none, are not tripped,
+	// and a rebuild that writes no details file records none, so this is asked once.
+	if storage.ListingsBuildHasDetails(dir) {
+		if _, err := os.Stat(filepath.Join(dir, listings.DetailsFileName)); errors.Is(err, fs.ErrNotExist) {
+			return "there is no " + listings.DetailsFileName + " though the index's build wrote one"
+		}
+	}
 	return ""
 }
 

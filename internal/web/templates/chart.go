@@ -1,14 +1,13 @@
 package templates
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// The two charts on /stats are server-rendered SVG with no inline style and no
+// The charts on /stats are server-rendered SVG with no inline style and no
 // viewBox. Without a viewBox one user unit is one CSS pixel, so text, strokes
 // and markers keep their size at every width, and only the horizontal
 // positions are percentages of the plot's width. Heights are fixed pixels.
@@ -20,6 +19,20 @@ const (
 	chartAxisH  = 28.0
 	chartHeight = chartTop + chartPlotH + chartAxisH
 	chartSteps  = 4 // the number of tick intervals a scale aims for
+)
+
+// The stacked charts of the "All" view are two small panels, one for assets and
+// one for games, each with its own scale, in about the room of one full chart.
+// The panels share an x range, and the dates sit under the lower one. app.css
+// repeats panelTop and panelPlotH for the HTML axis labels beside each plot.
+const (
+	panelTop   = 24.0 // room for the title and the last value
+	panelPlotH = 66.0
+	panelFoot  = 8.0 // under the upper panel, which has no dates
+	panelSteps = 2
+	// denseGap is the least gap between two neighboring points, in percent of
+	// the plot's width, before the markers are drawn small so they do not merge.
+	denseGap = 4.0
 )
 
 // niceStep rounds raw up to 1, 2 or 5 times a power of ten, never below 1
@@ -44,10 +57,12 @@ func niceStep(raw float64) float64 {
 	return math.Max(1, m*base)
 }
 
-// axisScale is a value axis from Lo to Hi in N equal steps.
+// axisScale is a value axis from Lo to Hi in N equal steps. top and plotH place
+// it inside its SVG; both zero means the single chart's geometry.
 type axisScale struct {
 	Lo, Hi, Step float64
 	N            int
+	top, plotH   float64
 }
 
 func finishScale(lo, hi, step, max float64) axisScale {
@@ -62,22 +77,26 @@ func finishScale(lo, hi, step, max float64) axisScale {
 }
 
 // zeroScale is an axis from zero to a round maximum at or above max.
-func zeroScale(max float64) axisScale {
+func zeroScale(max float64) axisScale { return zeroScaleN(max, chartSteps) }
+
+func zeroScaleN(max float64, steps int) axisScale {
 	if !(max > 0) {
-		return axisScale{Lo: 0, Hi: chartSteps, Step: 1, N: chartSteps}
+		return axisScale{Lo: 0, Hi: float64(steps), Step: 1, N: steps}
 	}
-	step := niceStep(max / chartSteps)
+	step := niceStep(max / float64(steps))
 	return finishScale(0, math.Ceil(max/step)*step, step, max)
 }
 
 // spanScale is an axis that may start above zero, wrapped round [min, max]
 // with round steps. When the data has no spread it falls back to zeroScale,
 // because a zoomed axis around a single value would only invent a trend.
-func spanScale(min, max float64) axisScale {
+func spanScale(min, max float64) axisScale { return spanScaleN(min, max, chartSteps) }
+
+func spanScaleN(min, max float64, steps int) axisScale {
 	if !(max > min) {
-		return zeroScale(max)
+		return zeroScaleN(max, steps)
 	}
-	step := niceStep((max - min) / chartSteps)
+	step := niceStep((max - min) / float64(steps))
 	lo := math.Floor(min/step) * step
 	if lo < 0 {
 		lo = 0
@@ -85,9 +104,23 @@ func spanScale(min, max float64) axisScale {
 	return finishScale(lo, math.Ceil(max/step)*step, step, max)
 }
 
+// lineScale is the scale of a line of counts. It zooms in on the data unless the
+// lowest value is under half of the highest, as when the games went from 92K to
+// 839K: a zoomed axis would then draw the jump as small, or hide where it began.
+func lineScale(min, max float64, steps int) axisScale {
+	if min < max/2 {
+		return zeroScaleN(max, steps)
+	}
+	return spanScaleN(min, max, steps)
+}
+
 // y is the pixel row of v, inside the whole SVG.
 func (s axisScale) y(v float64) float64 {
-	return chartTop + chartPlotH*(1-(v-s.Lo)/(s.Hi-s.Lo))
+	top, h := s.top, s.plotH
+	if h == 0 {
+		top, h = chartTop, chartPlotH
+	}
+	return top + h*(1-(v-s.Lo)/(s.Hi-s.Lo))
 }
 
 // YTick is one labeled gridline.
@@ -145,22 +178,38 @@ func chartPx(v float64) string  { return trimFloat(v, 1) }
 // label starts at the left edge and the last ends at the right edge so that
 // neither leaves the plot. Wide labels are shown only when the chart is wide
 // enough to hold them (see app.css).
+//
+// A label of the index chart carries When and Fmt: app.js writes the date as it
+// is where the reader is (data-local-date is "md" or "my"), and the text here is
+// the UTC date for a page without scripting.
 type XLabel struct {
 	Text   string
 	X      float64 // percent of the plot width
 	Anchor string
 	Wide   bool
+	When   time.Time
+	Fmt    string
 }
 
 func (l XLabel) Pos() string { return chartPct(l.X) }
 
+// WhenAttr is the instant app.js localizes the label from.
+func (l XLabel) WhenAttr() string { return rfc3339(l.When) }
+
+func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
 // TableRow is one row of a chart's "Show the numbers" table. Value2 is the
 // second number column, for the chart with a Games column; it is empty, and the
 // column absent, otherwise. A dash in it (Missing) is a date with no games count.
+// When is set for a date app.js may show in the reader's zone.
 type TableRow struct {
 	Label, Value, Value2 string
 	Missing2             bool
+	When                 time.Time
 }
+
+// DateTime is the machine-readable form of When.
+func (r TableRow) DateTime() string { return rfc3339(r.When) }
 
 // Column is one day of the searches chart.
 type Column struct {
@@ -260,253 +309,4 @@ func spread(n int, wide bool) []int {
 		return nil
 	}
 	return []int{int(math.Round(float64(last) / 4)), int(math.Round(float64(last) * 3 / 4))}
-}
-
-// Segment is one stretch of the line between two updates.
-type Segment struct {
-	X1, X2, Y1, Y2 float64
-}
-
-// Dot is one update on the line.
-type Dot struct {
-	Tip  string
-	X, Y float64
-}
-
-func (d Dot) XPos() string { return chartPct(d.X) }
-
-// LineChart is the assets-at-each-update chart.
-type LineChart struct {
-	Dots       []Dot
-	Segs       []Segment
-	Ticks      []YTick
-	XL         []XLabel
-	Rows       []TableRow
-	LastLabel  string
-	LastX      float64
-	LastY      float64
-	LastAnchor string
-	Summary    string
-	// Floor is the label of the lowest tick when the axis does not start at
-	// zero, and empty when it does. The page says so in words.
-	Floor string
-
-	// Class is the CSS class of the first line ("" for assets, "games" for a
-	// chart of games alone), and Name is what it is called.
-	Class string
-	Name  string
-	// Games is the second line, drawn with the first when both are shown.
-	Games *LineSeries
-	// LastBelow puts the first line's end label under its marker, not over it,
-	// when the second line ends higher.
-	LastBelow bool
-	// Legend names the lines for a chart with more than one, or any chart of
-	// the new kind.
-	Legend []LegendItem
-	// Headers are the table's column titles after the date.
-	Headers []string
-}
-
-// LegendItem is one entry of the legend: a line's color and name.
-type LegendItem struct{ Class, Name string }
-
-// LineSeries is one more line on a LineChart.
-type LineSeries struct {
-	Dots       []Dot
-	Segs       []Segment
-	LastLabel  string
-	LastX      float64
-	LastY      float64
-	LastAnchor string
-	LastBelow  bool
-}
-
-// HistoryPoint is one published update for the chart.
-type HistoryPoint struct {
-	When    time.Time
-	Indexed int64
-}
-
-// FloorNote is the sentence that says the line chart's axis starts above
-// zero. Empty when it starts at zero.
-func (c LineChart) FloorNote() string {
-	if c.Floor == "" {
-		return ""
-	}
-	return "The scale starts at " + c.Floor + ", not at zero."
-}
-
-// Points turns the history into chart input, oldest first.
-func (h History) Points() []HistoryPoint {
-	pts := make([]HistoryPoint, 0, len(h.rows))
-	for i := len(h.rows) - 1; i >= 0; i-- {
-		pts = append(pts, HistoryPoint{When: h.rows[i].When, Indexed: h.rows[i].Indexed})
-	}
-	return pts
-}
-
-// NewLinesChart scales the updates, oldest first, for the Stats chart of
-// listings. The axis may start above zero so that growth is readable, and
-// Floor says so when it does. show is "all"
-// (assets and games on one axis), "assets" or "games" (one line, with the axis
-// fitted to it). assets is every update, oldest first; games only the updates
-// that published a games count. A line starts at its own first point, so games
-// are never drawn as zero before they were indexed.
-func NewLinesChart(show string, assets, games []HistoryPoint) LineChart {
-	switch show {
-	case "games":
-		c := buildLines(games, nil, "Games", "games", "games")
-		c.Class = "games"
-		return c
-	case "all":
-		if len(games) > 0 && len(assets) > 0 {
-			return buildLines(assets, games, "Assets", "assets", "")
-		}
-	}
-	return buildLines(assets, nil, "Assets", "assets", "")
-}
-
-func buildLines(pts, games []HistoryPoint, name, noun, class string) LineChart {
-	var c LineChart
-	n := len(pts)
-	if n == 0 {
-		return c
-	}
-	c.Name, c.Class = name, class
-	lo, hi := math.Inf(1), math.Inf(-1)
-	for _, p := range append(append([]HistoryPoint{}, pts...), games...) {
-		v := float64(p.Indexed)
-		lo, hi = math.Min(lo, v), math.Max(hi, v)
-	}
-	sc := spanScale(lo, hi)
-	if sc.Lo > 0 {
-		c.Floor = compactCount(sc.Lo)
-	}
-	c.Ticks = sc.TopDown()
-
-	t0, t1 := pts[0].When, pts[n-1].When
-	span := t1.Sub(t0).Seconds()
-	xAt := func(when time.Time, i, total int) float64 {
-		switch {
-		case total == 1 && len(games) == 0:
-			return 50
-		case span > 0:
-			return 100 * when.Sub(t0).Seconds() / span
-		}
-		if total == 1 {
-			return 50
-		}
-		return 100 * float64(i) / float64(total-1)
-	}
-	date := func(t time.Time) string { return t.UTC().Format("Jan 2, 2006") }
-	gamesAt := map[int64]int64{}
-	for _, g := range games {
-		gamesAt[g.When.Unix()] = g.Indexed
-	}
-
-	build := func(src []HistoryPoint, what string, withGames bool) ([]Dot, []Segment) {
-		var dots []Dot
-		var segs []Segment
-		for i, p := range src {
-			tip := fmt.Sprintf("%s: %s %s", date(p.When), humanizeCount(p.Indexed), what)
-			if withGames {
-				if g, ok := gamesAt[p.When.Unix()]; ok {
-					tip += fmt.Sprintf(", %s games", humanizeCount(g))
-				}
-			}
-			d := Dot{Tip: tip, X: xAt(p.When, i, len(src)), Y: sc.y(float64(p.Indexed))}
-			dots = append(dots, d)
-			if i > 0 {
-				prev := dots[i-1]
-				segs = append(segs, Segment{X1: prev.X, Y1: prev.Y, X2: d.X, Y2: d.Y})
-			}
-		}
-		return dots, segs
-	}
-	c.Dots, c.Segs = build(pts, noun, len(games) > 0)
-	last := c.Dots[n-1]
-	c.LastLabel, c.LastX, c.LastY = name+" "+humanizeCount(pts[n-1].Indexed), last.X, last.Y
-	c.LastAnchor = "end"
-	if n == 1 && len(games) == 0 {
-		c.LastAnchor = "middle"
-	}
-	c.Headers = []string{name}
-	c.Legend = []LegendItem{{class, name}}
-
-	switch {
-	case len(games) == 0 && n == 1:
-		c.Summary = fmt.Sprintf("%s were first indexed on %s: %s %s.", name, date(pts[0].When), humanizeCount(pts[0].Indexed), noun)
-		if noun == "assets" {
-			c.Summary = fmt.Sprintf("One update so far: %s assets on %s.", humanizeCount(pts[0].Indexed), date(pts[0].When))
-		}
-	case len(games) == 0:
-		c.Summary = fmt.Sprintf("Counted at each update, from %s %s on %s, to %s on %s.",
-			humanizeCount(pts[0].Indexed), noun, date(pts[0].When), humanizeCount(pts[n-1].Indexed), date(pts[n-1].When))
-	default:
-		g := &LineSeries{}
-		g.Dots, g.Segs = build(games, "games", false)
-		for i := range g.Dots {
-			g.Dots[i].Tip = ""
-		}
-		gl := g.Dots[len(g.Dots)-1]
-		gn := len(games)
-		g.LastLabel, g.LastX, g.LastY = "Games "+humanizeCount(games[gn-1].Indexed), gl.X, gl.Y
-		g.LastAnchor = "end"
-		if gl.X < 50 {
-			g.LastAnchor = "start"
-		}
-		if math.Abs(c.LastY-g.LastY) < 18 {
-			if c.LastY > g.LastY {
-				c.LastBelow = true
-			} else {
-				g.LastBelow = true
-			}
-		}
-		c.Games = g
-		c.Headers = []string{"Assets", "Games"}
-		c.Legend = []LegendItem{{"", "Assets"}, {"games", "Games"}}
-		if gn == 1 {
-			c.Summary = fmt.Sprintf("Assets: counted at each update, from %s on %s, to %s on %s. Games were first indexed on %s.",
-				humanizeCount(pts[0].Indexed), date(pts[0].When), humanizeCount(pts[n-1].Indexed), date(pts[n-1].When), date(games[0].When))
-		} else {
-			c.Summary = fmt.Sprintf("Assets: from %s on %s, to %s on %s. Games: from %s on %s, to %s on %s.",
-				humanizeCount(pts[0].Indexed), date(pts[0].When), humanizeCount(pts[n-1].Indexed), date(pts[n-1].When),
-				humanizeCount(games[0].Indexed), date(games[0].When), humanizeCount(games[gn-1].Indexed), date(games[gn-1].When))
-		}
-	}
-
-	for i := n - 1; i >= 0; i-- {
-		row := TableRow{Label: date(pts[i].When), Value: humanizeCount(pts[i].Indexed)}
-		if len(games) > 0 {
-			if g, ok := gamesAt[pts[i].When.Unix()]; ok {
-				row.Value2 = humanizeCount(g)
-			} else {
-				row.Missing2 = true
-			}
-		}
-		c.Rows = append(c.Rows, row)
-	}
-
-	format := "Jan 2"
-	if span > 300*24*3600 {
-		format = "Jan 2006"
-	}
-	label := func(t time.Time, at float64, anchor string, wide bool) {
-		c.XL = append(c.XL, XLabel{Text: t.UTC().Format(format), X: at, Anchor: anchor, Wide: wide})
-	}
-	switch {
-	case n == 1:
-		label(t0, 50, "middle", false)
-	default:
-		label(t0, 0, "start", false)
-		if n > 2 && span > 0 {
-			label(t0.Add(t1.Sub(t0)/2), 50, "middle", false)
-		}
-		label(t1, 100, "end", false)
-		if n > 8 && span > 0 {
-			label(t0.Add(t1.Sub(t0)/4), 25, "middle", true)
-			label(t0.Add(t1.Sub(t0)*3/4), 75, "middle", true)
-		}
-	}
-	return c
 }

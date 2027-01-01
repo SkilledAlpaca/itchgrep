@@ -84,6 +84,8 @@ func seoRouter(t *testing.T) (*chi.Mux, *handler) {
 	r.Get("/saved", h.HandleSaved)
 	r.Get("/tags", h.HandleTags)
 	r.Head("/tags", h.HandleTags)
+	r.Get("/trends", h.HandleTrends)
+	r.Get("/help", h.HandleHelp)
 	r.Get("/tag/{slug}", h.HandleTag)
 	r.Get("/sitemap.xml", h.HandleSitemap)
 	r.Get("/llms.txt", HandleLLMs)

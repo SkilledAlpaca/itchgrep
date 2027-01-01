@@ -45,9 +45,31 @@ type engine struct {
 	// The ?kind= filter is a term equality, so a byte per asset beats the map
 	// the tags need.
 	kind []string
+	// kindNo is models.KindIndex of kind, a byte per listing, for the passes that
+	// count every catalog.
+	kindNo []uint8
 	// games and assets are how many assets are in each catalog, counted at
-	// load: the tab counts of every view the filters leave whole.
+	// load: the tab counts of every view the filters leave whole. byKind is the
+	// same for every catalog (assets, games, then models.MoreKinds), and
+	// moreKinds the more categories that have a listing.
 	games, assets int64
+	byKind        [models.NumKinds]int64
+	moreKinds     []string
+
+	// det is the page details of every listing, nil when none has any (see
+	// detailcols.go). detInfo is what the panel offers, gemOrder the positions of
+	// the hidden gems best first (never nil), and nScored how many listings have a
+	// score and a count of ratings.
+	det      *listings.DetailColumns
+	detInfo  *DetailInfo
+	gemOrder []int32
+	nScored  int
+	// datedOrder is the positions of the listings with a known date, newest
+	// first and ties by position (never nil): the models.SortDated ordering.
+	datedOrder []int32
+	// nDated is how many listings have a Dated day of their own. datedOrder also
+	// holds the game assets dated by when they were first seen (see feedKey).
+	nDated int
 
 	// explicit is a bit per listing, set when the listing carries a
 	// models.ExplicitTags tag, decided at load from the tags already here, and
@@ -133,6 +155,7 @@ func engineFromColumns(c *listings.Columns) *engine {
 		usd:       c.USD,
 		free:      make([]bool, n),
 		kind:      make([]string, n),
+		kindNo:    make([]uint8, n),
 		tagSlugs:  c.TagSlugs,
 		tagIDs:    make(map[string]uint32, len(c.TagSlugs)),
 		tagOff:    c.TagOff,
@@ -145,17 +168,22 @@ func engineFromColumns(c *listings.Columns) *engine {
 	}
 	for i := 0; i < n; i++ {
 		e.free[i] = c.Flags[i]&listings.FlagFree != 0
-		if c.Flags[i]&listings.FlagGames != 0 {
-			e.kind[i] = models.KindGames
-			e.games++
-		} else {
-			e.kind[i] = models.KindAssets
-			e.assets++
-		}
+		k := listings.KindOfFlags(c.Flags[i])
+		e.kind[i] = k
+		no := models.KindIndex(k)
+		e.kindNo[i] = uint8(no)
+		e.byKind[no]++
 		if c.Recency[i] != listings.Unranked {
 			e.ranked = true
 		}
 	}
+	e.assets, e.games = e.byKind[0], e.byKind[1]
+	for i, k := range models.MoreKinds {
+		if e.byKind[2+i] > 0 {
+			e.moreKinds = append(e.moreKinds, k)
+		}
+	}
+	e.setupDetails(c.Details)
 	e.markExplicit()
 	e.weighTags(n)
 	prices, recency, title := e.usd, c.Recency, c.TitleGroup
@@ -208,6 +236,12 @@ func (e *engine) order(sortKey string) []int32 {
 		return e.orders[orderRecent]
 	case models.SortNew:
 		return e.orders[orderNew]
+	case models.SortGems:
+		// Only the hidden gems, best first: asking for the sort is asking for the
+		// filter, so the list is shorter than the dataset.
+		return e.gemOrder
+	case models.SortDated:
+		return e.datedOrder
 	}
 	return nil
 }
@@ -234,6 +268,8 @@ type engineFilter struct {
 	lo, hi    float64
 	kind      string
 	minFirst  int64
+	// det is the details filters and the gems rule, nil for none.
+	det *detailPred
 	// hide leaves explicit listings out. It is the last test of matches, and the
 	// passes that report how many were left out use matchesBase instead.
 	hide bool
@@ -243,11 +279,14 @@ type engineFilter struct {
 // makes the matches a prefix of an ordering and the pass unnecessary. Hiding
 // explicit listings narrows it, so a hiding request makes the pass.
 func (f *engineFilter) pure() bool {
-	return len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng && f.kind == "" && !f.hide
+	return len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng && f.kind == "" && !f.hide && f.det == nil
 }
 
 func (e *engine) filterFor(opts SearchOptions, sim *simList) *engineFilter {
 	f := &engineFilter{sim: sim, price: opts.Price, kind: opts.resolvedKind(), minFirst: opts.MinFirstSeen, rng: opts.hasRange, lo: opts.usdLo, hi: opts.usdHi, hide: opts.HideExplicit}
+	if f.det = e.detailPredFor(opts.Details, opts.Sort); f.det != nil && f.det.none {
+		f.none = true
+	}
 	for _, t := range opts.Tags {
 		id, ok := e.tagIDs[t]
 		if !ok {
@@ -286,7 +325,7 @@ func (e *engine) filterFor(opts SearchOptions, sim *simList) *engineFilter {
 // kindOnly reports whether nothing but the catalog narrows the request, so each
 // catalog's match count is the one counted at load.
 func (f *engineFilter) kindOnly() bool {
-	return !f.none && f.minFirst == 0 && len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng
+	return !f.none && f.minFirst == 0 && len(f.req) == 0 && len(f.excl) == 0 && f.sim == nil && !f.hasAuthor && f.price == "" && !f.rng && f.det == nil
 }
 
 // matches reports whether asset i passes every filter, the explicit one
@@ -307,6 +346,9 @@ func (e *engine) matchesBase(f *engineFilter, i int) bool {
 		return false
 	}
 	if f.kind != "" && e.kind[i] != f.kind {
+		return false
+	}
+	if f.det != nil && !f.det.ok(e, i) {
 		return false
 	}
 	if f.rng {
@@ -435,7 +477,7 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 	// the catalog to filter on, the counts were made at load and the pass is not
 	// asked for them.
 	var cat *Catalogs
-	var assetsN, gamesN int64
+	var kindN [models.NumKinds]int64
 	countKinds := false
 	if opts.WantCatalogs {
 		switch {
@@ -473,11 +515,7 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 			return false
 		}
 		if countKinds {
-			if e.kind[i] == models.KindGames {
-				gamesN++
-			} else {
-				assetsN++
-			}
+			kindN[e.kindNo[i]]++
 			if f.kind != "" && e.kind[i] != f.kind {
 				return false
 			}
@@ -553,7 +591,11 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 		if start < total {
 			need := start + size
 			var seen int64
-			for k := 0; k < e.n && seen < need; k++ {
+			walk := e.n
+			if order != nil {
+				walk = len(order)
+			}
+			for k := 0; k < walk && seen < need; k++ {
 				i := k
 				if order != nil {
 					i = int(order[k])
@@ -586,7 +628,7 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 		}
 	}
 	if countKinds {
-		cat = &Catalogs{Assets: assetsN, Games: gamesN}
+		cat = catalogsOf(kindN)
 	}
 	assets, err := v.src.Get(page)
 	if err != nil {

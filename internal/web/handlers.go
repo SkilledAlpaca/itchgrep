@@ -21,6 +21,7 @@ import (
 	"itchgrep/pkg/money"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,9 +58,6 @@ const maxQueryLen = 200
 // - so this has to be generous enough to feel complete on its own rather than
 // a teaser for a list the page never offers the rest of.
 const maxNewAssets = 72
-
-// maxTagLen bounds one tag slug. itch.io's longest is well under this.
-const maxTagLen = 64
 
 // maxFeedEntries caps /feed for the same reason maxNewAssets caps /new: a
 // feed has no pagination a reader would ever ask for a further page through,
@@ -155,6 +153,11 @@ type handler struct {
 
 	// vocabState caches the tag names the "#" search resolves against.
 	vocabState
+
+	// suggestState caches the tags an empty search offers, and trendsState the
+	// lists of /trends.
+	suggestState
+	trendsState
 }
 
 // NewHandler builds the handler every page route in cmd/webserver/main.go is
@@ -174,7 +177,7 @@ func NewHandler(cache *cache.Cache, crawlInterval time.Duration, m *metrics.Coun
 // cacheable marks a response as reusable by shared caches, and stamps it with
 // the validator it was begun under (see begin) so revalidation works.
 func (h *handler) cacheable(w http.ResponseWriter, stamp time.Time) {
-	if notLoaded(w, stamp) {
+	if h.uncacheable(w, stamp) {
 		return
 	}
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d, s-maxage=%d", fragmentMaxAge, edgeMaxAge))
@@ -185,23 +188,51 @@ func (h *handler) cacheable(w http.ResponseWriter, stamp time.Time) {
 // is correct now and likely to be wrong after a publish: the page past the last
 // one, which a shorter result list turns from a real page into an error.
 func (h *handler) cacheableBriefly(w http.ResponseWriter, stamp time.Time) {
-	if notLoaded(w, stamp) {
+	if h.uncacheable(w, stamp) {
 		return
 	}
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", fragmentMaxAge))
 	stampDataTime(w, stamp)
 }
 
-// notLoaded marks a response uncacheable while no dataset has loaded, and reports
-// whether it did. Such a response has no validator to revalidate against, and a
-// shared cache holding it for a day would keep showing the not-ready site after
-// data arrives.
-func notLoaded(w http.ResponseWriter, stamp time.Time) bool {
-	if !stamp.IsZero() {
-		return false
+// damagedMaxAge is how long, in seconds, a browser or the edge may keep a
+// response made while the loaded data is short of what it should give, when the
+// response itself is whole, and how long a healthy pruning redirect is kept.
+const damagedMaxAge = 60
+
+// damagedCacheControl is the short public lifetime for those responses.
+var damagedCacheControl = fmt.Sprintf("public, max-age=%d, s-maxage=%d", damagedMaxAge, damagedMaxAge)
+
+// uncacheable sets the policy of a response made while the loaded data is short
+// of what it should give (a page left a damaged listing out, or the page details
+// are off: cache.Uncacheable), and reports whether it did. A response that skipped
+// a damaged record, or that depends on details while they are off (cache.NoStore),
+// is no-store. A whole response is kept briefly, so the edge still absorbs the
+// load while the repair runs and the gap does not outlast it by much. It is also
+// no-store while no dataset has loaded. Such a response has no validator to
+// revalidate against, and a shared cache holding it for a day would keep showing
+// the not-ready site after data arrives.
+func (h *handler) uncacheable(w http.ResponseWriter, stamp time.Time) bool {
+	if stamp.IsZero() || h.cache.NoStore() {
+		w.Header().Set("Cache-Control", "no-store")
+		return true
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	return true
+	if h.cache.Uncacheable() {
+		w.Header().Set("Cache-Control", damagedCacheControl)
+		stampDataTime(w, stamp)
+		return true
+	}
+	return false
+}
+
+// redirectCacheControl sets the policy of a redirect whose target depends on the
+// loaded data: no-store while the data is short of what it should give, else the
+// given policy.
+func (h *handler) redirectCacheControl(w http.ResponseWriter, healthy string) {
+	if h.cache.Uncacheable() {
+		healthy = "no-store"
+	}
+	w.Header().Set("Cache-Control", healthy)
 }
 
 func stampDataTime(w http.ResponseWriter, stamp time.Time) {
@@ -256,6 +287,21 @@ func (h *handler) validator() time.Time {
 	h.cache.EnsureFresh()
 	return h.lastModified()
 }
+
+// withDetailsNote adds the note that the More filters are off to the notes of a
+// results page that asked for one, while the page details cannot be used. The
+// filter then matches nothing, and the note says why, where an empty list would
+// only look like a search that found nothing.
+func (h *handler) withDetailsNote(f templates.Filters, lines []string) []string {
+	if f.Details.IsZero() || !h.cache.DetailsOff() {
+		return lines
+	}
+	return append(slices.Clone(lines), DetailsOffNote)
+}
+
+// DetailsOffNote is the note a results page gives for a More filter while the
+// page details are off.
+const DetailsOffNote = "More filters are unavailable right now."
 
 // notModified answers a conditional request with 304 and reports whether it
 // did, before any search or render work. The response is a function of the URL
@@ -322,13 +368,23 @@ func (h *handler) coverage() templates.Coverage {
 // two-year cap, and /stats already carries statsMaxAge cache headers - adding
 // a reload-triggered cache field for it would be a second caching layer
 // solving a load problem that does not exist.
+//
+// Only a crawl writes history.json, but a catalog publish changes what is
+// served without one, so the counts the cache holds and the time it was
+// published (both already in memory, no disk read) add one derived row when
+// they differ from the newest record. The row is gone once a crawl records them.
 func (h *handler) history() templates.History {
 	records, err := storage.GetHistory()
 	if err != nil {
 		logging.Warning("Failed to read crawl history, /stats will show none: %v", err)
 		records = nil
 	}
-	return templates.NewHistory(records)
+	served := h.cache.Stats()
+	return templates.NewHistory(records).WithServed(templates.Served{
+		Indexed: served.Indexed,
+		Games:   served.GamesIndexed,
+		When:    h.cache.DataUpdatedTime(),
+	})
 }
 
 // pageParam reads ?page=, defaulting to the first. Unlike the filter
@@ -397,7 +453,7 @@ func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 	// so, and a redirect would swallow it. It renders in place with the
 	// message, and there is no loop because nothing redirects.
 	if canonical := filters.PageURL(page); len(notes.Lines) == 0 && canonical != requestedForm(r) {
-		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", fragmentMaxAge))
+		h.redirectCacheControl(w, fmt.Sprintf("public, max-age=%d", fragmentMaxAge))
 		http.Redirect(w, r, canonical, http.StatusFound)
 		return
 	}
@@ -414,8 +470,25 @@ func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	var page1 templ.Component
 	var heavy []byte
+	if err == nil && len(notes.Lines) == 0 {
+		// A catalog, More filters word or sort the loaded data lacks is dropped the
+		// way the other unknown values are, by sending the visitor to the address
+		// without it. This needs the answer (it says what the data holds), so it
+		// comes after the search, not with the redirect above.
+		//
+		// Not while the data is short of what it should give (details off, or a
+		// damaged listing): what it lacks is then not what the repair will
+		// publish, and a redirect would send the visitor to the address without
+		// the choice, and some cache would keep it. The page renders in place,
+		// with the note that says why.
+		if pruned := onlyWhatTheDataHas(filters, results); !h.cache.Uncacheable() && pruned.PageURL(page) != filters.PageURL(page) {
+			w.Header().Set("Cache-Control", damagedCacheControl)
+			http.Redirect(w, r, pruned.PageURL(page), http.StatusFound)
+			return
+		}
+	}
 	if err == nil {
-		results.Notes = notes.Lines
+		results.Notes = h.withDetailsNote(filters, notes.Lines)
 		// LayoutHead, not Layout: this is the one page a feed for the current
 		// filters makes sense on, so it carries the auto-discovery link every
 		// other page has no reason to.
@@ -423,7 +496,7 @@ func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 		if filters.Bare() && page == 1 && r.URL.RawQuery == "" && len(notes.Lines) == 0 {
 			shell.Meta = templates.Meta{Description: templates.HomeDescription, Canonical: templates.BaseURL + "/", JSONLD: templates.HomeJSONLD()}
 		}
-		page1 = templates.LayoutHead(templates.PageTitle(filters, results.LikeTitle), templates.FeedLink(filters, results.LikeTitle), shell, templates.Index(filters, results))
+		page1 = templates.LayoutHead(templates.PageTitle(filters, results.LikeTitle), templates.FeedLink(filters, results.LikeTitle, results.Details), shell, templates.Index(filters, results))
 		if filters.AllTags {
 			heavy, err = h.renderUnderSlot(r.Context(), page1)
 		}
@@ -438,7 +511,7 @@ func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 		// No results reached, so nothing is known about the ?like= source's
 		// title yet - the feed link falls back to describing the filter by
 		// id alone, the same way it would for an unknown one.
-		templates.LayoutHead(templates.PageTitle(filters, ""), templates.FeedLink(filters, ""), h.problemShell(h.searchShell(filters)), h.indexProblem(filters, err)).Render(r.Context(), w)
+		templates.LayoutHead(templates.PageTitle(filters, ""), templates.FeedLink(filters, "", nil), h.problemShell(h.searchShell(filters)), h.indexProblem(filters, err)).Render(r.Context(), w)
 		return
 	}
 
@@ -585,7 +658,7 @@ func (h *handler) HandleResults(w http.ResponseWriter, r *http.Request) {
 	var fragment templ.Component
 	var heavy []byte
 	if err == nil {
-		results.Notes = notes.Lines
+		results.Notes = h.withDetailsNote(filters, notes.Lines)
 		// Page 1 replaces the whole region, because changing a filter changes the
 		// sidebar counts and the controls as well as the cards. Later pages are
 		// appended to the existing list, so they are cards alone.
@@ -750,6 +823,7 @@ func searchOptions(filters templates.Filters, page int64) cache.SearchOptions {
 		MaxPrice:    filters.Max,
 		Currency:    filters.Currency,
 		Kind:        filters.Kind,
+		Details:     filters.Details,
 		Sort:        filters.Sort,
 		Like:        filters.Like,
 		Page:        page,
@@ -790,7 +864,7 @@ func (h *handler) find(ctx context.Context, filters templates.Filters, page int6
 	if found.IndexAnswered && found.Total > cache.MaxIndexResults {
 		shownCap, reach = cache.MaxIndexResults, cache.MaxIndexResults
 	}
-	return templates.Results{
+	res := templates.Results{
 		ShownCap:      shownCap,
 		AllTags:       allTags,
 		Assets:        found.Assets,
@@ -804,6 +878,10 @@ func (h *handler) find(ctx context.Context, filters templates.Filters, page int6
 		HasPriceBands: found.Dataset.HasPriceBands,
 		HasKind:       found.Dataset.HasKind,
 		HasGames:      found.Dataset.HasGames,
+		MoreKinds:     found.Dataset.MoreKinds,
+		HasGems:       found.Dataset.HasGems(),
+		Details:       detailChoices(found.Dataset.Details),
+		HasDated:      found.Dataset.HasDated,
 		Catalogs:      catalogCounts(found.Catalogs),
 		// Computed from the totals rather than from whether this page came back
 		// full, so the last page of results does not trigger one more request
@@ -818,7 +896,11 @@ func (h *handler) find(ctx context.Context, filters templates.Filters, page int6
 		ExplicitMatches: found.ExplicitMatches,
 		ExplicitHidden:  found.ExplicitHidden,
 		ExplicitForced:  found.ExplicitForced,
-	}, nil
+	}
+	if facets && found.Total == 0 && found.ExplicitMatches == 0 && filters.Like == "" {
+		res.TagSuggestions = h.tagSuggestions(filters)
+	}
+	return res, nil
 }
 
 // catalogCounts is the tab counts as the templates take them.
@@ -826,7 +908,7 @@ func catalogCounts(c *cache.Catalogs) *templates.CatalogCounts {
 	if c == nil {
 		return nil
 	}
-	return &templates.CatalogCounts{Assets: c.Assets, Games: c.Games}
+	return &templates.CatalogCounts{Assets: c.Assets, Games: c.Games, More: c.More}
 }
 
 // HandleNew serves /new: the newest arrivals the crawl has stamped a
@@ -920,8 +1002,14 @@ func (h *handler) HandleFeed(w http.ResponseWriter, r *http.Request) {
 	// publish, and feed readers poll, so it is built once per generation. The
 	// key is the feed's address, which carries explicit=show, so the two kinds of
 	// feed never share a body.
-	body, err := h.bodies.get(r.Context(), h.bodyGeneration(), "feed\x00"+filters.FeedURL(), func(ctx context.Context) ([]byte, error) {
-		found, err := h.cache.FindContext(ctx, cache.SearchOptions{
+	scope, scoped := templates.FeedQuery(r.URL.Query())
+	plan := feedSearch(scope, scoped)
+	feedKey := filters.FeedURL()
+	if scoped {
+		feedKey = filters.FeedURLFor(scope)
+	}
+	body, err := h.bodies.get(r.Context(), h.bodyGeneration(), "feed\x00"+feedKey, func(ctx context.Context) ([]byte, error) {
+		opts := cache.SearchOptions{
 			HideExplicit: !filters.Explicit,
 			Query:        filters.Query,
 			Tags:         filters.Tags,
@@ -932,21 +1020,41 @@ func (h *handler) HandleFeed(w http.ResponseWriter, r *http.Request) {
 			MaxPrice:     filters.Max,
 			Currency:     filters.Currency,
 			Like:         filters.Like,
-			MinFirstSeen: 1,
-			// Assets only, for the same reason as /new. Overrides ?kind=: a feed
-			// of arrivals has no games to offer.
-			Kind:  models.KindAssets,
-			Sort:  models.SortNew,
+			// The More filters choices narrow a feed as they narrow the page.
+			Details:      filters.Details,
+			MinFirstSeen: plan.minFirstSeen,
+			// Assets only unless the address names a scope (see feedSearch),
+			// for the same reason as /new. Overrides ?kind=.
+			Kind:  plan.kind,
+			Sort:  plan.sort,
 			Limit: maxFeedEntries,
 			Page:  1,
 			// An Atom feed has no sidebar either - see the same field on
 			// HandleNew above.
 			NoFacets: true,
-		})
+		}
+		found, err := h.cache.FindContext(ctx, opts)
 		if err != nil {
 			return nil, err
 		}
-		return templates.NewFeed(filters, found.Assets, found.Dataset.Rates, found.Dataset.Updated, found.LikeTitle).Render()
+		if !scoped {
+			return templates.NewFeed(filters, found.Assets, found.Dataset.Rates, found.Dataset.Updated, found.LikeTitle, detailChoices(found.Dataset.Details)).Render()
+		}
+		dated, assets := plan.dated, found.Assets
+		if !found.Dataset.HasDated {
+			// No listing has a date, so the dated ordering has nothing to list.
+			// The scopes with assets fall back to the original feed; the rest
+			// are empty, still a valid feed.
+			assets, dated = nil, false
+			if fb, ok := feedFallback(scope); ok {
+				opts.Kind, opts.MinFirstSeen, opts.Sort = fb.kind, fb.minFirstSeen, fb.sort
+				if found, err = h.cache.FindContext(ctx, opts); err != nil {
+					return nil, err
+				}
+				assets = found.Assets
+			}
+		}
+		return templates.NewScopedFeed(filters, scope, assets, found.Dataset.Rates, found.Dataset.Updated, found.LikeTitle, detailChoices(found.Dataset.Details), dated).Render()
 	})
 	if err != nil {
 		logFailure("Error rendering /feed", err)
@@ -964,7 +1072,13 @@ func (h *handler) HandleFeed(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
-	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", feedMaxAge))
+	if h.cache.NoStore() {
+		w.Header().Set("Cache-Control", "no-store")
+	} else if h.cache.Uncacheable() {
+		w.Header().Set("Cache-Control", damagedCacheControl)
+	} else {
+		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", feedMaxAge))
+	}
 	w.Write(body)
 }
 
@@ -1035,12 +1149,10 @@ not:
 	// The catalog split. Like the other enumerated parameters, an unknown value
 	// is dropped rather than rejected: it can only come from a stale or
 	// hand-edited URL, and "" (both catalogs) is the harmless reading.
-	switch q.Get("kind") {
-	case models.KindAssets:
-		f.Kind = models.KindAssets
-	case models.KindGames:
-		f.Kind = models.KindGames
+	if kind := q.Get("kind"); models.ValidKind(kind) {
+		f.Kind = kind
 	}
+	f.Details = parseDetails(q)
 
 	switch q.Get("sort") {
 	case models.SortRelevance:
@@ -1053,6 +1165,8 @@ not:
 		f.Sort = models.SortPrice
 	case models.SortRecent:
 		f.Sort = models.SortRecent
+	case models.SortGems:
+		f.Sort = models.SortGems
 	}
 
 	// Relevance means nothing without a query - every document scores the
@@ -1108,20 +1222,7 @@ func clampAuthor(author string) string {
 // normalizeTag reduces a tag parameter to a slug, or to "" if it is not one.
 // itch.io slugs are lowercase alphanumerics and hyphens; anything else is a
 // typo or an injection attempt, and either way matches no document.
-func normalizeTag(tag string) string {
-	tag = strings.ToLower(strings.TrimSpace(tag))
-	if tag == "" || len(tag) > maxTagLen {
-		return ""
-	}
-	for _, c := range tag {
-		switch {
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-':
-		default:
-			return ""
-		}
-	}
-	return tag
-}
+func normalizeTag(tag string) string { return models.NormalizeTagSlug(tag) }
 
 // normalizeGameId reduces a like= parameter to a GameId, or to "" if it is
 // not shaped like one. itch.io ids are decimal digits only, so anything else

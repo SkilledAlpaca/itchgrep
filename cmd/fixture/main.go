@@ -36,6 +36,8 @@ func main() {
 	flag.IntVar(&opts.History, "history", 12, "how many crawl history records to write")
 	flag.IntVar(&opts.TagTail, "tagtail", 0, "add this many rare tags, so the tag vocabulary runs past 200")
 	flag.BoolVar(&opts.Legacy, "legacy", false, "write the data of a site before its first games phase: assets only, an index with no Kind field, history with no games status")
+	flag.IntVar(&opts.More, "more", 0, "how many listings to write in each of the six more categories (tools, books, comics, soundtracks, physical games, game mods)")
+	flag.BoolVar(&opts.Details, "details", false, "give about a third of the listings a score, a rating count, and the page details")
 	flag.StringVar(&opts.Dir, "data", "", "directory to write to (default: $DATA_DIR, else ./data)")
 	flag.StringVar(&now, "now", defaultNow.Format(time.RFC3339), "the instant the dataset is dated against, RFC 3339")
 	flag.Parse()

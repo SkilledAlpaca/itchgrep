@@ -189,7 +189,7 @@ func TestTheMappingHoldsForEveryDocumentOfAnIndexOfManySegments(t *testing.T) {
 	// matches the empty text filter below, and its position is the asset it names.
 	v, done := c.view()
 	defer done()
-	got, err := v.collect(context.Background(), bleve.NewMatchAllQuery(), models.SortPopular, nil, len(assets), true, nil, false)
+	got, err := v.collect(context.Background(), bleve.NewMatchAllQuery(), models.SortPopular, nil, len(assets), true, nil, false, nil)
 	require.NoError(t, err)
 	assert.EqualValues(t, len(assets), got.total)
 	plain, err := d.index.Search(bleve.NewSearchRequestOptions(bleve.NewMatchAllQuery(), len(assets), 0, false))

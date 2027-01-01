@@ -44,6 +44,9 @@ func TestMergeMemory(t *testing.T) {
 	case "measure":
 		measureMerge(t, dir)
 		return
+	case "details":
+		measureDetails(t, dir)
+		return
 	case "getassets":
 		os.Setenv("DATA_DIR", dir)
 		all, err := storage.GetAssets()
@@ -64,7 +67,7 @@ func TestMergeMemory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "generated")); errors.Is(err, os.ErrNotExist) {
 		run("gen")
 	}
-	for _, phase := range []string{"getassets", "measure"} {
+	for _, phase := range []string{"getassets", "details", "measure"} {
 		for _, line := range strings.Split(run(phase), "\n") {
 			if strings.HasPrefix(line, "MERGE-MEMORY") {
 				t.Log(line)
@@ -139,8 +142,10 @@ func scannedLink(i int) string {
 	return fmt.Sprintf("https://maker%d.itch.io/scanned-game-%d", i%40000, i)
 }
 
+func scannedEngine(i int) string { return fmt.Sprintf("Engine %d", i%90) }
+
 func scannedRecord(i int) storage.CatalogRecord {
-	return storage.CatalogRecord{
+	r := storage.CatalogRecord{
 		ID: strconv.Itoa(100_000_000 + i), Title: "Scanned game number " + strconv.Itoa(i),
 		Author: "maker" + strconv.Itoa(i%40000), Description: "A short description of scanned game number " + strconv.Itoa(i) + ", about two hundred characters of text so the record is a realistic size. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore.",
 		Thumb: "https://img.itch.zone/aW1nLzEyMzQ1Ng==/508x254%23b/AbCdEf" + strconv.Itoa(i%97) + ".png", Price: []string{"", "$2.00", "$5.00", "$9.99"}[i%4],
@@ -148,6 +153,12 @@ func scannedRecord(i int) storage.CatalogRecord {
 		Slugs:   strings.Join([]string{"tag-" + strconv.Itoa(i%300), "tag-" + strconv.Itoa((i/7)%300), "tag-" + strconv.Itoa((i/13)%300), "pixel-art", "action", "2d"}, " "),
 		Ratings: (i * 7919) % 400, At: 1_700_000_000, Outcome: storage.CatalogOK, Source: storage.CatalogSourcePage,
 	}
+	// Every record has page details, as a full details scan leaves them, so the
+	// measurement includes the details table of a publish (ADR 0022).
+	r.Details, r.Score, r.Platforms, r.Engine = storage.CatalogDetailsVersion, 10+(i*7)%41, "Windows,Linux,HTML5", scannedEngine(i)
+	r.License, r.Session, r.Languages = []string{"", "MIT License", "Creative Commons Zero v1.0 Universal"}[i%3], "A few minutes", "English,French"
+	r.Inputs, r.Accessibility, r.Published = "Keyboard,Mouse", "Subtitles", 1_600_000_000+int64(i%1000)*86400
+	return r
 }
 
 func scannedAsset(i int) models.Asset {
@@ -155,6 +166,11 @@ func scannedAsset(i int) models.Asset {
 	return models.Asset{
 		GameId: r.ID, Title: r.Title, Author: r.Author, Description: r.Description, Link: scannedLink(i), ThumbUrl: r.Thumb, Price: r.Price,
 		Tags: strings.Fields(r.Slugs), Kind: models.KindGames, Genre: r.Genre, InvPopularity: unrankedPopularityFor(r.Ratings),
+		// The details the published list already holds, as an earlier publish put
+		// them: the same listing is in the catalog as well.
+		Score: r.Score, Ratings: r.Ratings, Session: "minutes", Platforms: []string{"windows", "linux", "web"},
+		Engines: []string{scannedEngine(i)}, Inputs: []string{"keyboard", "mouse"}, Languages: []string{"en", "fr"}, Access: []string{"subtitles"},
+		Dated: models.DatedDay(r.Published, time.Now()),
 	}
 }
 
@@ -209,6 +225,43 @@ func measureMerge(t *testing.T, dir string) {
 	if !errors.Is(err, stopBuild) {
 		t.Fatalf("expected the publish to stop at the hook, got %v", err)
 	}
+}
+
+// measureDetails builds the details table of a publish alone, from the published
+// list and the catalog, and prints the largest the Go heap got while it was built,
+// what the table keeps live, and the peak size of the process.
+func measureDetails(t *testing.T, dir string) {
+	os.Setenv("DATA_DIR", dir)
+	runtime.GC()
+	var base runtime.MemStats
+	runtime.ReadMemStats(&base)
+	var mu sync.Mutex
+	var peak uint64
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		var m runtime.MemStats
+		for {
+			runtime.ReadMemStats(&m)
+			mu.Lock()
+			peak = max(peak, m.HeapInuse)
+			mu.Unlock()
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	table, err := buildDetailTable()
+	close(stop)
+	<-done
+	require.NoError(t, err)
+	runtime.GC()
+	var live runtime.MemStats
+	runtime.ReadMemStats(&live)
+	fmt.Printf("MERGE-MEMORY details table of %d listings: peak heap in use %d MiB (before it %d MiB), live after GC %d MiB, peak RSS %d MiB\n",
+		table.Len(), peak>>20, base.HeapInuse>>20, live.HeapAlloc>>20, peakRSSKiB()>>10)
 }
 
 // peakRSSKiB is the process's peak resident set size, from /proc.

@@ -12,7 +12,7 @@ const (
 	AboutDescription   = "What itchgrep is, how its search works, what part of itch.io it indexes, and how it treats your privacy and accessibility."
 	PrivacyDescription = "How itchgrep handles your data: what the server logs, what stays in your browser, and which services see a request."
 	StatsDescription   = "How much of itch.io itchgrep has indexed, when the index was last updated, and how many searches the site has served."
-	SavedDescription   = "Your saved itch.io listings, kept in this browser and never sent to itchgrep."
+	SavedDescription   = "Your saved itch.io listings and collections, kept in this browser. Saving them sends nothing to itchgrep."
 )
 
 // TagsTitle and TagsDescription are the All Tags page's.
@@ -37,6 +37,10 @@ type tagKinds struct {
 	assets int64
 	games  int64
 	split  bool
+	// others is how many listings are in the more categories (tools, books, and
+	// so on). With any, "game assets and games" would no longer be the whole
+	// of the page, so the wording says listings.
+	others int64
 }
 
 func kindsOf(r Results) tagKinds {
@@ -44,6 +48,7 @@ func kindsOf(r Results) tagKinds {
 	switch {
 	case r.Catalogs != nil:
 		k.assets, k.games, k.split = r.Catalogs.Assets, r.Catalogs.Games, true
+		k.others = r.Catalogs.All() - k.assets - k.games
 	case !r.HasGames:
 		k.assets, k.split = r.Total, true
 	}
@@ -55,7 +60,7 @@ func kindsOf(r Results) tagKinds {
 // for a count that does not say.
 func (k tagKinds) noun() string {
 	switch {
-	case !k.split || (k.assets > 0 && k.games > 0):
+	case !k.split || k.others > 0 || (k.assets > 0 && k.games > 0):
 		return plural(k.total, "listing", "listings")
 	case k.games == 0:
 		return plural(k.total, "game asset", "game assets")
@@ -63,7 +68,7 @@ func (k tagKinds) noun() string {
 	return plural(k.total, "game", "games")
 }
 
-func (k tagKinds) mixed() bool { return k.split && k.assets > 0 && k.games > 0 }
+func (k tagKinds) mixed() bool { return k.split && k.others == 0 && k.assets > 0 && k.games > 0 }
 
 func plural(n int64, one, many string) string {
 	if n == 1 {
@@ -83,6 +88,8 @@ func TagPageTitle(slug string, r Results) string {
 	k := kindsOf(r)
 	name := TagName(slug)
 	switch {
+	case k.others > 0:
+		return name + " Listings on itch.io — itchgrep"
 	case k.total == 0 || k.mixed() || !k.split:
 		return name + " Game Assets and Games on itch.io — itchgrep"
 	case k.games == 0:

@@ -23,12 +23,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
 	"github.com/blevesearch/bleve/v2/analysis"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
+	bolt "go.etcd.io/bbolt"
 )
 
 // ErrNotReady is returned by Find when no data/index has ever been
@@ -187,6 +189,20 @@ type dataset struct {
 	// it would be a link to an empty page.
 	hasGames bool
 
+	// damaged is set once a page of this dataset has left a damaged listing out,
+	// and detailsFault when details.dat was there and could not be used. While
+	// either is set the answers are short of what the data should give, so
+	// nothing that shows them may be cached (Cache.Uncacheable). Both end with
+	// the next dataset, which is what the repair publishes.
+	damaged      atomic.Bool
+	detailsFault bool
+	// indexFault is set when a search of the index faulted (see indexSearch).
+	indexFault atomic.Bool
+	// damageOwner names the dataset a damaged listing read from this dataset's
+	// listings file is charged to, which is this one; a dataset that keeps the
+	// file of the one before takes it over.
+	damageOwner *atomic.Pointer[dataset]
+
 	// the time the data was last updated on the server.
 	// if we check if the current time is greater than this time, we know the
 	// cache is expired
@@ -214,6 +230,10 @@ type Cache struct {
 	// simSlots bounds how many similarity lists are built at once; see
 	// simSlotCount.
 	simSlots *searchSlots
+
+	// lastSkip is when a page last left a damaged listing out, as Unix
+	// nanoseconds, zero if none has (see NoStore).
+	lastSkip atomic.Int64
 
 	// retiring tracks the replaced datasets whose index is still waiting for its
 	// last view to finish, so Close can wait for them.
@@ -274,7 +294,9 @@ type Cache struct {
 	// markWarned is set once a stale-index marker could not be written, so the
 	// failure is logged once and not for each file that panics.
 	markWarned bool
-	// listingsMarks counts the markers markListingsFault has asked for.
+	// listingsMarks counts the markers markListingsFault has asked for, and
+	// marksMu guards it: a request that meets a damaged listing asks too.
+	marksMu       sync.Mutex
 	listingsMarks int
 }
 
@@ -327,6 +349,9 @@ type view struct {
 	slots    *searchSlots
 	simSlots *searchSlots
 	pageSize int64
+	// owner is the Cache the view was taken from, so that a request that meets a
+	// damaged index can ask for its repair.
+	owner *Cache
 }
 
 func (c *Cache) view() (v *view, done func()) {
@@ -334,7 +359,7 @@ func (c *Cache) view() (v *view, done func()) {
 	defer c.cacheLock.RUnlock()
 	d := c.cur
 	d.users.Add(1)
-	return &view{dataset: d, slots: c.slots, simSlots: c.simSlots, pageSize: c.pageSize}, d.users.Done
+	return &view{dataset: d, slots: c.slots, simSlots: c.simSlots, pageSize: c.pageSize, owner: c}, d.users.Done
 }
 
 // Rates is the exchange-rate snapshot prices are converted with. Handlers pass
@@ -368,7 +393,7 @@ func (c *Cache) HasRecencyFor(kind string) bool {
 
 // recencyFor reports whether recency can order a view restricted to kind.
 func recencyFor(hasRecency bool, kind string) bool {
-	return hasRecency && kind != models.KindGames
+	return hasRecency && kind != models.KindGames && !models.IsMoreKind(kind)
 }
 
 // HasPriceBands reports whether the loaded index carries the converted dollar
@@ -398,6 +423,12 @@ func (c *Cache) HasKind() bool {
 // HasGames reports whether the loaded dataset holds at least one game.
 func (c *Cache) HasGames() bool {
 	return c.current().hasGames
+}
+
+// Dataset is what the loaded dataset offers: its details, categories, and
+// capabilities, for the pages that describe the controls the data can honor.
+func (c *Cache) Dataset() DatasetInfo {
+	return c.current().info()
 }
 
 // PageSize is how many assets one page of results holds. Handlers need it to
@@ -765,11 +796,14 @@ func (c *Cache) refreshOnce() error {
 		file    *listings.File
 		cols    *listings.Columns
 		newData []models.Asset
+		// owner is the dataset this refresh builds, once it exists; a listing found
+		// damaged is charged to it and not to whatever is live by then.
+		owner = new(atomic.Pointer[dataset])
 	)
 	if !keepListings {
 		file, cols = c.openListings(indexPath)
 		if file != nil {
-			file.OnDamage = c.onDamage
+			file.OnDamage = func(pos int, err error) { c.onDamage(owner.Load(), pos, err) }
 		}
 	}
 	// What a refresh that stops here must put back: the listings it opened.
@@ -995,6 +1029,20 @@ func (c *Cache) refreshOnce() error {
 		dataUpdatedTime: newServerUpdateTime,
 		crawledTime:     newCrawledTime,
 	}
+	if keepListings {
+		next.detailsFault = live.detailsFault
+		next.damaged.Store(live.damaged.Load())
+		next.indexFault.Store(live.indexFault.Load())
+		// The file is the live dataset's, read through its owner pointer, which
+		// now names the dataset that keeps it.
+		if live.damageOwner != nil {
+			owner = live.damageOwner
+		}
+	} else if file != nil {
+		next.detailsFault = file.DetailsProblem != nil
+	}
+	next.damageOwner = owner
+	owner.Store(next)
 	c.cacheLock.Lock()
 	old := c.cur
 	c.cur = next
@@ -1058,6 +1106,20 @@ func (c *Cache) openListings(indexPath string) (*listings.File, *listings.Column
 		return nil, nil
 	}
 	delete(c.warned, listings.FileName)
+	if f.DetailsProblem != nil {
+		if c.warned == nil {
+			c.warned = map[string]string{}
+		}
+		if c.warned[listings.DetailsFileName] != f.DetailsProblem.Error() {
+			c.warned[listings.DetailsFileName] = f.DetailsProblem.Error()
+			logging.Warning("%s in %s cannot be used, so the page details are off until the next publish: %v", listings.DetailsFileName, indexPath, f.DetailsProblem)
+		}
+		// Not left to the dataservice's next look, hours away: the repair that
+		// rebuilds the index writes the details file again.
+		c.markListingsFault(indexPath, listings.DetailsFileName+" cannot be used: "+f.DetailsProblem.Error())
+	} else {
+		delete(c.warned, listings.DetailsFileName)
+	}
 	logging.Info("Read %d listings from %s in %v", f.Len(), listings.FileName, time.Since(start))
 	return f, cols
 }
@@ -1099,12 +1161,12 @@ func (c *Cache) retire(d *dataset) {
 // openGuarded opens the index at path, refusing at once a bolt file an earlier
 // open panicked on, and turning a panic into an error that marks the file.
 func (c *Cache) openGuarded(path string) (idx bleve.Index, err error) {
-	bolt := filepath.Join(path, "store", "root.bolt")
-	fi, statErr := os.Stat(bolt)
+	boltFile := filepath.Join(path, "store", "root.bolt")
+	fi, statErr := os.Stat(boltFile)
 	if statErr == nil {
 		for _, p := range c.poisoned {
 			if os.SameFile(p, fi) {
-				return nil, fmt.Errorf("index file %s is still locked by an open that panicked; a new publish, or a restart if it was repaired in place, is needed", bolt)
+				return nil, fmt.Errorf("index file %s is still locked by an open that panicked; a new publish, or a restart if it was repaired in place, is needed", boltFile)
 			}
 		}
 	}
@@ -1118,7 +1180,18 @@ func (c *Cache) openGuarded(path string) (idx bleve.Index, err error) {
 			c.markUnopenable(path, fi, statErr == nil, r)
 		}
 	}()
-	return openIndex(path, map[string]interface{}{"bolt_timeout": indexOpenTimeout, "read_only": true})
+	idx, err = openIndex(path, map[string]interface{}{"bolt_timeout": indexOpenTimeout, "read_only": true})
+	// An index that fails to open, a cut-short segment for one, is not seen as
+	// broken by the dataservice, whose own open finds the bolt file locked (by
+	// this process, which keeps it after a failed open) and takes it for an index
+	// in use. The marker is what tells it to rebuild. A lock held by another
+	// process (the dataservice itself, a moment) and a missing file are not damage;
+	// and the marker names the bolt file, so a publish that replaces it outdates
+	// the marker, and at most maxListingsMarks are left by this process.
+	if err != nil && statErr == nil && !errors.Is(err, bolt.ErrTimeout) && !errors.Is(err, fs.ErrNotExist) {
+		c.markListingsFault(path, fmt.Sprintf("the webserver could not open the index at %s: %v", path, err))
+	}
+	return idx, err
 }
 
 // markIndexUnopenable is storage.MarkIndexUnopenable, a variable so a test can
@@ -1157,6 +1230,8 @@ func (c *Cache) markUnopenable(path string, fi os.FileInfo, haveFile bool, cause
 // and a process leaves at most maxListingsMarks of them, so a pair that stays
 // wrong after a rebuild cannot keep the dataservice rebuilding.
 func (c *Cache) markListingsFault(indexPath, why string) {
+	c.marksMu.Lock()
+	defer c.marksMu.Unlock()
 	if c.listingsMarks >= maxListingsMarks {
 		return
 	}
@@ -1398,10 +1473,23 @@ func (c *Cache) setRefused(why string) {
 // damageLogEvery is how often a damaged listing is logged however many are met.
 var damageLogEvery = time.Minute
 
+// DamageWindow is how long after a page leaves a damaged listing out a response
+// still counts as one that may have done so (see NoStore).
+var DamageWindow = 5 * time.Second
+
 // onDamage is told by the listings file of a record it left out of a page. One
 // bad record can be on many pages, so the log is limited to one line a minute
 // with the number left out since the last.
-func (c *Cache) onDamage(pos int, err error) {
+func (c *Cache) onDamage(d *dataset, pos int, err error) {
+	c.lastSkip.Store(time.Now().UnixNano())
+	// The first damaged listing of a dataset asks the dataservice to rebuild
+	// listings.dat now, and not at its next scheduled look, hours away. Once: the
+	// dataset stays marked until a new one replaces it, and a process asks at
+	// most maxListingsMarks times in all. It is the dataset whose file was read,
+	// which a refresh may already have replaced as the live one.
+	if d != nil && !d.damaged.Swap(true) {
+		c.markListingsFault(storage.IndexPath(), fmt.Sprintf("listings.dat has a damaged listing at position %d: %v", pos, err))
+	}
 	c.damageMu.Lock()
 	c.damageSkipped++
 	if time.Since(c.damageLogged) < damageLogEvery {
@@ -1411,5 +1499,32 @@ func (c *Cache) onDamage(pos int, err error) {
 	n := c.damageSkipped
 	c.damageSkipped, c.damageLogged = 0, time.Now()
 	c.damageMu.Unlock()
-	logging.Error("Left a damaged listing out of a page (%d since the last report, this one at position %d): %v. The data service's next check rebuilds listings.dat", n, pos, err)
+	logging.Error("Left a damaged listing out of a page (%d since the last report, this one at position %d): %v. The data service has been asked to rebuild listings.dat", n, pos, err)
+}
+
+// Uncacheable reports whether the loaded data is giving answers short of what it
+// should: a page has left a damaged listing out, or the page details are off
+// because details.dat could not be used. A response that shows such an answer
+// must not be kept long by a browser or an edge cache, or the gap would outlast
+// the repair; NoStore says which of them must not be kept at all.
+func (c *Cache) Uncacheable() bool {
+	return c.current().damaged.Load() || c.DetailsOff()
+}
+
+// NoStore reports whether a response made now must not be kept at all: the page
+// details are off, or a record was left out of some response within DamageWindow
+// (this one, or one running beside it). Any other response made while
+// Uncacheable is whole and may be kept briefly.
+func (c *Cache) NoStore() bool {
+	if c.DetailsOff() {
+		return true
+	}
+	last := c.lastSkip.Load()
+	return last != 0 && time.Since(time.Unix(0, last)) < DamageWindow
+}
+
+// DetailsOff reports whether details.dat was published but could not be used, so
+// every filter or sort that needs the page details answers with nothing.
+func (c *Cache) DetailsOff() bool {
+	return c.current().detailsFault
 }

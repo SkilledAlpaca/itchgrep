@@ -9,10 +9,7 @@ import (
 
 // kindHistograms counts how many entries of each catalog carry each tag.
 func kindHistograms(assets []models.Asset) map[string]map[string]int64 {
-	out := map[string]map[string]int64{
-		models.KindAssets: make(map[string]int64, 1024),
-		models.KindGames:  make(map[string]int64, 1024),
-	}
+	out := emptyKindHistograms()
 	for _, a := range assets {
 		hist := out[a.KindOrAsset()]
 		for i, t := range a.Tags {
@@ -20,6 +17,20 @@ func kindHistograms(assets []models.Asset) map[string]map[string]int64 {
 				hist[t]++
 			}
 		}
+	}
+	return out
+}
+
+// emptyKindHistograms is a histogram for every catalog, the two large ones sized
+// for the vocabulary.
+func emptyKindHistograms() map[string]map[string]int64 {
+	out := make(map[string]map[string]int64, models.NumKinds)
+	for i := 0; i < models.NumKinds; i++ {
+		size := 0
+		if i < 2 {
+			size = 1024
+		}
+		out[models.KindAt(i)] = make(map[string]int64, size)
 	}
 	return out
 }
@@ -52,10 +63,7 @@ func (e *engine) tagHistogram() map[string]int64 {
 
 // kindHistograms is kindHistograms, the function, over the engine's columns.
 func (e *engine) kindHistograms() map[string]map[string]int64 {
-	out := map[string]map[string]int64{
-		models.KindAssets: make(map[string]int64, 1024),
-		models.KindGames:  make(map[string]int64, 1024),
-	}
+	out := emptyKindHistograms()
 	for i := 0; i < e.n; i++ {
 		hist := out[e.kind[i]]
 		for _, t := range e.tagList[e.tagOff[i]:e.tagOff[i+1]] {

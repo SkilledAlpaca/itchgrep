@@ -10,6 +10,7 @@ templ TagIndex(groups []TagGroup, total int) {
 	<div class="tagindex-page">
 		<h1 class="page-title">All Tags</h1>
 		<p class="about-lede">{ tagIndexLede(total) }</p>
+		<p class="trends-link"><a href="/trends">See which tags are rising</a></p>
 		if len(groups) > 0 {
 			<nav class="tagindex-jumps" aria-label="Jump to a letter">
 				<ul>

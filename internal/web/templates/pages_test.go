@@ -15,7 +15,7 @@ func TestPageTitlesNameTheSiteInLowercase(t *testing.T) {
 	assert.Equal(t, "itchgrep — Search itch.io Games and Game Assets", PageTitle(Filters{}, ""))
 	assert.Equal(t, "pixel art — itchgrep", PageTitle(Filters{Query: "pixel art"}, ""))
 	assert.NotContains(t, NewOpenSearch().ShortName, "ITCH")
-	assert.Equal(t, "itchgrep — New Assets", feedTitle(Filters{}, ""))
+	assert.Equal(t, "itchgrep — New Assets", feedTitle(Filters{}, "", nil))
 }
 
 func TestAboutIsShortAndCurrent(t *testing.T) {
@@ -43,7 +43,8 @@ func TestAboutCarriesThePrivacyNote(t *testing.T) {
 	assert.Contains(t, privacy, `href="/privacy"`)
 
 	policy := render(t, Privacy())
-	assert.Contains(t, policy, "stored in your browser and never sent to itchgrep")
+	assert.Contains(t, policy, "are stored in your browser")
+	assert.Contains(t, policy, "sends nothing to itchgrep")
 	assert.Contains(t, policy, "Cloudflare")
 	assert.Contains(t, policy, "hosts the cover images")
 }
@@ -64,7 +65,7 @@ func TestSavedPageHasTheUndoBarInALiveRegion(t *testing.T) {
 	assert.Contains(t, html, `<button type="button" class="btn sm undo-button" data-undo>Undo</button>`)
 	assert.Less(t, strings.Index(html, `id="saved-undo"`), strings.Index(html, `data-saved-grid`),
 		"Undo comes before the list in the tab order")
-	assert.Contains(t, html, "Saves never leave this browser")
+	assert.Contains(t, html, "are kept in this browser")
 	assert.Contains(t, html, `data-role="saved"`)
 	assert.Contains(t, html, `data-role="price-note">when saved<`)
 }

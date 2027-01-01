@@ -247,7 +247,7 @@ Prerequisites: Docker and Docker Compose installed (see Prerequisites
 above). `templ generate` is **not** a separate step here — the container
 build runs it internally (see `Dockerfile.webserver`).
 The container build also strips the comments and extra whitespace from
-`app.css`, `app.js`, and `width.js` before embedding them, so the image
+`app.css`, `app.js`, `collections.js`, and `width.js` before embedding them, so the image
 serves smaller files than the commented sources `go run` serves. The
 repository files are not changed.
 Expected result: Interleaved logs from both services; the webserver

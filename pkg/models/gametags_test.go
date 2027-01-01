@@ -99,6 +99,40 @@ func TestMergeLimitsTagsPerGameWithoutDroppingExisting(t *testing.T) {
 	assert.Equal(t, before, assets[0].Tags)
 }
 
+func TestMergeKeepsAnExplicitTagThatIsRareOrDoesNotFit(t *testing.T) {
+	existing := make([]string, 30)
+	for i := range existing {
+		existing[i] = fmt.Sprintf("e%02d", i)
+	}
+	f := readings(map[string]string{"1": "p1 nsfw", "2": "futanari"})
+	assets := []Asset{game("1", "", existing...), game("2", "")}
+	MergeGameTags(assets, f, vocabOf("p1"))
+	assert.Contains(t, assets[0].Tags, "nsfw", "kept though the tags are full and one game has it")
+	assert.NotContains(t, assets[0].Tags, "p1", "the other tag still has no room")
+	assert.Equal(t, []string{"futanari"}, assets[1].Tags, "kept though only one game has it")
+	assert.True(t, assets[0].Explicit() && assets[1].Explicit())
+	before := append([]string(nil), assets[0].Tags...)
+	MergeGameTags(assets, f, vocabOf("p1"))
+	assert.Equal(t, before, assets[0].Tags)
+}
+
+func TestCapTagsKeepsEveryExplicitTag(t *testing.T) {
+	var tags []string
+	shared := map[string]int{}
+	for i := 0; i < 40; i++ {
+		s := fmt.Sprintf("t%02d", i)
+		tags = append(tags, s)
+		shared[s] = 100
+	}
+	tags = append(tags, "adult", "hentai")
+	got := CapTags(tags, shared)
+	assert.Len(t, got, MaxTagsPerGame)
+	assert.Contains(t, got, "adult")
+	assert.Contains(t, got, "hentai")
+	small := []string{"b", "a"}
+	assert.Equal(t, small, CapTags(small, nil), "a short list is left as it is")
+}
+
 func TestMergeIgnoresGonePagesAndFailures(t *testing.T) {
 	f := NewGameTagFile()
 	f.Games["1"] = GameTagReading{Slugs: "x", Outcome: GameTagGone}

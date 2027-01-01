@@ -57,6 +57,9 @@ type Filters struct {
 	// as both catalogs. Like price, it is an enumerated parameter: an unknown
 	// value is dropped at parse time, never carried through a link.
 	Kind string
+	// Details are the More filters choices (details.go): platform, engine,
+	// license, session length, input, language, accessibility.
+	Details models.DetailFilter
 	// Currency, when set, is the currency prices are converted into for
 	// display. It changes nothing about which assets match - only how their
 	// prices are written - but it belongs in the URL all the same, so that a
@@ -139,7 +142,7 @@ func (f Filters) TabOnly() bool {
 // something broader" advice on an empty page.
 func (f Filters) Narrowed() bool {
 	return len(f.Tags) > 0 || len(f.NotTags) > 0 ||
-		f.Price != "" || f.HasRange() || f.Author != "" || f.Like != "" || f.Kind != ""
+		f.Price != "" || f.HasRange() || f.Author != "" || f.Like != "" || f.Kind != "" || f.HasDetails() || f.Sort == models.SortGems
 }
 
 // Values encodes the filters as query parameters, omitting anything at its
@@ -177,6 +180,7 @@ func (f Filters) Values() url.Values {
 	if f.Kind != "" {
 		v.Set("kind", f.Kind)
 	}
+	f.addDetailValues(v)
 	if f.Currency != "" {
 		v.Set("cur", f.Currency)
 	}
@@ -384,9 +388,10 @@ func (f Filters) LikeOnly() Filters {
 }
 
 // LikeNarrowed reports whether anything narrows a similarity list further: a
-// word, a tag, a hidden tag, a creator, or a price.
+// word, a tag, a hidden tag, a creator, a price, a detail filter, or the hidden
+// gems sort.
 func (f Filters) LikeNarrowed() bool {
-	return f.Like != "" && (f.Query != "" || len(f.Tags) > 0 || len(f.NotTags) > 0 || f.Author != "" || f.Price != "" || f.HasRange())
+	return f.Like != "" && (f.Query != "" || len(f.Tags) > 0 || len(f.NotTags) > 0 || f.Author != "" || f.Price != "" || f.HasRange() || f.HasDetails() || f.Sort == models.SortGems)
 }
 
 // WithoutLike returns these filters with the similarity filter removed, for
@@ -470,7 +475,7 @@ func (f Filters) WithSort(sort string) Filters {
 // means the tags, not the search they just typed.
 func (f Filters) Cleared() Filters {
 	next := Filters{Query: f.Query, Sort: f.Sort, Currency: f.Currency, Explicit: f.Explicit}
-	if next.Sort == models.SortSimilar {
+	if next.Sort == models.SortSimilar || next.Sort == models.SortGems {
 		next.Sort = ""
 	}
 	return next

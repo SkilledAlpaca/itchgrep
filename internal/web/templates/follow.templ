@@ -1,0 +1,38 @@
+package templates
+
+// FollowLink is "Follow this search (RSS)", at the end of the results line. With
+// scripting off it is an ordinary link to the feed; app.js turns it into the
+// button that opens FollowPanel.
+templ FollowLink(f Filters, r Results) {
+	<a class="follow-link" href={ templ.URL(f.FeedURLFor(f.FeedScope(r))) } data-follow-open>
+		<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 11a8 8 0 0 1 8 8M5 4.5A14.5 14.5 0 0 1 19.5 19" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path><circle cx="6" cy="18" r="1.9" fill="currentColor"></circle></svg>
+		Follow this search (RSS)
+	</a>
+}
+
+// FollowPanel is the box the link opens. It is hidden until then, and only a
+// script opens it. The address is absolute because a feed reader needs a whole
+// address, and it names what the feed covers (see models.FeedScopes).
+templ FollowPanel(f Filters, r Results) {
+	{{ scope := f.FeedScope(r) }}
+	{{ feedURL := f.FeedURLFor(scope) }}
+	<section class="panel follow-panel" id="follow-panel" aria-labelledby="follow-h" data-follow-panel hidden>
+		<div class="panel-top">
+			<h3 id="follow-h">Follow This Search</h3>
+			<button type="button" class="help-x follow-close" aria-label="Close" data-follow-close>
+				<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path></svg>
+			</button>
+		</div>
+		<p>Paste this address into a feed reader. A feed reader is an app that checks sites for you and lists what’s new, so you don’t have to come back and look.</p>
+		<div class="copy-row">
+			<label class="visually-hidden" for="feed-url">Feed address</label>
+			<input id="feed-url" type="text" readonly value={ BaseURL + feedURL }/>
+			<button type="button" class="btn sm" data-copy="feed-url">Copy</button>
+		</div>
+		<p class="copy-status" data-copy-status></p>
+		<p class="small" data-follow-note>{ f.FollowNote(scope, r.FeedKinds(), r.HasDated, r.ExplicitHidden, !r.ExplicitHidden && r.ExplicitMatches > 0) }</p>
+		<div class="panel-actions">
+			<a href={ templ.URL(feedURL) }>Open the feed</a>
+		</div>
+	</section>
+}

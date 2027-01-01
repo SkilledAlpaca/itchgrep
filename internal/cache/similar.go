@@ -185,7 +185,7 @@ func (e *engine) similarTo(src int, ids listSource) *simList {
 	srcNorm := e.norm[src]
 	need := min(similarMinShared, len(srcTags))
 
-	var games, assets bestHeap
+	var games, assets, more bestHeap
 	for i := 0; i < e.n; i++ {
 		if i == src {
 			continue
@@ -205,14 +205,17 @@ func (e *engine) similarTo(src int, ids listSource) *simList {
 		if score < quantize(similarFloor) {
 			continue
 		}
-		if e.kind[i] == models.KindGames {
+		switch e.kindNo[i] {
+		case 1:
 			games.offer(scored{score, int32(i)})
-		} else {
+		case 0:
 			assets.offer(scored{score, int32(i)})
+		default:
+			more.offer(scored{score, int32(i)})
 		}
 	}
 
-	all := append(games.sorted(), assets.sorted()...)
+	all := append(append(games.sorted(), assets.sorted()...), more.sorted()...)
 	slices.SortFunc(all, scored.compare)
 	out.pos = make([]int32, len(all))
 	for k, c := range all {
@@ -280,6 +283,12 @@ func (e *engine) sortLike(matched []int32, sim *simList, sortKey string) {
 		group = e.groups[orderRecent]
 	case models.SortNew:
 		group = e.groups[orderNew]
+	case models.SortGems:
+		slices.SortFunc(matched, func(a, b int32) int { return cmp.Or(cmp.Compare(e.gemRank(a), e.gemRank(b)), cmp.Compare(a, b)) })
+		return
+	case models.SortDated:
+		slices.SortFunc(matched, func(a, b int32) int { return cmp.Or(cmp.Compare(e.datedRank(a), e.datedRank(b)), cmp.Compare(a, b)) })
+		return
 	default:
 		return
 	}

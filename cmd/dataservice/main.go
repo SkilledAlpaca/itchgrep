@@ -900,6 +900,9 @@ func publishGames(result gamesResult) (status string, err error) {
 	if nScanned > 0 {
 		logging.Info("The publish adds %d scanned games after the %d ranked ones", nScanned, nGames)
 	}
+	if _, err := carryCategories(list, taken, scanned.ids); err != nil {
+		return models.GamesStatusFailed, err
+	}
 	built, err := list.finish()
 	if err != nil {
 		return models.GamesStatusFailed, err
@@ -1475,6 +1478,10 @@ func publishCrawlFrom(assets, previousAssets []models.Asset, carried gamesFeed, 
 	// file is read now, under the lock).
 	removed := scannedGamesRemoved()
 	clashes, droppedScanned := 0, 0
+	taken := make(map[string]struct{}, len(assetIDs))
+	for id := range assetIDs {
+		taken[id] = struct{}{}
+	}
 	err = carried(func(g *models.Asset) error {
 		// Whatever the caller did, no id goes into the dataset twice: the asset wins.
 		if _, clash := assetIDs[g.GameId]; clash {
@@ -1488,9 +1495,13 @@ func publishCrawlFrom(assets, previousAssets []models.Asset, carried gamesFeed, 
 		// Games enter and leave a bounded sample: see withoutFirstSeen.
 		g.FirstSeen, g.InvRecency = time.Time{}, 0
 		carriedN++
+		taken[g.GameId] = struct{}{}
 		return list.add(g)
 	})
 	if err != nil {
+		return 0, err
+	}
+	if _, err := carryCategories(list, taken, nil); err != nil {
 		return 0, err
 	}
 	if clashes > 0 {

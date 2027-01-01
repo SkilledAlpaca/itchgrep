@@ -13,6 +13,49 @@ import (
 // deltas resolved at render time against the clock a test can pin.
 type History struct {
 	rows []models.CrawlRecord // newest first
+	// derived marks rows[0] as the row WithServed added, not a crawl record.
+	derived bool
+}
+
+// Served is what the webserver is serving now: the counts of the loaded dataset
+// and when it was published. A catalog publish (catalog-publish in
+// cmd/dataservice) changes the served counts without a crawl, and only a crawl
+// writes history.json, so the page adds one row for the difference.
+type Served struct {
+	Indexed, Games int64
+	When           time.Time
+}
+
+// WithServed adds one derived row, dated when the served data was published, when
+// the served counts differ from the newest record's. Nothing is added to an empty
+// history, for a served asset count of zero, or when the counts agree, which is
+// also what makes the row vanish once a crawl records them. A games count of zero
+// is unknown, not a change. The row is never dated before the newest record, so
+// the chart cannot run backwards.
+func (h History) WithServed(s Served) History {
+	if len(h.rows) == 0 || h.derived || s.Indexed <= 0 {
+		return h
+	}
+	newest := h.rows[0]
+	var newestGames int64
+	if hasPublishedGames(newest) {
+		newestGames = newest.GamesIndexed
+	}
+	if s.Indexed == newest.Indexed && (s.Games <= 0 || s.Games == newestGames) {
+		return h
+	}
+	when := s.When
+	if when.Before(newest.When) {
+		when = newest.When
+	}
+	rec := models.CrawlRecord{When: when, Indexed: s.Indexed}
+	if s.Games > 0 {
+		rec.GamesIndexed, rec.GamesStatus = s.Games, models.GamesStatusFresh
+	}
+	rows := make([]models.CrawlRecord, 0, len(h.rows)+1)
+	rows = append(rows, rec)
+	rows = append(rows, h.rows...)
+	return History{rows: rows, derived: true}
 }
 
 // NewHistory takes the persisted history, oldest first as storage.GetHistory
@@ -34,7 +77,7 @@ func (h History) Empty() bool { return len(h.rows) == 0 }
 func (h History) Rows() []HistoryRow {
 	rows := make([]HistoryRow, len(h.rows))
 	for i, rec := range h.rows {
-		row := HistoryRow{rec: rec}
+		row := HistoryRow{rec: rec, derived: h.derived && i == 0}
 		// The previous entry is the next-older one, i.e. the following index
 		// in this newest-first slice - not h.rows[0], which is always the
 		// newest crawl of all.
@@ -64,11 +107,22 @@ func (h History) Recent(n int) []HistoryRow {
 type HistoryRow struct {
 	rec  models.CrawlRecord
 	prev *models.CrawlRecord // nil for the oldest recorded crawl
+	// derived is the row WithServed added: counts of the served data, with none
+	// of a crawl's own figures.
+	derived bool
 }
 
-// When is the publish date, coarse on purpose: this is a log entry, not a
-// timestamp anyone needs to the minute.
+// Derived reports whether the row stands for the served data between two crawls,
+// so the crawl-only columns have nothing to show.
+func (r HistoryRow) Derived() bool { return r.derived }
+
+// When is the publish date in UTC, coarse on purpose: this is a log entry, not
+// a timestamp anyone needs to the minute. app.js rewrites it to the reader's
+// date from DateTime, as it does the "Updated" line.
 func (r HistoryRow) When() string { return r.rec.When.UTC().Format("Jan 2, 2006") }
+
+// DateTime is the machine-readable form of When.
+func (r HistoryRow) DateTime() string { return r.rec.When.UTC().Format(time.RFC3339) }
 
 // Indexed is the published asset count.
 func (r HistoryRow) Indexed() string { return humanizeCount(r.rec.Indexed) }
@@ -169,6 +223,9 @@ func (r HistoryRow) GamesMissing() string {
 // resumed from a checkpoint, and a games phase that did not replace the games,
 // since the games column itself shows the number alone.
 func (r HistoryRow) Notes() string {
+	if r.derived {
+		return r.derivedNote()
+	}
 	var notes []string
 	if r.rec.Mode == models.CrawlModeLight {
 		note := "light update"
@@ -184,6 +241,21 @@ func (r HistoryRow) Notes() string {
 		notes = append(notes, outcome)
 	}
 	return strings.Join(notes, "; ")
+}
+
+// derivedNote says what the served data changed since the newest crawl.
+func (r HistoryRow) derivedNote() string {
+	var before int64
+	if r.prev != nil && hasPublishedGames(*r.prev) {
+		before = r.prev.GamesIndexed
+	}
+	switch {
+	case r.rec.GamesIndexed > before:
+		return "Games added between updates"
+	case r.rec.GamesIndexed > 0 && r.rec.GamesIndexed < before:
+		return "Games removed between updates"
+	}
+	return "Assets changed between updates"
 }
 
 // DurationLabel is how long the run took, from its own start to publish.

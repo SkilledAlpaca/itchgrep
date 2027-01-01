@@ -1,0 +1,245 @@
+package templates
+
+import "fmt"
+
+// TrendsPage is /trends: rising tags, most used tags, and new tags, each in one
+// bar chart per kind of listing with its numbers in a table underneath. Nothing
+// needs a script: the bars are SVG, the table is a native <details>, and every
+// tag is a plain link. State decides how much there is to show; a page with one
+// week or none still lists the most used tags and says when the rest starts.
+templ TrendsPage(t Trends) {
+	<div class="trends-page">
+		<h1 class="page-title">Tag Trends</h1>
+		<p class="about-lede">See which tags are growing, which are used most, and which are new on itch.io. Each tag links to its listings.</p>
+		@trendsBanner(t)
+		<section class="trend-sec" aria-labelledby="t-rising">
+			<h2 id="t-rising">Rising Tags</h2>
+			<p class="chart-sum">The tags whose number of listings grew the most in percent { t.Since() }.</p>
+			<div class="trend-cols">
+				@risingColumn(t, t.Assets)
+				@risingColumn(t, t.Games)
+			</div>
+		</section>
+		<section class="trend-sec" aria-labelledby="t-used">
+			<h2 id="t-used">Most Used Tags</h2>
+			<p class="chart-sum">The tags on the most listings right now.</p>
+			<div class="trend-cols">
+				@usedColumn(t, t.Assets)
+				@usedColumn(t, t.Games)
+			</div>
+		</section>
+		<section class="trend-sec" aria-labelledby="t-new">
+			<h2 id="t-new">New Tags</h2>
+			<p class="chart-sum">Tags that are new { t.NewSince() }.</p>
+			<div class="trend-cols">
+				@newColumn(t, t.Assets)
+				@newColumn(t, t.Games)
+			</div>
+		</section>
+	</div>
+}
+
+templ trendsBanner(t Trends) {
+	switch {
+		case t.Unavailable:
+			<div class="trend-banner">
+				<h2>Tag counts can’t be read right now</h2>
+				<p>Rising and new tags are unavailable. Most used tags are shown from the current index. Try again later.</p>
+			</div>
+		case t.State == TrendsNoCounts:
+			<div class="trend-banner">
+				<h2>Trends have not started yet</h2>
+				<p>itchgrep has not saved weekly tag counts yet. Rising and new tags appear once it has two, a week apart. Most used tags are shown now, from the current index.</p>
+			</div>
+		case t.State == TrendsFirstWeek:
+			<div class="trend-banner">
+				<h2>Trends need two weekly counts</h2>
+				<p>itchgrep saved its first tag counts on { t.LatestText() }. Rising and new tags appear after the next update, about { t.NextText() }. Most used tags are shown now.</p>
+			</div>
+		default:
+			<p class="index-note">Counts from the update on <time datetime={ t.LatestISO() }>{ t.LatestText() }</time>, compared with <time datetime={ t.PreviousISO() }>{ t.PreviousText() }</time>{ t.GapText() }. Updated weekly.</p>
+	}
+}
+
+templ trendTag(r TrendRow, rank bool) {
+	if r.Link {
+		<a class="trend-tag" href={ templ.SafeURL("/tag/" + r.Slug) }>
+			@trendTagInner(r, rank)
+		</a>
+	} else {
+		<span class="trend-tag">
+			@trendTagInner(r, rank)
+		</span>
+	}
+}
+
+templ trendTagInner(r TrendRow, rank bool) {
+	if rank {
+		<span class="rank" aria-hidden="true">{ fmt.Sprint(r.Rank) }</span>
+	}
+	<span class="tag-name"><span class="tag-hash" aria-hidden="true">#</span>{ r.Name }</span>
+}
+
+templ trendBar(r TrendRow) {
+	<svg class="trend-track" aria-hidden="true" focusable="false" width="100%" height="6">
+		<rect class="trend-zero" x="0" y="0" width="1" height="6"></rect>
+		<svg x="0" y="0" width={ r.BarWidth() } height="6">
+			<rect class="trend-bar" x="0" y="0" width="100%" height="6" rx="3"></rect>
+			<rect class="trend-bar" x="0" y="0" width="50%" height="6"></rect>
+		</svg>
+	</svg>
+}
+
+templ trendTicks(ticks []string, caption string) {
+	<div class="trend-ticks" aria-hidden="true">
+		<span></span>
+		<span>
+			for _, tick := range ticks {
+				<span>{ tick }</span>
+			}
+		</span>
+		<span></span>
+	</div>
+	<p class="trend-axis">{ caption }</p>
+}
+
+templ trendTagCell(r TrendRow) {
+	if r.Link {
+		<a href={ templ.SafeURL("/tag/" + r.Slug) }>{ r.Name }</a>
+	} else {
+		{ r.Name }
+	}
+}
+
+templ trendEmpty(lead string, text string) {
+	<div class="trend-empty"><strong>{ lead }</strong> { text }</div>
+}
+
+templ risingColumn(t Trends, k TrendKind) {
+	<div class="trend-col">
+		<h3>{ k.Label }</h3>
+		switch {
+			case !t.Compared():
+				@trendEmpty("Not enough data yet.", notEnoughText(t, "Changes show"))
+			case k.Shifted:
+				@trendEmpty("Not shown.", k.ShiftedText(t.PreviousText())+" Percent growth would mostly reflect that, so rising tags are hidden for "+k.Noun+".")
+			case len(k.Rising) == 0:
+				@trendEmpty("No rising tags.", fmt.Sprintf("No tag with at least %d listings grew %s.", TrendRisingMinListings, t.Since()))
+			default:
+				<p class="chart-sum">Percent growth since { t.PreviousText() }. The number under it is how many listings have the tag now. Bars start at zero. Only tags with at least { fmt.Sprint(TrendRisingMinListings) } listings.</p>
+				<ol class="trend-list">
+					for i, r := range k.Rising {
+						<li class="trend-row">
+							@trendTag(r.ranked(i+1), true)
+							@trendBar(r)
+							<span class="trend-val">{ r.PercentText() }<small>{ humanizeCount(r.Count) }<span class="visually-hidden"> listings</span></small></span>
+						</li>
+					}
+				</ol>
+				@trendTicks(k.RisingTicks, t.ChangeCaption())
+				<details class="chart-numbers">
+					<summary>Show the numbers</summary>
+					<div class="table-scroll" role="region" aria-label={ k.Noun + " tags that grew fastest, scrolls sideways" } tabindex="0">
+						<table class="history-table">
+							<caption class="visually-hidden">{ k.Noun } tags that grew fastest</caption>
+							<thead>
+								<tr>
+									<th scope="col">Tag</th>
+									<th scope="col" class="num">Listings</th>
+									<th scope="col" class="num">{ t.BeforeHeading() }</th>
+									<th scope="col" class="num">Change</th>
+								</tr>
+							</thead>
+							<tbody>
+								for _, r := range k.Rising {
+									<tr>
+										<th scope="row">@trendTagCell(r)</th>
+										<td class="num">{ humanizeCount(r.Count) }</td>
+										<td class="num">{ humanizeCount(r.Prev) }</td>
+										<td class="num">{ r.PercentText() }</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+				</details>
+		}
+	</div>
+}
+
+templ usedColumn(t Trends, k TrendKind) {
+	<div class="trend-col">
+		<h3>{ k.Label }</h3>
+		if len(k.Used) == 0 {
+			@trendEmpty("No tag counts yet.", "There are no "+k.Noun+" with tags to list.")
+		} else {
+			if t.Live() {
+				<p class="chart-sum">Listings with each tag in the current index. Bars start at zero.</p>
+			} else {
+				<p class="chart-sum">Listings with each tag at the { t.LatestText() } update. Bars start at zero.</p>
+			}
+			<ol class="trend-list">
+				for i, r := range k.Used {
+					<li class="trend-row">
+						@trendTag(r.ranked(i+1), true)
+						@trendBar(r)
+						<span class="trend-val">{ humanizeCount(r.Count) }<span class="visually-hidden"> listings</span></span>
+					</li>
+				}
+			</ol>
+			@trendTicks(k.UsedTicks, "Listings with the tag.")
+			<details class="chart-numbers">
+				<summary>Show the numbers</summary>
+				<div class="table-scroll" role="region" aria-label={ "Most used " + k.Noun + " tags, scrolls sideways" } tabindex="0">
+					<table class="history-table">
+						<caption class="visually-hidden">Most used { k.Noun } tags</caption>
+						<thead>
+							<tr>
+								<th scope="col">Tag</th>
+								<th scope="col" class="num">Listings</th>
+								if k.hasChange() {
+									<th scope="col" class="num">{ t.ChangeHeading() }</th>
+								}
+							</tr>
+						</thead>
+						<tbody>
+							for _, r := range k.Used {
+								<tr>
+									<th scope="row">@trendTagCell(r)</th>
+									<td class="num">{ humanizeCount(r.Count) }</td>
+									if k.hasChange() {
+										<td class="num">{ r.PercentText() }</td>
+									}
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			</details>
+		}
+	</div>
+}
+
+templ newColumn(t Trends, k TrendKind) {
+	<div class="trend-col">
+		<h3>{ k.Label }</h3>
+		switch {
+			case !t.Compared():
+				@trendEmpty("Not enough data yet.", notEnoughText(t, "New tags show"))
+			case k.Shifted:
+				@trendEmpty("Not shown.", k.ShiftedText(t.PreviousText())+" Tags would look new because of that, so new tags are hidden for "+k.Noun+".")
+			case len(k.New) == 0:
+				@trendEmpty("No new tags.", fmt.Sprintf("No tag first reached %d listings since %s.", TrendNewMinListings, t.PreviousText()))
+			default:
+				<p class="chart-sum">Tags that first reached { fmt.Sprint(TrendNewMinListings) } listings since { t.PreviousText() }.</p>
+				<ul class="trend-list no-bars">
+					for _, r := range k.New {
+						<li class="trend-row">
+							@trendTag(r, false)
+							<span class="trend-val">{ humanizeCount(r.Count) } <small class="inline">listings</small></span>
+						</li>
+					}
+				</ul>
+		}
+	</div>
+}

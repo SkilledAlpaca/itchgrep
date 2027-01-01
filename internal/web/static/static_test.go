@@ -67,11 +67,11 @@ func TestResolve(t *testing.T) {
 }
 
 func TestEmbeddedFilesAreOnlyTheServedAssets(t *testing.T) {
-	for _, name := range []string{"app.css", "app.js", "width.js", "htmx.min.js", "logo.svg", "apple-touch-icon.png", "og-image.png"} {
+	for _, name := range []string{"app.css", "app.js", "collections.js", "width.js", "htmx.min.js", "logo.svg", "apple-touch-icon.png", "og-image.png"} {
 		assert.Len(t, Hash(name), hashLen, name)
 	}
-	// The seven site files, the nine vendored kit files and the kit manifest.
-	assert.Len(t, hashes, 7+len(chromeFiles)+1, "no Go source or VENDOR.md may be embedded")
+	// The eight site files, the nine vendored kit files and the kit manifest.
+	assert.Len(t, hashes, 8+len(chromeFiles)+1, "no Go source or VENDOR.md may be embedded")
 }
 
 // TestAppJSDefinesEveryFunctionItsListenersCall guards against an edit that
@@ -122,6 +122,45 @@ func TestAppJSDefinesEveryFunctionItsListenersCall(t *testing.T) {
 	// The regex must be finding calls at all, or an empty result proves nothing.
 	for _, name := range []string{"localizeTimestamps", "refreshRelativeTimes", "onQueryInput", "chooseTag", "setAutoload", "updateTop"} {
 		assert.True(t, defined[name], name+" should be defined")
+	}
+}
+
+// funcBody is the text of the function that starts with signature, up to the
+// first closing brace at the same indent as its opening line.
+func funcBody(t *testing.T, src, signature, indent string) string {
+	t.Helper()
+	at := strings.Index(src, signature)
+	require.GreaterOrEqual(t, at, 0, signature)
+	rest := src[at:]
+	end := strings.Index(rest, "\n"+indent+"}\n")
+	require.GreaterOrEqual(t, end, 0, signature)
+	return rest[:end]
+}
+
+func TestANewSaveNeverEvictsItselfAndARefusalIsNotReportedAsAFullStore(t *testing.T) {
+	app, err := os.ReadFile("app.js")
+	require.NoError(t, err)
+	coll, err := os.ReadFile("collections.js")
+	require.NoError(t, err)
+
+	// Entries stored with a later savedAt than the clock (a clock set back, a
+	// list from another device) sort after a new save, which the cap then dropped.
+	assert.Contains(t, string(app), "function capSavedStore(store, keepId)")
+	assert.Contains(t, funcBody(t, string(app), "function saveGame(", ""), "capSavedStore(store, clean.id)", "the entry being saved is never the one dropped")
+
+	// A save the list refused without a storage error is not a full store.
+	failure := funcBody(t, string(coll), "function saveFailureText()", "\t")
+	assert.NotContains(t, failure, "return TEXT.full;", "a probe that finds no storage problem is not a full store")
+	assert.Contains(t, failure, "TEXT.notSaved")
+	assert.Contains(t, string(coll), "notSaved: ")
+	assert.Contains(t, funcBody(t, string(app), "function writeSavedStore(", ""), "lastSavedWriteError", "a write that really failed is still told as full or blocked")
+}
+
+func TestThePickedCategoryFlagIsClearedWhenTheRequestFails(t *testing.T) {
+	app, err := os.ReadFile("app.js")
+	require.NoError(t, err)
+	for _, ev := range []string{"htmx:responseError", "htmx:sendError"} {
+		assert.Regexp(t, `(?s)addEventListener\('`+ev+`', function \(\) \{[^}]*morePicked = false`, string(app), ev)
 	}
 }
 

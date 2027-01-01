@@ -35,8 +35,9 @@ Everything itchgrep persists lives under one directory (`/data` inside the conta
 | `checkpoint.json` (in-progress crawl resume state) | **Transient by design** | Deleted automatically on every successful publish. A missing one just means the next crawl starts from zero instead of resuming a partial one — never worth backing up. |
 | `history.json` (per-crawl record, up to ~2 years) | **No** | Append-only; nothing else recreates lost entries. |
 | `traffic.json` (visitor traffic counters and the 90-day daily search ring) | **No** | Accumulated since counting began; nothing else recreates lost counts. |
+| `tagcounts/` (one gzip file per ISO week: how many published listings carried each tag, up to 104 weeks) | **No** | Each week's counts describe what was served that week; nothing recreates a lost week, and a new publish adds only the current one. Nothing reads them yet, and an older build ignores the folder. A damaged file is moved aside as `<name>.corrupt-<unix>` and never stops a publish (ADR 0021). Roughly 0.2 to 0.4 MB a week, 20 to 40 MB for two years at a million listings. |
 
-**In short: back up `assets.json`, `firstseen.json`, `tags.json`, `rates.json`, `stats.json`, `history.json`, and `traffic.json`, plus `gametags.json` to save rereading about 92,000 pages. Skip `checkpoint.json` and `index.bleve/`.**
+**In short: back up `assets.json`, `firstseen.json`, `tags.json`, `rates.json`, `stats.json`, `history.json`, and `traffic.json`, plus the `tagcounts/` folder (not regenerable, small) and `gametags.json` to save rereading about 92,000 pages. Skip `checkpoint.json` and `index.bleve/`.**
 
 ## Backup
 

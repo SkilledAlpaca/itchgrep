@@ -53,7 +53,7 @@ var ErrUnsupported = errors.New("listings: the list cannot be written as listing
 //	recency   n x int64    RecencyRank
 //	firstSeen n x int64    FirstSeenUnix
 //	usd       n x float64  PriceUSD
-//	flags     n x uint8    FlagFree, FlagGames
+//	flags     n x uint8    FlagFree, FlagGames, and in bits 2-4 the more category (see KindOfFlags)
 //	title     n x int32    TitleGroup
 //	author    n x uint64   the keyed hash of the author (AuthorID)
 //	vocab     tags: uint32 count, then for each a uint16 length and the bytes
@@ -350,7 +350,10 @@ func WriteStream(path string, src Source, rates money.Rates, build BuildID, run 
 	if _, err := f.WriteAt(hdr, 0); err != nil {
 		return err
 	}
-	return fsync(f)
+	if err := fsync(f); err != nil {
+		return err
+	}
+	return writeDetailsFile(detailsPathBeside(path), n, build, cols.Details)
 }
 
 // fsync is a variable so that a test can make the last step of a write fail.
@@ -403,6 +406,9 @@ type File struct {
 	// or Range left out because it is damaged. It may be called from many
 	// requests at once.
 	OnDamage func(pos int, err error)
+	// DetailsProblem is why the details file beside listings.dat was not used,
+	// nil when it was used or there is none. The listings themselves are fine.
+	DetailsProblem error
 }
 
 // Open reads listings.dat at path, checks everything but the records, and
@@ -626,6 +632,12 @@ func open(f *os.File, light bool) (*File, *Columns, error) {
 			return nil, nil, corrupt("the id order is wrong at %d", k)
 		}
 	}
+	d, derr := readDetails(detailsPathBeside(f.Name()), n, build, light)
+	if derr != nil {
+		lf.DetailsProblem = derr
+	} else {
+		cols.Details = d
+	}
 	return lf, cols, nil
 }
 
@@ -834,6 +846,9 @@ func Check(path string) (BuildID, int, error) {
 	lf, _, err := open(f, true)
 	if err != nil {
 		return BuildID{}, 0, err
+	}
+	if lf.DetailsProblem != nil {
+		return BuildID{}, 0, lf.DetailsProblem
 	}
 	h, err := readHeader(f)
 	if err != nil {

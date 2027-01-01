@@ -1078,7 +1078,10 @@ func browseRecords(published []models.Asset) []storage.CatalogRecord {
 // browseRecord turns one published listing into a catalog record.
 func browseRecord(a *models.Asset) storage.CatalogRecord {
 	category := storage.CatalogCategoryGames
-	if a.KindOrAsset() != models.KindGames {
+	switch {
+	case a.IsMore():
+		category = models.CategoryOfKind(a.Kind)
+	case a.KindOrAsset() != models.KindGames:
 		category = "game-assets"
 	}
 	return storage.CatalogRecord{

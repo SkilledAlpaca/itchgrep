@@ -232,6 +232,42 @@ func TestTagsAndLLMsRoutesAreLimitedAndCountedAsOther(t *testing.T) {
 	assert.EqualValues(t, 1, c.Snapshot().Other, "a /tags view is counted under other")
 }
 
+// TestSharedCollectionRoutesAreLimitedAndCountedAsOther: the shell and the
+// lookup answer, share the limiter's budget (a POST draws a token like a GET),
+// and are not a named /stats bucket.
+func TestSharedCollectionRoutesAreLimitedAndCountedAsOther(t *testing.T) {
+	t.Setenv("RATE_LIMIT_RPS", "1")
+	t.Setenv("RATE_LIMIT_BURST", "1")
+	h := web.NewHandler(cache.NewCache(36), 0, nil)
+	r := newRouter(h, metrics.New(), web.NewLimiter())
+
+	do := func(method, target, addr string) int {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, target, strings.NewReader(`{"ids":["1"]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = addr
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+	assert.NotEqual(t, http.StatusTooManyRequests, do(http.MethodPost, "/shared/listings", "10.5.0.1:1"))
+	assert.Equal(t, http.StatusTooManyRequests, do(http.MethodPost, "/shared/listings", "10.5.0.1:1"), "a lookup is limited")
+	assert.NotEqual(t, http.StatusNotFound, do(http.MethodGet, "/shared", "10.5.0.2:1"))
+	assert.Equal(t, http.StatusTooManyRequests, do(http.MethodGet, "/shared", "10.5.0.2:1"), "the page is limited")
+	assert.Equal(t, http.StatusMethodNotAllowed, do(http.MethodGet, "/shared/listings", "10.5.0.3:1"), "ids are not read from an address")
+
+	marked := map[string]bool{}
+	require.NoError(t, chi.Walk(r, func(method, route string, _ http.Handler, mws ...func(http.Handler) http.Handler) error {
+		for _, mw := range mws {
+			if reflect.ValueOf(mw).Pointer() == rateLimitedGroupMarkerPointer() {
+				marked[route] = true
+			}
+		}
+		return nil
+	}))
+	assert.False(t, marked["/shared"])
+	assert.False(t, marked["/shared/listings"])
+}
+
 // TestWWWIsRedirectedByTheRealRouterButProbesAreNot drives the whole stack:
 // the www host is sent to the canonical origin, every other host and the two
 // probes are not.

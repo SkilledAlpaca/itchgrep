@@ -204,6 +204,35 @@ func internTags(tags []string, in map[string]string) {
 	}
 }
 
+// CapTags cuts tags to MaxTagsPerGame, keeping the most widely shared first (by
+// the counts in shared, then by name). The explicit tags are exempt from the cut:
+// they are all kept, and the others fill what room is left, so a listing that is
+// explicit never stops being so for having many tags. The result is a new slice
+// when anything was cut, and the order is not defined.
+func CapTags(tags []string, shared map[string]int) []string {
+	if len(tags) <= MaxTagsPerGame {
+		return tags
+	}
+	var explicit, rest []string
+	for _, t := range tags {
+		if IsExplicitTag(t) {
+			explicit = append(explicit, t)
+		} else {
+			rest = append(rest, t)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool {
+		if shared[rest[i]] != shared[rest[j]] {
+			return shared[rest[i]] > shared[rest[j]]
+		}
+		return rest[i] < rest[j]
+	})
+	if room := max(MaxTagsPerGame-len(explicit), 0); len(rest) > room {
+		rest = rest[:room]
+	}
+	return append(explicit, rest...)
+}
+
 // MergeGameTags adds what the games' own pages say to their tags, in place, and
 // is idempotent: merging the result again changes nothing.
 //
@@ -278,21 +307,33 @@ func (m *GameTagMerger) Apply(a *Asset) {
 		if !ValidTagSlug(s) || slices.Contains(a.Tags, s) {
 			continue
 		}
-		if _, known := m.vocab[s]; known || shared[s] >= MinSharedGameTag {
+		// An explicit tag is always kept, shared or not, whatever room is left.
+		if _, known := m.vocab[s]; known || shared[s] >= MinSharedGameTag || IsExplicitTag(s) {
 			extra = append(extra, s)
 		}
 	}
-	room := MaxTagsPerGame - len(a.Tags)
-	if len(extra) > 0 && room > 0 {
+	var explicit []string
+	rest := extra[:0]
+	for _, s := range extra {
+		if IsExplicitTag(s) {
+			explicit = append(explicit, s)
+		} else {
+			rest = append(rest, s)
+		}
+	}
+	extra = rest
+	room := MaxTagsPerGame - len(a.Tags) - len(explicit)
+	if len(extra)+len(explicit) > 0 {
 		sort.Slice(extra, func(x, y int) bool {
 			if shared[extra[x]] != shared[extra[y]] {
 				return shared[extra[x]] > shared[extra[y]]
 			}
 			return extra[x] < extra[y]
 		})
-		if len(extra) > room {
-			extra = extra[:room]
+		if len(extra) > max(room, 0) {
+			extra = extra[:max(room, 0)]
 		}
+		extra = append(extra, explicit...)
 		tags := make([]string, 0, len(a.Tags)+len(extra))
 		tags = append(tags, a.Tags...)
 		tags = append(tags, extra...)

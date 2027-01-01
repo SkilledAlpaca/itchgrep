@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"itchgrep/internal/logging"
+	"itchgrep/internal/storage"
 	"itchgrep/pkg/models"
 	"itchgrep/pkg/money"
 	"math"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/blevesearch/bleve/v2"
@@ -62,6 +65,12 @@ type SearchOptions struct {
 	// is a filter rather than a different search path - and one every request
 	// carries, since the ?kind= control shapes the whole result set.
 	Kind string
+
+	// Details are the filters of the More filters panel (platform, engine, license,
+	// session length, input, language, accessibility). A listing with no details is
+	// left out of an answer that has any of them, and a dataset with none answers
+	// nothing. Sort SortGems is the hidden gems filter and ordering in one.
+	Details models.DetailFilter
 
 	// MinFirstSeen filters to assets whose FirstSeenUnix is at least this
 	// value. Zero means no filter - most callers do not care when an asset
@@ -184,14 +193,42 @@ type Results struct {
 	Dataset DatasetInfo
 }
 
-// Catalogs is a result count per catalog. The count of everything is Assets
-// plus Games, so it is not stored.
+// Catalogs is a result count per catalog. The count of everything is the sum, so
+// it is not stored. More is the six more categories in the order of
+// models.MoreKinds.
 type Catalogs struct {
 	Assets, Games int64
+	More          [models.NumKinds - 2]int64
 }
 
-// All is the count of both catalogs together.
-func (c Catalogs) All() int64 { return c.Assets + c.Games }
+// All is the count of every catalog together.
+func (c Catalogs) All() int64 {
+	n := c.Assets + c.Games
+	for _, m := range c.More {
+		n += m
+	}
+	return n
+}
+
+// For is the count of one catalog, zero for a kind that is none.
+func (c Catalogs) For(kind string) int64 {
+	switch i := models.KindIndex(kind); {
+	case i == 0:
+		return c.Assets
+	case i == 1:
+		return c.Games
+	case i >= 2:
+		return c.More[i-2]
+	}
+	return 0
+}
+
+// catalogsOf is Catalogs from counts in the order of models.KindIndex.
+func catalogsOf(n [models.NumKinds]int64) *Catalogs {
+	c := &Catalogs{Assets: n[0], Games: n[1]}
+	copy(c.More[:], n[2:])
+	return c
+}
 
 // DatasetInfo is what a response needs to know about the dataset it was built
 // from, copied out of it so that it can be used after the request's view is
@@ -207,13 +244,35 @@ type DatasetInfo struct {
 	HasPriceBands, HasKind, HasGames bool
 
 	hasRecency bool
+
+	// Details is what the More filters panel can offer, nil when the dataset has
+	// no details; MoreKinds the more categories that have a listing, in the order
+	// of models.MoreKinds; hasGems whether the Hidden gems sort is offered.
+	Details   *DetailInfo
+	MoreKinds []string
+	hasGems   bool
+	// HasDated is set when at least one listing has a known date of its own
+	// (Asset.Dated), which the scoped feeds need for the listings other than game
+	// assets (models.SortDated). It is false for data published before the dates
+	// were. Game assets are dated by when they were first seen when they have no
+	// date of their own, so they do not need it.
+	HasDated bool
 }
+
+// HasGems reports whether the dataset has enough scored listings to offer the
+// Hidden gems sort.
+func (d DatasetInfo) HasGems() bool { return d.hasGems }
 
 // HasRecencyFor is Cache.HasRecencyFor for the dataset.
 func (d DatasetInfo) HasRecencyFor(kind string) bool { return recencyFor(d.hasRecency, kind) }
 
 func (d *dataset) info() DatasetInfo {
-	return DatasetInfo{Updated: d.dataUpdatedTime, Rates: d.rates, HasPriceBands: d.hasPriceBands, HasKind: d.hasKind, HasGames: d.hasGames, hasRecency: d.hasRecency}
+	info := DatasetInfo{Updated: d.dataUpdatedTime, Rates: d.rates, HasPriceBands: d.hasPriceBands, HasKind: d.hasKind, HasGames: d.hasGames, hasRecency: d.hasRecency}
+	if e := d.eng; e != nil {
+		info.Details, info.MoreKinds, info.hasGems = e.detInfo, e.moreKinds, e.hasGems()
+		info.HasDated = e.nDated > 0
+	}
+	return info
 }
 
 // resolvedSort is the ordering to apply, filling in the default. Relevance is
@@ -221,7 +280,7 @@ func (d *dataset) info() DatasetInfo {
 // scores identically and "best match" degenerates into index order.
 func (o SearchOptions) resolvedSort() string {
 	switch o.Sort {
-	case models.SortPopular, models.SortTitle, models.SortPrice, models.SortRecent, models.SortNew:
+	case models.SortPopular, models.SortTitle, models.SortPrice, models.SortRecent, models.SortNew, models.SortGems, models.SortDated:
 		return o.Sort
 	case models.SortRelevance:
 		if o.Query != "" {
@@ -245,7 +304,8 @@ func (o SearchOptions) resolvedSort() string {
 // answer than a search.
 func (o SearchOptions) filtered() bool {
 	return o.Query != "" || len(o.Tags) > 0 || len(o.ExcludeTags) > 0 ||
-		o.Price != "" || o.hasRange || o.MinPrice != "" || o.MaxPrice != "" || o.Author != "" || o.Kind != "" || o.MinFirstSeen > 0 || o.Like != ""
+		o.Price != "" || o.hasRange || o.MinPrice != "" || o.MaxPrice != "" || o.Author != "" || o.Kind != "" || o.MinFirstSeen > 0 || o.Like != "" ||
+		!o.Details.IsZero() || o.Sort == models.SortGems || o.Sort == models.SortDated
 }
 
 // EnsureFresh starts a reload of the dataset if storage holds a newer one, and
@@ -331,6 +391,11 @@ func (v *view) degraded(opts SearchOptions) SearchOptions {
 	if opts.Kind == models.KindAssets && !v.hasKind {
 		opts.Kind = ""
 	}
+	// The Hidden gems sort needs scores: without enough of them it is the default
+	// order, as a recency sort without ranks is.
+	if opts.Sort == models.SortGems && !v.eng.hasGems() {
+		opts.Sort = models.SortPopular
+	}
 	opts.HideExplicit, opts.forced = v.hideFor(opts)
 	return opts
 }
@@ -407,7 +472,7 @@ func (v *view) facetAll(ctx context.Context, opts SearchOptions, like *simList) 
 		if anyWord && !canFallBack(opts) {
 			break
 		}
-		got, err := v.collect(ctx, buildQueryMode(opts, like, anyWord), opts.resolvedSort(), like, 0, true, nil, opts.HideExplicit)
+		got, err := v.collect(ctx, buildQueryMode(opts, like, anyWord), opts.resolvedSort(), like, 0, true, nil, opts.HideExplicit, v.postFor(opts))
 		if err != nil {
 			return nil, err
 		}
@@ -513,7 +578,7 @@ func (c *Cache) FindContext(ctx context.Context, opts SearchOptions) (Results, e
 func (v *view) find(ctx context.Context, opts SearchOptions) (Results, error) {
 	opts = v.degraded(opts)
 	// Tabs are only drawn for a dataset with both catalogs.
-	opts.WantCatalogs = opts.WantCatalogs && v.hasKind && v.hasGames
+	opts.WantCatalogs = opts.WantCatalogs && v.hasKind && (v.hasGames || len(v.eng.moreKindsOrNil()) > 0)
 
 	res, err := v.findDegraded(ctx, opts)
 	if err == nil {
@@ -716,10 +781,32 @@ func (v *view) searchIndexContext(ctx context.Context, opts SearchOptions, useHi
 	return results, nil
 }
 
+// errIndexFault is what a search of an index that an earlier search faulted on
+// returns at once.
+var errIndexFault = errors.New("cache: the index is damaged and is being rebuilt")
+
+// indexSearches counts the searches run in the index, for a test to tell that a
+// request which needs none ran none.
+var indexSearches atomic.Int64
+
 // indexSearch runs one search in the index, inside a search slot and under ctx.
 // Every request-path search goes through here, so the number running at once is
 // bounded and one whose caller has gone stops instead of finishing for no one.
-func (v *view) indexSearch(ctx context.Context, req *bleve.SearchRequest) (*bleve.SearchResult, error) {
+//
+// The index's segments are mapped into memory, and one that is cut short after it
+// was opened makes a read past its end a fault, which ends the process unless the
+// goroutine asked for a panic instead. Asked for here, for the search's own
+// goroutine; the panic becomes an error for this request, and the index is marked
+// for a rebuild, and not searched again until a new dataset replaces it, so that a
+// later search does not walk into the same damage by a path this cannot guard. A
+// fault in a goroutine the search starts (bleve reads a field's dictionary in
+// its own) still ends the process; the container's restart then opens the index
+// again, and one that will not open is marked (openGuarded).
+func (v *view) indexSearch(ctx context.Context, req *bleve.SearchRequest) (res *bleve.SearchResult, err error) {
+	indexSearches.Add(1)
+	if v.indexFault.Load() {
+		return nil, errIndexFault
+	}
 	if ctx.Value(slotHeld{}) == nil {
 		release, err := v.slots.acquire(ctx)
 		if err != nil {
@@ -727,7 +814,36 @@ func (v *view) indexSearch(ctx context.Context, req *bleve.SearchRequest) (*blev
 		}
 		defer release()
 	}
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if r := recover(); r != nil {
+			// Only a memory fault (what SetPanicOnFault produces) is damage to the
+			// index. Any other panic is a bug in this request's path: it goes on to
+			// net/http, which ends that one request, and the index stays in use.
+			if !isMemoryFault(r) {
+				panic(r)
+			}
+			v.indexFault.Store(true)
+			res, err = nil, fmt.Errorf("cache: searching the index panicked: %v", r)
+			logging.Error("Searching the index panicked, the index may be damaged: %v\n%s", r, debug.Stack())
+			if v.owner != nil {
+				v.owner.markListingsFault(storage.IndexPath(), fmt.Sprintf("a search of the index at %s panicked: %v", storage.IndexPath(), r))
+			}
+		}
+	}()
 	return v.index.SearchInContext(ctx, req)
+}
+
+// isMemoryFault reports whether a recovered panic value is a fault on a memory
+// address: a runtime error with an Addr method, which is what a read past the end
+// of a mapped file gives when the goroutine asked for a panic on fault.
+func isMemoryFault(r any) bool {
+	re, ok := r.(runtime.Error)
+	if !ok {
+		return false
+	}
+	_, ok = re.(interface{ Addr() uintptr })
+	return ok
 }
 
 // slotHeld marks a context whose caller already holds a search slot, for a
@@ -818,30 +934,27 @@ func (v *view) queryWords(ctx context.Context, opts SearchOptions, like *simList
 // request's own catalog is the total it already has; the others cost one
 // count-only search (see countMatches).
 func (v *view) countCatalogs(ctx context.Context, opts SearchOptions, like *simList, total int64, anyWord bool) (*Catalogs, error) {
-	count := func(kind string) (int64, error) {
-		other := opts
-		other.Kind = kind
-		return v.countMatches(ctx, buildQueryMode(other, like, anyWord), opts.HideExplicit)
-	}
-	switch opts.resolvedKind() {
-	case models.KindAssets:
-		g, err := count(models.KindGames)
-		if err != nil {
-			return nil, err
-		}
-		return &Catalogs{Assets: total, Games: g}, nil
-	case models.KindGames:
-		a, err := count(models.KindAssets)
-		if err != nil {
-			return nil, err
-		}
-		return &Catalogs{Assets: a, Games: total}, nil
-	}
-	g, err := count(models.KindGames)
+	other := opts
+	other.Kind = ""
+	post := v.postFor(opts)
+	n, dropped, err := v.countKinds(ctx, buildQueryMode(other, like, anyWord), opts.HideExplicit, post)
 	if err != nil {
 		return nil, err
 	}
-	return &Catalogs{Assets: total - g, Games: g}, nil
+	if dropped > 0 && post == nil {
+		// A match with no asset has no catalog the pass can read: ask the index for
+		// each catalog's count, as the term it keeps says.
+		kinds := append([]string{models.KindAssets, models.KindGames}, v.eng.moreKinds...)
+		for _, kind := range kinds {
+			other.Kind = kind
+			c, err := v.countMatches(ctx, buildQueryMode(other, like, anyWord), opts.HideExplicit)
+			if err != nil {
+				return nil, err
+			}
+			n[models.KindIndex(kind)] = c
+		}
+	}
+	return catalogsOf(n), nil
 }
 
 // countCatalogsHeld is countCatalogs under a slot of its own.
@@ -862,14 +975,14 @@ func (v *view) runQuery(ctx context.Context, opts SearchOptions, like *simList, 
 		cs = &catalogSplit{only: opts.resolvedKind()}
 		q.Kind = ""
 	}
-	got, err := v.collect(ctx, buildQueryMode(q, like, anyWord), opts.resolvedSort(), like, from+size, facets, cs, opts.HideExplicit)
+	got, err := v.collect(ctx, buildQueryMode(q, like, anyWord), opts.resolvedSort(), like, from+size, facets, cs, opts.HideExplicit, v.postFor(opts))
 	if err != nil {
 		return indexAnswer{}, err
 	}
 
 	ans := indexAnswer{total: got.total, pos: []int32{}, dropped: got.dropped, explicit: got.explicit}
 	if cs != nil && got.dropped == 0 {
-		ans.cat = &Catalogs{Assets: cs.assets, Games: cs.games}
+		ans.cat = catalogsOf(cs.n)
 	}
 	if facets {
 		// A narrowed search ranks its tags by lift, which needs every tag the
@@ -1022,8 +1135,7 @@ func buildQueryMode(opts SearchOptions, like *simList, anyWord bool) query.Query
 // "" for anything else - the same "ignore a value we do not know" rule
 // priceQuery applies to Price.
 func (o SearchOptions) resolvedKind() string {
-	switch o.Kind {
-	case models.KindAssets, models.KindGames:
+	if models.ValidKind(o.Kind) {
 		return o.Kind
 	}
 	return ""
@@ -1232,7 +1344,7 @@ func (v *view) catalogFor(opts SearchOptions) map[string]int64 {
 func (o SearchOptions) kindOnly() bool {
 	return o.resolvedKind() != "" && o.Query == "" && len(o.Tags) == 0 && len(o.ExcludeTags) == 0 &&
 		o.Price == "" && !o.hasRange && o.MinPrice == "" && o.MaxPrice == "" && o.Author == "" &&
-		o.MinFirstSeen == 0 && o.Like == ""
+		o.MinFirstSeen == 0 && o.Like == "" && o.Details.IsZero() && o.Sort != models.SortGems && o.Sort != models.SortDated
 }
 
 // rankLift ranks the tags of a narrowed result set by lift, from counts taken
@@ -1383,6 +1495,9 @@ func describe(opts SearchOptions) string {
 	}
 	if opts.Like != "" {
 		parts = append(parts, "like "+opts.Like)
+	}
+	if n := opts.Details.Count(); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d detail filters", n))
 	}
 	parts = append(parts, fmt.Sprintf("page %d", opts.Page))
 	parts = append(parts, "sorted by "+opts.resolvedSort())

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"itchgrep/internal/metrics"
+	"itchgrep/internal/web/templates"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -203,6 +204,27 @@ func TestOnlyAFirstPageNarrowedByAQueryOrFilterIsASearch(t *testing.T) {
 		"/results?q=&cur=EUR&page=1": false,
 	} {
 		assert.Equal(t, want, isSearchRequest(httptest.NewRequest(http.MethodGet, target, nil), "/results"), target)
+	}
+}
+
+func TestADetailFilterOrALimitToAMoreCategoryIsASearchButTheTabsAreNot(t *testing.T) {
+	type searchCase struct {
+		target string
+		want   bool
+	}
+	for _, c := range []searchCase{
+		{"/?" + templates.ParamEngine + "=godot", true},
+		{"/?" + templates.ParamPlatform + "=linux", true},
+		{"/?" + templates.ParamLicense + "=mit", true},
+		{"/?kind=tools", true},
+		{"/?kind=comics&cur=EUR", true},
+		{"/?kind=comics&page=2", false},
+		{"/?kind=games", false},
+		{"/?kind=assets", false},
+		{"/?kind=unknown", false},
+		{"/?" + templates.ParamPlatform + "=nothing", false},
+	} {
+		assert.Equal(t, c.want, isSearchRequest(httptest.NewRequest(http.MethodGet, c.target, nil), "/results"), c.target)
 	}
 }
 

@@ -57,11 +57,11 @@ func TestTextPassCost(t *testing.T) {
 				t.Logf("%-18s %-18s %8.2f ms/op", name, query+" "+mode, float64(r.NsPerOp())/1e6)
 			}
 			run("collect split", func() error {
-				_, err := v.collect(ctx, q, models.SortPopular, nil, 36, true, &catalogSplit{}, hide)
+				_, err := v.collect(ctx, q, models.SortPopular, nil, 36, true, &catalogSplit{}, hide, nil)
 				return err
 			})
 			run("collect", func() error {
-				_, err := v.collect(ctx, q, models.SortPopular, nil, 36, true, nil, hide)
+				_, err := v.collect(ctx, q, models.SortPopular, nil, 36, true, nil, hide, nil)
 				return err
 			})
 			run("count", func() error {

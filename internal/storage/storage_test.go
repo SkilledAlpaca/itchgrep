@@ -89,6 +89,7 @@ func TestPutAssetsIsAtomic(t *testing.T) {
 	// guarantees it; this asserts no temporary file is left behind claiming to
 	// be the real one, and that a failed decode cannot happen mid-publish.
 	dir := useTempDir(t)
+	fixedTagCountsClock(t, time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC))
 
 	require.NoError(t, PutAssets(testAssets()))
 	require.NoError(t, PutAssets(testAssets()[:1]))
@@ -99,7 +100,10 @@ func TestPutAssetsIsAtomic(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	assert.Equal(t, []string{DataFileName}, names, "no temp files may survive a write")
+	assert.Equal(t, []string{DataFileName, TagCountsDirName}, names, "no temp files may survive a write")
+	inner, err := os.ReadDir(filepath.Join(dir, TagCountsDirName))
+	require.NoError(t, err)
+	assert.Len(t, inner, 1, "the two writes were in one week: one weekly file and no temp files")
 
 	got, err := GetAssets()
 	require.NoError(t, err)

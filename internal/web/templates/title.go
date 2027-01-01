@@ -34,6 +34,9 @@ func PageTitle(f Filters, likeTitle string) string {
 	case models.KindAssets:
 		return "Assets — itchgrep"
 	}
+	if models.IsMoreKind(f.Kind) {
+		return models.KindLabel(f.Kind) + " — itchgrep"
+	}
 	return HomeTitle
 }
 

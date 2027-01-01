@@ -115,6 +115,11 @@ templ AssetCard(f Filters, asset models.Asset, rates money.Rates) {
 	@assetCard(f, asset, rates, false)
 }
 
+// collectIcon is the folder on the collections button.
+templ collectIcon() {
+	<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path></svg>
+}
+
 // eagerCovers is how many covers at the top of a first page load at once, not
 // when they come near the view: they are what the first screen shows, and a
 // lazy cover there starts late, after layout.
@@ -129,19 +134,32 @@ templ assetCard(f Filters, asset models.Asset, rates money.Rates, eager bool) {
 		// server for it again. data-price is the price as listed, not a
 		// converted one: a converted figure saved today would read as current
 		// long after the rate moved.
-		<button
-			type="button"
-			class="asset-save js-only"
-			data-save-toggle
-			data-game-id={ asset.GameId }
-			data-title={ asset.Title }
-			data-author={ asset.Author }
-			data-link={ asset.Link }
-			data-thumb={ asset.ThumbUrl }
-			data-price={ priceLabel(Filters{}, asset, rates) }
-			aria-pressed="false"
-			aria-label={ "Save " + displayTitle(asset.Title) }
-		>☆</button>
+		<div class="asset-tools">
+			// The folder opens the collections menu (collections.js). It is
+			// hidden until that script is ready, and the menu reads the listing
+			// from the star beside it.
+			<button
+				type="button"
+				class="asset-collect js-only"
+				data-collect-toggle
+				aria-haspopup="true"
+				aria-expanded="false"
+				aria-label={ "Add " + displayTitle(asset.Title) + " to a collection" }
+			>@collectIcon()</button>
+			<button
+				type="button"
+				class="asset-save js-only"
+				data-save-toggle
+				data-game-id={ asset.GameId }
+				data-title={ asset.Title }
+				data-author={ asset.Author }
+				data-link={ asset.Link }
+				data-thumb={ asset.ThumbUrl }
+				data-price={ priceLabel(Filters{}, asset, rates) }
+				aria-pressed="false"
+				aria-label={ "Save " + displayTitle(asset.Title) }
+			>☆</button>
+		</div>
 		// templ.URL, not templ.SafeURL: asset.Link and asset.ThumbUrl are
 		// scraped verbatim from itch.io's own markup, not constructed by this
 		// site, so they are exactly the untrusted input templ.SafeURL's type
@@ -195,6 +213,13 @@ templ assetCard(f Filters, asset models.Asset, rates money.Rates, eager bool) {
 				}
 			</span>
 		</div>
+		@AssetRating(asset)
+		if asset.IsMore() {
+			// A category listing says which it is, as a game does, in text.
+			<p class={ "asset-eyebrow", templ.KV("visually-hidden", f.Kind != "") }>
+				<span class="asset-kind">{ kindEyebrow(asset.Kind) }</span>
+			</p>
+		}
 		if asset.KindOrAsset() == models.KindGames {
 			// Only games carry the label, in text with the genre beside it, not
 			// by color. It is always in the markup for assistive technology and
@@ -266,9 +291,9 @@ templ NoResults(f Filters, r Results) {
 		if f.Like != "" {
 			@noSimilar(f, r)
 		} else if f.Query != "" {
-			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } match “{ queryExcerpt(f.Query) }”.</h2>
+			<h2 id="results" tabindex="-1">No { emptyNoun(f, r) } match “{ queryExcerpt(f.Query) }”.</h2>
 		} else {
-			<h2 id="results" tabindex="-1">No { pluralNoun(f, r) } match these filters.</h2>
+			<h2 id="results" tabindex="-1">No { emptyNoun(f, r) } match these filters.</h2>
 		}
 		if allExplicitHidden(r) {
 			// The advice that follows is about spelling and filters, and neither is
@@ -276,13 +301,8 @@ templ NoResults(f Filters, r Results) {
 			@explicitEmpty(f, r)
 		} else if f.Like != "" {
 			// The notice above says it all.
-		} else if f.Narrowed() {
-			<p>Every filter narrows the results. Try removing one.</p>
-			<p>@control("clear-filters", f.Cleared(), "Clear filters")</p>
-		} else if f.Query != "" {
-			<p>Check the spelling, try fewer or broader words, or put a phrase in quotation marks to match it exactly.</p>
 		} else {
-			<p>There is nothing to show yet.</p>
+			@noResultsTips(f, r)
 		}
 		<p class="notice-actions">
 			// With the explicit listings shown by choice, the way out keeps the

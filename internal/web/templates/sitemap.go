@@ -43,6 +43,8 @@ var sitemapPages = []sitemapPage{
 	{"/", true},
 	{"/tags", true},
 	{"/new", true},
+	{"/trends", true},
+	{"/help", false},
 	{"/about", false},
 	{"/privacy", false},
 	{"/stats", false},

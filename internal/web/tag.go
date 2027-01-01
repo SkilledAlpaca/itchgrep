@@ -44,6 +44,9 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 			target += "?" + r.URL.RawQuery
 		}
 		h.cacheable(w, h.lastModified())
+		if h.cache.Uncacheable() {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		http.Redirect(w, r, target, http.StatusMovedPermanently)
 		return
 	}
@@ -56,6 +59,9 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		target := "/tag/" + slug
 		if len(q) > 0 {
 			target += "?" + q.Encode()
+		}
+		if h.cache.Uncacheable() {
+			w.Header().Set("Cache-Control", "no-store")
 		}
 		http.Redirect(w, r, target, http.StatusFound)
 		return

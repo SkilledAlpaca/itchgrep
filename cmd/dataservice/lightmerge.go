@@ -47,7 +47,7 @@ func mergeLight(published func(func(*models.Asset) error) error, r lightRun, dro
 		seen  = make(map[string]struct{}, len(r.sighted))
 	)
 	err := published(func(p *models.Asset) error {
-		if p.KindOrAsset() == models.KindGames {
+		if !p.IsAsset() {
 			return nil
 		}
 		if _, dup := seen[p.GameId]; dup {

@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -70,9 +69,17 @@ var errNoCatalog = errors.New("there is no catalog file")
 
 // fewerError says the catalog now yields far fewer scanned games than the
 // published dataset holds.
-type fewerError struct{ found, previous int }
+type fewerError struct {
+	found, previous int
+	// kind is the catalog that came up short, empty for the scanned games.
+	kind string
+}
 
 func (e *fewerError) Error() string {
+	if e.kind != "" && e.kind != models.KindGames {
+		_, plural := models.KindNoun(e.kind)
+		return fmt.Sprintf("the catalog yields %d %s, under half of the %d already published", e.found, plural, e.previous)
+	}
 	return fmt.Sprintf("the catalog yields %d scanned games, under half of the %d already published", e.found, e.previous)
 }
 
@@ -93,6 +100,23 @@ type mergePolicy struct {
 	// unlisted is what to do with a published scanned game the sitemap no longer
 	// lists. Nil drops them all, as every publish but a light run's does.
 	unlisted *unlistedPolicy
+
+	// kind is the catalog to read: models.KindGames when empty, or one of
+	// models.MoreKinds (ADR 0022).
+	kind string
+
+	// seenCount and seenBuild are the ids the count pass and the build pass have
+	// taken, shared by the catalogs of one publish so that an id is published once
+	// whichever catalog's record claims it first. Nil means a set of their own.
+	seenCount, seenBuild *idSet
+}
+
+// categoryOf is the catalog's category slug for kind (games when empty).
+func categoryOf(kind string) string {
+	if kind == "" || kind == models.KindGames {
+		return storage.CatalogCategoryGames
+	}
+	return models.CategoryOfKind(kind)
 }
 
 // unlistedPolicy makes a publish count, and optionally keep, the published
@@ -123,6 +147,9 @@ type scannedGames struct {
 	// closeFn releases what the games are read from, when they were not read to
 	// the end.
 	closeFn func()
+	// ids is the ids this read published, when it keeps them (a read of the
+	// catalog does), for the catalogs after it to leave out.
+	ids *idSet
 }
 
 // emptyScanned adds nothing.
@@ -175,6 +202,11 @@ func scannedKey(pop int64, id uint64) []byte {
 // only to be written to the sort. What stays in memory is the set of ids seen,
 // the count of each tag slug and the sort's budget.
 func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolicy) (*scannedGames, error) {
+	kind := policy.kind
+	if kind == "" {
+		kind = models.KindGames
+	}
+	category := categoryOf(kind)
 	c, err := storage.OpenCatalogReadOnly()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -190,7 +222,7 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 	}
 	eligible := func(seen *idSet, count bool) func(rec storage.CatalogRecord, listed bool) (uint64, bool) {
 		return func(rec storage.CatalogRecord, listed bool) (uint64, bool) {
-			if rec.Outcome != storage.CatalogOK || rec.Recheck || rec.Category != storage.CatalogCategoryGames || rec.Title == "" {
+			if rec.Outcome != storage.CatalogOK || rec.Recheck || rec.Category != category || rec.Title == "" {
 				return 0, false
 			}
 			id, ok := numericID(rec.ID)
@@ -255,7 +287,7 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 	latestFound := func() error {
 		latest = map[uint64]lastSighting{}
 		_, err := sweep(true, func(rec storage.CatalogRecord, _ bool) error {
-			if rec.Outcome != storage.CatalogOK || rec.Recheck || rec.Category != storage.CatalogCategoryGames || rec.Title == "" {
+			if rec.Outcome != storage.CatalogOK || rec.Recheck || rec.Category != category || rec.Title == "" {
 				return nil
 			}
 			id, ok := numericID(rec.ID)
@@ -296,7 +328,11 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 
 	shared := map[string]int{}
 	counted := 0
-	isCounted := eligible(newIDSet(1<<16), true)
+	countSeen := policy.seenCount
+	if countSeen == nil {
+		countSeen = newIDSet(1 << 16)
+	}
+	isCounted := eligible(countSeen, true)
 	if err := each(func(rec storage.CatalogRecord, listed bool) error {
 		if _, ok := isCounted(rec, listed); !ok {
 			return nil
@@ -311,7 +347,7 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 	}
 	isCounted = nil
 	if !policy.allowFewer && policy.previous > 0 && counted*2 < policy.previous {
-		return nil, &fewerError{found: counted, previous: policy.previous}
+		return nil, &fewerError{found: counted, previous: policy.previous, kind: kind}
 	}
 	if policy.release != nil {
 		policy.release()
@@ -322,8 +358,16 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 	threshold := catalogTagThreshold(counted)
 	vocab := storage.GamesVocabulary()
 
-	sorter := spool.NewSorter(run, "scanned", scanSortBudget, 0)
-	isBuilt := eligible(newIDSet(counted), false)
+	sorterName := "scanned"
+	if kind != models.KindGames {
+		sorterName = "scanned-" + kind
+	}
+	sorter := spool.NewSorter(run, sorterName, scanSortBudget, 0)
+	buildSeen := policy.seenBuild
+	if buildSeen == nil {
+		buildSeen = newIDSet(counted)
+	}
+	isBuilt := eligible(buildSeen, false)
 	var buf []byte
 	if err := each(func(rec storage.CatalogRecord, listed bool) error {
 		id, ok := isBuilt(rec, listed)
@@ -335,19 +379,13 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 			if !models.ValidTagSlug(s) {
 				continue
 			}
-			if _, known := vocab[s]; known || shared[s] >= threshold {
+			// An explicit tag is never left out, however few listings share it:
+			// it is what keeps the listing from visitors who hide explicit content.
+			if _, known := vocab[s]; known || shared[s] >= threshold || models.IsExplicitTag(s) {
 				tags = append(tags, s)
 			}
 		}
-		if len(tags) > models.MaxTagsPerGame {
-			sort.Slice(tags, func(i, j int) bool {
-				if shared[tags[i]] != shared[tags[j]] {
-					return shared[tags[i]] > shared[tags[j]]
-				}
-				return tags[i] < tags[j]
-			})
-			tags = tags[:models.MaxTagsPerGame]
-		}
+		tags = models.CapTags(tags, shared)
 		slices.Sort(tags)
 		game := models.Asset{
 			GameId:         rec.ID,
@@ -360,7 +398,7 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 			Price:          rec.Price,
 			PayWhatYouWant: rec.PayWhatYouWant,
 			InvPopularity:  unrankedPopularityFor(rec.Ratings),
-			Kind:           models.KindGames,
+			Kind:           kind,
 			Genre:          rec.Genre,
 		}
 		buf = storage.EncodeAsset(buf[:0], &game)
@@ -375,7 +413,7 @@ func catalogScanned(run *spool.Run, taken map[string]struct{}, policy mergePolic
 	if err != nil {
 		return nil, &spoolFailure{err}
 	}
-	return &scannedGames{closeFn: func() { it.Close() }, each: func(fn func(a *models.Asset) error) error {
+	return &scannedGames{ids: buildSeen, closeFn: func() { it.Close() }, each: func(fn func(a *models.Asset) error) error {
 		defer it.Close()
 		var a models.Asset
 		for {
@@ -494,12 +532,16 @@ func catalogPublishCommand(args []string, ctx context.Context) (err error) {
 	}()
 	fs := flag.NewFlagSet("catalog-publish", flag.ContinueOnError)
 	allowFewer := fs.Bool("allow-fewer", false, "publish even when the catalog yields under half of the scanned games already published")
-	removeScanned := fs.Bool("remove-scanned", false, "republish without any scanned games, and keep every games publish from adding them back until catalog-publish runs again without this flag")
+	removeScanned := fs.Bool("remove-scanned", false, "republish without any scanned games or categories, and keep every games publish from adding them back until catalog-publish runs again without this flag")
+	categories := fs.Bool("categories", false, "also publish the tools, books, comics, soundtracks, physical games and game mods the scan found, replacing the ones published; without it the ones already published are kept as they are")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *removeScanned && *allowFewer {
 		return errors.New("-remove-scanned and -allow-fewer cannot be used together")
+	}
+	if *removeScanned && *categories {
+		return errors.New("-remove-scanned and -categories cannot be used together")
 	}
 	if !*removeScanned && !storage.CatalogExists() {
 		return fmt.Errorf("there is no catalog in %s; run catalog-scan first", storage.Dir())
@@ -549,6 +591,9 @@ func catalogPublishCommand(args []string, ctx context.Context) (err error) {
 	previousCount := sum.nScanned
 
 	var scanned *scannedGames
+	var taken map[string]struct{}
+	var reads []categoryRead
+	seenBuild := newIDSet(1 << 16)
 	if *removeScanned {
 		// The choice is kept first, under the publish lock, so no games publish
 		// can add the scanned games back between here and the end of this one.
@@ -559,14 +604,15 @@ func catalogPublishCommand(args []string, ctx context.Context) (err error) {
 		logging.Warning("Removing the %d scanned games from the published dataset; games publishes add none until catalog-publish runs again without -remove-scanned", previousCount)
 		scanned = emptyScanned()
 	} else {
-		taken := make(map[string]struct{}, len(sum.assetIDs)+len(sum.rankedIDs))
+		taken = make(map[string]struct{}, len(sum.assetIDs)+len(sum.rankedIDs))
 		for id := range sum.assetIDs {
 			taken[id] = struct{}{}
 		}
 		for id := range sum.rankedIDs {
 			taken[id] = struct{}{}
 		}
-		scanned, err = catalogScanned(run, taken, mergePolicy{previous: previousCount, allowFewer: *allowFewer})
+		seenCount := newIDSet(1 << 16)
+		scanned, err = catalogScanned(run, taken, mergePolicy{previous: previousCount, allowFewer: *allowFewer, seenCount: seenCount, seenBuild: seenBuild})
 		var fewer *fewerError
 		switch {
 		case errors.As(err, &fewer):
@@ -578,6 +624,25 @@ func catalogPublishCommand(args []string, ctx context.Context) (err error) {
 		}
 		if scanned.empty {
 			return errors.New("the catalog holds no game that can be published yet, nothing was changed")
+		}
+		// This publish needs the catalog, so a page of it that the details could
+		// not read stops it, as the scanned games' read would have: it must not
+		// publish less than the catalog holds.
+		if err := list.catalogErr; err != nil {
+			scanned.close()
+			return fmt.Errorf("the catalog cannot be read for the page details, nothing was changed: %w", err)
+		}
+		if *categories {
+			reads, err = catalogCategories(run, taken, sum.nMore, *allowFewer, seenCount, seenBuild)
+			if err != nil {
+				if errors.As(err, &fewer) {
+					return fmt.Errorf("%w; nothing was changed. If that is right, run again with -allow-fewer", err)
+				}
+				return fmt.Errorf("the categories cannot be read, nothing was changed: %w", err)
+			}
+			for _, r := range reads {
+				defer r.feed.close()
+			}
 		}
 		if err := setScannedRemoved(false); err != nil {
 			return fmt.Errorf("clearing the choice to remove the scanned games: %w", err)
@@ -596,6 +661,19 @@ func catalogPublishCommand(args []string, ctx context.Context) (err error) {
 		return err
 	}
 	nScanned := scanned.n
+	nCategories := 0
+	if *categories {
+		for _, r := range reads {
+			if err := r.feed.run(list.add); err != nil {
+				return err
+			}
+			nCategories += r.feed.n
+		}
+	} else if !*removeScanned {
+		if nCategories, err = carryCategories(list, taken, seenBuild); err != nil {
+			return err
+		}
+	}
 	built, err := list.finish()
 	if err != nil {
 		return err
@@ -628,7 +706,7 @@ func catalogPublishCommand(args []string, ctx context.Context) (err error) {
 		return restoreIndexAgreement(fmt.Errorf("storage.PutAssets: %w", err))
 	}
 	clearIndexStaleMarker()
-	logging.Info("Published %d assets and %d games (%d of them scanned)", nAssets, nRanked+nScanned, nScanned)
+	logging.Info("Published %d assets, %d games (%d of them scanned) and %d listings in the other categories", nAssets, nRanked+nScanned, nScanned, nCategories)
 
 	stats, err := storage.GetStats()
 	if err != nil {

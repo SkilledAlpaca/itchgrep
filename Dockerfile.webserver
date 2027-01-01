@@ -53,7 +53,7 @@ RUN templ generate
 # Not touched: htmx.min.js (already minified) and vendor/fleeceforge-chrome/
 # (the kit's own files, byte for byte as published; the comments left in them
 # are small and the repo tests them against the kit's manifest).
-RUN cd internal/web/static && for f in app.css app.js width.js; do \
+RUN cd internal/web/static && for f in app.css app.js collections.js width.js; do \
 	esbuild "$f" --minify-whitespace --target=esnext --charset=utf8 \
 		--legal-comments=inline --log-level=warning --allow-overwrite --outfile="$f" || exit 1; \
 	done

@@ -38,14 +38,6 @@ func figureCount(n uint64) string {
 func itoa(n int) string { return fmt.Sprintf("%d", n) }
 
 // valueY is where the last value's label sits: just above the final marker.
-// The plot leaves chartTop pixels above its top gridline for it.
-func valueY(c LineChart) string { return endLabelY(c.LastY, c.LastBelow) }
-
-// endLabelY is valueY for any line: under the marker when the other line's end
-// label would otherwise sit on this one.
-func endLabelY(y float64, below bool) string {
-	if below {
-		return chartPx(y + 20)
-	}
-	return chartPx(y - 12)
-}
+// The plot leaves chartTop pixels (panelTop in a stacked chart) above its top
+// gridline for it.
+func valueY(c LineChart) string { return chartPx(c.LastY - 12) }

@@ -413,7 +413,7 @@ func TestStatsHandlerWorksWithNilMetrics(t *testing.T) {
 // counting-since ISO instant. It is digits chosen by the clock, so "429" turns
 // up in it whenever the date happens to contain it, which says nothing about
 // status codes.
-var machineTimestamps = regexp.MustCompile(`datetime="[^"]*"`)
+var machineTimestamps = regexp.MustCompile(`(datetime|data-when)="[^"]*"`)
 
 func TestStatsPageCarriesNoPerClientInformation(t *testing.T) {
 	// The counters never store an address, a user agent or a query string

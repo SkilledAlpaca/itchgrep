@@ -47,10 +47,12 @@ type builder struct {
 	tagIDs map[string]uint32
 	ids    []uint32
 	next   int
+	det    detailBuilder
 }
 
 func newBuilder(n int, rates money.Rates, titles titleRanker) *builder {
 	return &builder{
+		det: detailBuilder{n: n},
 		c: &Columns{
 			N:         n,
 			Pop:       make([]int64, n),
@@ -82,6 +84,8 @@ func (b *builder) add(a *models.Asset) error {
 	if a.KindOrAsset() == models.KindGames {
 		c.Flags[i] |= FlagGames
 	}
+	c.Flags[i] |= moreKindBits(a.Kind)
+	b.det.add(i, a)
 	c.Pop[i] = a.InvPopularity
 	c.Recency[i] = a.RecencyRank()
 	c.FirstSeen[i] = a.FirstSeenUnix()
@@ -111,6 +115,7 @@ func (b *builder) finish() (*Columns, error) {
 		return nil, err
 	}
 	b.c.TitleGroup = groups
+	b.c.Details = b.det.finish()
 	return b.c, nil
 }
 

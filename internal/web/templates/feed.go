@@ -66,16 +66,26 @@ type atomSummary struct {
 // re-filter or re-sort. likeTitle is the ?like= source asset's title, the
 // same way cache.Results.LikeTitle threads it to the results page - empty
 // when f.Like is unset or matched nothing.
-func NewFeed(f Filters, assets []models.Asset, rates money.Rates, newestCrawl time.Time, likeTitle string) atomFeed {
+func NewFeed(f Filters, assets []models.Asset, rates money.Rates, newestCrawl time.Time, likeTitle string, choices *DetailChoices) atomFeed {
+	return newFeed(f.FeedURL(), f.ShareURL(), feedTitle(f, likeTitle, choices), f, assets, rates, newestCrawl, false)
+}
+
+// newFeed is NewFeed with the feed's address, the page address it describes and
+// its title already decided, so the scoped feeds (see NewScopedFeed) share the
+// whole of the document code. With dated set each entry's date is the listing's
+// own Dated, else the first-seen date for a game asset, and any other listing
+// without a Dated is not an entry; otherwise it is the first-seen date, and a
+// listing without one is not an entry either, because no date is made up.
+func newFeed(selfURL, pageURL, title string, f Filters, assets []models.Asset, rates money.Rates, newestCrawl time.Time, dated bool) atomFeed {
 	feed := atomFeed{
-		ID:    BaseURL + f.FeedURL(),
-		Title: feedTitle(f, likeTitle),
+		ID:    BaseURL + selfURL,
+		Title: title,
 		Links: []atomLink{
 			// self: what a reader re-fetches on its own schedule. alternate:
 			// the human-readable page the same filters describe, so a client
 			// that shows "view on site" has somewhere to send a click.
-			{Rel: "self", Type: "application/atom+xml", Href: BaseURL + f.FeedURL()},
-			{Rel: "alternate", Type: "text/html", Href: BaseURL + f.ShareURL()},
+			{Rel: "self", Type: "application/atom+xml", Href: BaseURL + selfURL},
+			{Rel: "alternate", Type: "text/html", Href: BaseURL + pageURL},
 		},
 	}
 
@@ -85,12 +95,33 @@ func NewFeed(f Filters, assets []models.Asset, rates money.Rates, newestCrawl ti
 	// when the underlying data was last published, which is the newest true
 	// statement available.
 	updated := newestCrawl
-	if len(assets) > 0 && !assets[0].FirstSeen.IsZero() {
-		updated = assets[0].FirstSeen
-	}
-	feed.Updated = formatAtomTime(updated)
 
 	for _, a := range assets {
+		seen := a.FirstSeen
+		if dated {
+			// A game asset is always dated by when it was first seen, as the
+			// original feed does, so its date never jumps later. Any other
+			// listing is dated by the end of its Dated day, the key the cache
+			// orders the feed by; with no Dated it has no date.
+			seen = time.Time{}
+			if a.IsAsset() {
+				seen = a.FirstSeen
+			} else if a.Dated > 0 {
+				seen = datedTime(a.Dated).Add(24*time.Hour - time.Minute)
+				// Not later than the data the feed describes: the end of today is
+				// in the future. Capping keeps the order the cache sorted by, since
+				// a cap never puts an earlier entry after a later one.
+				if !newestCrawl.IsZero() && seen.After(newestCrawl) {
+					seen = newestCrawl
+				}
+			}
+		}
+		if seen.IsZero() {
+			continue
+		}
+		if len(feed.Entries) == 0 {
+			updated = seen
+		}
 		feed.Entries = append(feed.Entries, atomEntry{
 			// The itch.io page, not a synthetic itchgrep URL: it is the one
 			// stable, dereferenceable identifier this site already has for
@@ -98,11 +129,12 @@ func NewFeed(f Filters, assets []models.Asset, rates money.Rates, newestCrawl ti
 			ID:      a.Link,
 			Title:   displayTitle(a.Title),
 			Author:  atomAuthor{Name: a.Author},
-			Updated: formatAtomTime(a.FirstSeen),
+			Updated: formatAtomTime(seen),
 			Link:    atomLink{Rel: "alternate", Href: a.Link},
 			Summary: atomSummary{Type: "text", Text: feedSummary(f, a, rates)},
 		})
 	}
+	feed.Updated = formatAtomTime(updated)
 	return feed
 }
 
@@ -125,7 +157,18 @@ func formatAtomTime(t time.Time) string {
 
 // feedTitle describes the filters a feed was built from, so a subscriber with
 // several itchgrep feeds in a reader can tell them apart without opening one.
-func feedTitle(f Filters, likeTitle string) string {
+func feedTitle(f Filters, likeTitle string, choices *DetailChoices) string {
+	parts := f.feedParts(likeTitle, choices)
+	if len(parts) == 0 {
+		return "itchgrep — New Assets"
+	}
+	return "itchgrep — " + strings.Join(parts, ", ")
+}
+
+// feedParts is the words of a feed's title that come from the filters. choices
+// are the names of the More filters options the data offers, so a choice is
+// written as its name ("Godot") and not its address word.
+func (f Filters) feedParts(likeTitle string, choices *DetailChoices) []string {
 	var parts []string
 	if f.Query != "" {
 		parts = append(parts, "“"+f.Query+"”")
@@ -152,13 +195,13 @@ func feedTitle(f Filters, likeTitle string) string {
 	if f.Price != "" {
 		parts = append(parts, priceFilterLabel(f.Price))
 	}
+	if label := f.DetailFilterLabel(choices); label != "" {
+		parts = append(parts, label)
+	}
 	if len(f.NotTags) > 0 {
 		parts = append(parts, "without "+strings.Join(f.NotTags, " + "))
 	}
-	if len(parts) == 0 {
-		return "itchgrep — New Assets"
-	}
-	return "itchgrep — " + strings.Join(parts, ", ")
+	return parts
 }
 
 // feedSummary is an entry's body: the description, with the price appended so

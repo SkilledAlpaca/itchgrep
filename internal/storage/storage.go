@@ -505,9 +505,17 @@ func PutAssetsFrom(src AssetSource) error {
 	if err != nil {
 		return fmt.Errorf("storage.PutAssets: %w", err)
 	}
-	return writeAtomicStream(DataFileName, func(w io.Writer) error {
-		return encodeAssets(w, prepared)
-	})
+	counts := newTagCounter()
+	counted := countingSource{AssetSource: prepared, c: counts}
+	if err := writeAtomicStream(DataFileName, func(w io.Writer) error {
+		return encodeAssets(w, counted)
+	}); err != nil {
+		return err
+	}
+	// The weekly tag counts are taken in the pass that wrote the list, and saved
+	// only once the list is in place. Whatever happens to them, the publish is done.
+	recordTagCounts(counts)
+	return nil
 }
 
 // encodeAssetSlice is encodeAssets for a list in memory, where a nil list is
