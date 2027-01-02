@@ -39,10 +39,9 @@
 
   /* FleeceForge radius scale: cards 1rem, controls 0.6 to 0.8rem, pills. The
    * kit's own --radius (1.25rem) is for its large panels and is not used. */
-  --r-card: 1rem;
-  --r-ctl: 0.7rem;
-  --r-sm: 0.5rem;
-  --r-pill: 999px;
+  --r-card: 4px;
+  --r-ctl: 4px;
+  --r-sm: 3px;
 }
 
 *,
@@ -158,10 +157,6 @@ select {
   outline-offset: 3px;
 }
 
-:focus-visible:where(:not(.btn)) {
-  border-radius: 0.35rem;
-}
-
 /* The browser's own [hidden] rule loses to any author display value, so a
    flex row such as a sidebar tag stayed visible after the tag search hid it.
    This puts the attribute back in charge of every element it is set on. */
@@ -184,7 +179,7 @@ select {
   flex-direction: row;
   align-items: center;
   gap: 0.5rem;
-  border-radius: 0.5rem;
+  border-radius: 0;
 }
 
 /* The logo is in the home link but drawn over the wrapper's left edge,
@@ -244,7 +239,7 @@ select {
   color: inherit;
   background: none;
   border: 0;
-  border-radius: 0.25rem;
+  border-radius: var(--r-ctl);
   cursor: help;
 }
 
@@ -292,7 +287,7 @@ select {
   right: 0.85rem;
   bottom: 0.3rem;
   height: 3px;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--hpeach);
 }
 
@@ -308,7 +303,7 @@ select {
   text-align: center;
   color: var(--hhead);
   background: var(--hpeach);
-  border-radius: 999px;
+  border-radius: var(--r-sm);
 }
 
 @media (max-width: 30em) {
@@ -600,7 +595,7 @@ main.ff-notfound {
   color: var(--ink);
   background: var(--surface);
   border: 2px solid var(--control);
-  border-radius: 0.8rem;
+  border-radius: var(--r-ctl);
 }
 
 .searchbar input[type="text"]::placeholder {
@@ -632,7 +627,7 @@ main.ff-notfound {
   color: var(--ink-soft);
   background: transparent;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   cursor: pointer;
 }
 
@@ -670,7 +665,7 @@ main.ff-notfound {
   color: var(--ink-soft);
   background: transparent;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   cursor: pointer;
   text-decoration: none;
 }
@@ -680,7 +675,7 @@ main.ff-notfound {
   position: absolute;
   inset: 0.5rem;
   border: 2px solid currentColor;
-  border-radius: 50%;
+  border-radius: var(--r-sm);
 }
 
 .search-help:focus-visible {
@@ -871,7 +866,7 @@ main.ff-notfound {
   margin: -0.75rem -0.5rem;
   font-weight: 600;
   color: var(--link);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
   text-decoration: none;
 }
 
@@ -942,7 +937,7 @@ main.ff-notfound {
   color: var(--link);
   background: none;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
   cursor: pointer;
   text-decoration: none;
 }
@@ -1662,7 +1657,7 @@ html:not(.js) .js-only {
   background-size: 0.35rem 0.35rem;
   background-repeat: no-repeat;
   border: 1px solid transparent;
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
   appearance: none;
   -webkit-appearance: none;
   cursor: pointer;
@@ -1698,7 +1693,7 @@ html:not(.js) .js-only {
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--control);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
 }
 
 .range-input::placeholder {
@@ -1737,7 +1732,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   color: var(--ink-soft);
   background: transparent;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
   cursor: pointer;
 }
 
@@ -1780,7 +1775,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   line-height: 1.35;
   color: var(--bg);
   background-color: var(--ink);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
   cursor: default;
 }
 
@@ -2184,7 +2179,7 @@ html.js .filter-row > .range-form:not(.is-open) {
 
 .asset-link:focus-visible {
   outline-offset: 3px;
-  border-radius: 0.8rem;
+  border-radius: var(--r-card);
 }
 
 /* itch.io thumbnails are 630x500. The box reserves the space whether or not an
@@ -2198,7 +2193,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   overflow: hidden;
   background: var(--surface2);
   border: 1px solid var(--line);
-  border-radius: 0.8rem;
+  border-radius: var(--r-card);
 }
 
 .asset-cover-empty {
@@ -2236,7 +2231,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   color: var(--ink);
   background: var(--surface);
   border: 2px solid var(--ink);
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   box-shadow: 0 1px 5px rgb(0 0 0 / 0.4);
   cursor: pointer;
 }
@@ -2434,7 +2429,7 @@ html.js .filter-row > .range-form:not(.is-open) {
     text-decoration: none;
     background: var(--btn);
     border: 1px solid transparent; /* drawn in forced colors */
-    border-radius: 999px;
+    border-radius: var(--r-ctl);
     box-shadow: 0 0 0 2px var(--surface), 0 2px 8px rgb(0 0 0 / 0.45);
     opacity: 0;
     pointer-events: none;
@@ -2519,7 +2514,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   color: var(--on-btn);
   background: var(--btn);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-ctl);
   box-shadow: 0 0 0 2px var(--bg), 0 0.25rem 0.8rem rgb(0 0 0 / 0.3);
   cursor: pointer;
 }
@@ -2680,7 +2675,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   text-align: center;
   color: var(--ink-soft);
   border: 1px dashed var(--line);
-  border-radius: 0.8rem;
+  border-radius: 0;
 }
 
 /* ---------------------------------------------------------------- prose  */
@@ -3004,7 +2999,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   line-height: 1.35;
   color: var(--bg);
   background-color: var(--ink);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
 }
 
 @media (forced-colors: active) {
@@ -3205,7 +3200,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   color: var(--link);
   text-decoration: none;
   border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
 }
 
 .tagindex-jumps a:focus-visible {
@@ -3254,7 +3249,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   color: var(--hink);
   background: var(--hhead);
   border: 1px solid var(--hline);
-  border-radius: 0.8rem;
+  border-radius: var(--r-ctl);
   overflow-wrap: anywhere;
 }
 
@@ -3303,7 +3298,7 @@ html.js .filter-row > .range-form:not(.is-open) {
   color: var(--ink-soft);
   background: var(--bg);
   border: 2px solid var(--line);
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   cursor: pointer;
 }
 
@@ -3406,7 +3401,7 @@ html:not(.js) .width-toggle {
   color: var(--ink);
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 1.1rem;
+  border-radius: var(--r-card);
   box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 0.35);
   overflow: auto;
   overscroll-behavior: contain;
@@ -3447,7 +3442,7 @@ html:has(.help[open]) {
   color: var(--ink);
   background: transparent;
   border: 0;
-  border-radius: 0.6rem;
+  border-radius: var(--r-ctl);
   cursor: pointer;
 }
 
@@ -3500,7 +3495,7 @@ html:has(.help[open]) {
   text-align: left;
   background: var(--hhead);
   border: 0;
-  border-radius: 0.6rem;
+  border-radius: var(--r-ctl);
   box-shadow: 0 0 0 1px var(--chip-edge);
   cursor: pointer;
 }
@@ -3581,7 +3576,7 @@ html:has(.help[open]) {
   padding: 0.1rem 0.45rem;
   font: 600 0.85rem var(--sans);
   border: 1px solid currentColor;
-  border-radius: 0.35rem;
+  border-radius: var(--r-sm);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -3812,7 +3807,7 @@ html.js-late .filter-row > .range-form:not(.is-open) {
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--control);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
 }
 
 .req-error-text {
@@ -4218,7 +4213,7 @@ a.trend-tag:focus-visible .tag-name { text-decoration: underline; text-underline
 .help-page { padding-top: 0.25rem; }
 .help-page .about-lede { margin-bottom: 1.25rem; }
 .help-jumps { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0 0 1rem; padding: 0; list-style: none; }
-.help-jumps a { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 0.875rem; font-weight: 600; color: var(--link); text-decoration: none; border: 1px solid var(--line); border-radius: 0.5rem; }
+.help-jumps a { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0 0.875rem; font-weight: 600; color: var(--link); text-decoration: none; border: 1px solid var(--line); border-radius: var(--r-ctl); }
 .help-jumps a:focus-visible { text-decoration: underline; border-color: var(--accent); }
 @media (hover: hover) {
   .help-jumps a:hover { text-decoration: underline; border-color: var(--accent); }
@@ -4251,7 +4246,7 @@ a.help-ex .arrow { margin-left: 0.625rem; color: var(--hpeach); font-weight: 700
 .tip-list li::before { content: ""; flex: none; width: 0.375rem; height: 0.375rem; margin-top: 0.55rem; background: var(--accent); border-radius: 50%; }
 .tip-list li > span { flex: 1 1 0; min-width: 0; }
 .tip-list li > .btn, .tip-list li > a { margin-left: 1rem; }
-.tip-list kbd { padding: 0.1rem 0.45rem; font: 600 0.85rem var(--sans); border: 1px solid currentColor; border-radius: 0.35rem; }
+.tip-list kbd { padding: 0.1rem 0.45rem; font: 600 0.85rem var(--sans); border: 1px solid currentColor; border-radius: var(--r-sm); }
 
 /* ---- empty search ---- */
 .notice:has(.tip-list) { grid-template-columns: minmax(0, 44rem); }
@@ -4274,7 +4269,7 @@ a.help-ex .arrow { margin-left: 0.625rem; color: var(--hpeach); font-weight: 700
   color: var(--link);
   background: none;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
   cursor: pointer;
   text-decoration: none;
 }
@@ -4337,7 +4332,7 @@ a.help-ex .arrow { margin-left: 0.625rem; color: var(--hpeach); font-weight: 700
   color: var(--ink);
   background: var(--bg);
   border: 1px solid var(--control);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
 }
 
 .copy-row .btn {
@@ -4378,7 +4373,7 @@ a.help-ex .arrow { margin-left: 0.625rem; color: var(--hpeach); font-weight: 700
   font-size: 0.9375rem;
   font-weight: 600;
   color: var(--link);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
   text-decoration: none;
 }
 
@@ -4445,7 +4440,7 @@ a.help-ex .arrow { margin-left: 0.625rem; color: var(--hpeach); font-weight: 700
   color: var(--ink);
   background: var(--surface);
   border: 2px solid var(--ink);
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   box-shadow: 0 1px 5px rgb(0 0 0 / 0.4);
   cursor: pointer;
 }
@@ -4487,7 +4482,7 @@ html:not(.coll-ready) .asset-collect {
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--control);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-ctl);
   box-shadow: 0 1px 5px rgb(0 0 0 / 0.4);
 }
 
@@ -4580,7 +4575,7 @@ html:not(.coll-ready) .asset-collect {
   color: var(--ink);
   background: var(--bg);
   border: 1px solid var(--control);
-  border-radius: 0.5rem;
+  border-radius: var(--r-ctl);
 }
 
 .collect-new .btn {
@@ -4833,7 +4828,7 @@ button.explicit-link {
   text-align: center;
   color: var(--on-btn);
   background: var(--accent);
-  border-radius: 999px;
+  border-radius: var(--r-sm);
 }
 .more-filters {
   margin: 0 0 0.875rem;
@@ -4939,4 +4934,34 @@ html.js .catalog-tabs:not(.is-open) .cat-extra:not(.is-active) {
     grid-column: 1 / -1;
     margin-right: 2.75rem;
   }
+}
+
+/* Squared shape until the chrome kit ships it (style guide, Shape).
+   These selectors belong to the vendored kit, which must not be edited, so
+   the new corners are set here; app.css loads after the kit. Drop each rule
+   once the kit carries the same radius. Controls take 4px, the knob 3px, and
+   the logo tiles, brand links, and the nav are square. */
+.btn,
+.btn.sm,
+.site-head .nav a,
+.ff-skip:focus,
+.theme-toggle,
+.theme-toggle:focus-visible {
+  border-radius: var(--r-ctl);
+}
+
+.theme-toggle::before {
+  border-radius: var(--r-sm);
+}
+
+.site-head .brand,
+.site-head .brand .logo,
+.foot-brand,
+.foot-brand .logo,
+.foot a.foot-brand:focus-visible {
+  border-radius: 0;
+}
+
+.foot a:focus-visible {
+  border-radius: 0;
 }
