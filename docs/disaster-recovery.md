@@ -1,6 +1,6 @@
 # Disaster recovery
 
-**Backups of itchgrep's data are managed outside this repository** — the operator handles them at the host level, not through anything in this project's scripts or compose file. This document explains what can fail, what would be lost without a backup, how to take a manual snapshot when you want one (for example, before a risky change), and how to restore.
+**Backups of itchgrep's data are managed at the host level** — the operator runs them, not the compose file. The one script in this repository is `scripts/offsite-backup.sh`, which the operator schedules to copy the data that cannot be rebuilt to Cloudflare R2 (see "Off-site backup to Cloudflare R2" below). This document explains what can fail, what would be lost without a backup, how to take a manual snapshot when you want one (for example, before a risky change), and how to restore.
 
 This document assumes no prior familiarity with Docker or backup tooling. Every command below states where to run it and what to expect.
 
@@ -36,8 +36,9 @@ Everything itchgrep persists lives under one directory (`/data` inside the conta
 | `history.json` (per-crawl record, up to ~2 years) | **No** | Append-only; nothing else recreates lost entries. |
 | `traffic.json` (visitor traffic counters and the 90-day daily search ring) | **No** | Accumulated since counting began; nothing else recreates lost counts. |
 | `tagcounts/` (one gzip file per ISO week: how many published listings carried each tag, up to 104 weeks) | **No** | Each week's counts describe what was served that week; nothing recreates a lost week, and a new publish adds only the current one. Nothing reads them yet, and an older build ignores the folder. A damaged file is moved aside as `<name>.corrupt-<unix>` and never stops a publish (ADR 0021). Roughly 0.2 to 0.4 MB a week, 20 to 40 MB for two years at a million listings. |
+| `daily.json` (the marks and times of the daily newest-listing reads and the per-tag reads, [ADR 0018](architecture/decisions/0018-daily-new-listings.md)) | **Yes, at a cost** | Without it the next daily read has no marks and reads whole views (up to 200 pages each) again, and the weekly run rereads every game tag's newest view. Nothing is lost from the published data. Small; written often, so a copy is at most one read out of date. |
 
-**In short: back up `assets.json`, `firstseen.json`, `tags.json`, `rates.json`, `stats.json`, `history.json`, and `traffic.json`, plus the `tagcounts/` folder (not regenerable, small) and `gametags.json` to save rereading about 92,000 pages. Skip `checkpoint.json` and `index.bleve/`.**
+**In short: back up `assets.json`, `firstseen.json`, `tags.json`, `rates.json`, `stats.json`, `history.json`, and `traffic.json`, plus the `tagcounts/` folder (not regenerable, small), `daily.json` (to skip the whole-view rereads), and `gametags.json` to save rereading about 92,000 pages. Also `scanned-games-removed` if it exists, and `catalog.db` (see below). Skip `checkpoint.json` and `index.bleve/`.**
 
 ## Backup
 
@@ -62,16 +63,27 @@ Run this **on the Unraid host**, from any directory:
 ```
 tar -czf /mnt/user/appdata/itchgrep/data-backup-$(date +%Y%m%d-%H%M).tar.gz \
   -C /mnt/user/appdata/itchgrep/data \
-  assets.json firstseen.json tags.json rates.json stats.json history.json traffic.json gametags.json
+  assets.json firstseen.json tags.json rates.json stats.json history.json traffic.json gametags.json daily.json tagcounts
 ```
 
-If `gametags.json` does not exist yet (no game details run has finished), `tar` stops with an error; leave it out of the command until the file exists.
+If `gametags.json` or `daily.json` does not exist yet (no game details run or daily read has finished), `tar` stops with an error; leave it out of the command until the file exists. Add `scanned-games-removed` if it exists.
 
-This creates a single compressed archive containing exactly the eight files worth keeping, named with the current date and time so successive backups don't overwrite each other. Adjust the first path (where the archive is written) if you have a dedicated backup location — see the note below.
+This creates a single compressed archive containing the files and the `tagcounts/` folder worth keeping, named with the current date and time so successive backups don't overwrite each other. Adjust the first path (where the archive is written) if you have a dedicated backup location — see the note below.
 
 **NOT TESTED** — this repository has never actually been backed up or restored end to end; the command above is derived directly from `internal/storage`'s file names and the atomicity analysis above, not verified against a live restore.
 
 **Where to put the resulting archive** is not something this repository specifies — the operator's host-level backup arrangement is the primary copy of this data, so an ad hoc snapshot from this procedure only needs to live somewhere outside `/mnt/user/appdata/itchgrep/` (so it doesn't share fate with the files it protects) for as long as the risky change that prompted it is in flight.
+
+### Should an ad hoc snapshot include `catalog.db`?
+
+Yes, when a full catalog scan has run: it takes days to rebuild (see the table). But do not put it in the `tar` command above as it is. The scan holds the file with a lock and saves to it while it runs, so a plain copy can wait for a save or be a moment out of date. Take a consistent copy under a shared lock instead, the same way `scripts/offsite-backup.sh` does. Run this on the Unraid host (the data path is the bind mount used in production):
+
+```
+flock -s -w 60 /mnt/cache/appdata/itchgrep/data/catalog.db \
+  cp --reflink=auto /mnt/cache/appdata/itchgrep/data/catalog.db /mnt/user/appdata/itchgrep/catalog-$(date +%Y%m%d).db
+```
+
+The scan cannot save while the lock is held, which is a few seconds for the copy. Put the copy outside `data/` (as above) so it does not share fate with the file it protects. The weekly off-site job below already keeps four compressed copies, so an ad hoc one is only needed right before a risky change.
 
 ### What a backup of this data needs to cover, and how often
 
@@ -80,6 +92,71 @@ Whatever backs up this directory — the operator's host-level arrangement is th
 - `traffic.json` is rewritten every 5 minutes while the webserver runs (see [docs/observability.md](observability.md)) — some loss here is already an accepted trade-off even without any backup (a hard container kill loses up to 5 minutes of counts on its own), so anything daily or better fully covers it.
 - `assets.json`'s `FirstSeen` data and `history.json` change **once per crawl** — weekly by default (`CRAWL_INTERVAL=168h`; see [docs/configuration.md](configuration.md) for overriding it). A backup at least once per crawl interval means an outage never costs more than one crawl's worth of arrival-date and history data.
 - The files worth archiving are small JSON documents (a few megabytes for the whole catalog); `index.bleve/` is regenerable and safe to exclude entirely (see above).
+
+## Off-site backup to Cloudflare R2
+
+Every other copy of the data is in the same house as the server. `scripts/offsite-backup.sh` copies what cannot be rebuilt to an R2 bucket, so one copy survives the loss of the host. R2's free tier is 10 GB of storage, and the script stays under 9.5 GB (`MAX_TOTAL_BYTES`).
+
+What it uploads, and where:
+
+| Key in the bucket | Contents |
+|---|---|
+| `data/<name>.gz` | A gzip copy of each of `assets.json`, `firstseen.json`, `tags.json`, `rates.json`, `stats.json`, `history.json`, `traffic.json`, `daily.json`, `gametags.json`, and `scanned-games-removed`, when the file exists (a missing file is skipped, not an error). Each is overwritten every run. |
+| `tagcounts/` | The weekly tag counts, as they are. Files are added, never deleted. |
+| `catalog/catalog-YYYYMMDD.db.gz` | A consistent gzip copy of `catalog.db`, taken under a shared lock so the scan cannot save during the copy. One key a week. The last four are kept; fewer if four would not fit under the limit. |
+
+It only adds and overwrites, except that it deletes the oldest catalog copies after the new one is uploaded and its size is checked. An empty or missing local folder never deletes what is already in the bucket. It does not stop the stack. It needs about twice the size of `catalog.db` in free space for a few minutes, in `STAGE_DIR`, and it empties that folder when it ends.
+
+### Set it up (owner, once)
+
+1. In the Cloudflare dashboard, go to **R2 object storage** and create a bucket, for example `itchgrep-backup`. Leave public access off.
+2. Create an R2 API token: **R2 object storage > Manage API tokens > Create API token**, permission **Object Read & Write**, restricted to that one bucket. Copy the Access Key ID and Secret Access Key (the secret is shown once). Your account ID is on the R2 overview page.
+3. Add four lines to the stack's `.env` on the host, next to `docker-compose.yml`:
+   ```
+   R2_ACCOUNT_ID=<account id>
+   R2_ACCESS_KEY_ID=<access key id>
+   R2_SECRET_ACCESS_KEY=<secret access key>
+   R2_BUCKET=itchgrep-backup
+   ```
+   Compose ignores these keys (no service uses them), and the script never prints them. The file stays out of Git.
+4. The script is in the checkout on the host after an update. Test it with a dry run, which checks the keys and the bucket and writes nothing:
+   ```
+   /mnt/user/appdata/itchgrep/src/scripts/offsite-backup.sh --dry-run
+   ```
+   Expect it to list the files it would upload and the catalog key, and to say `dry run done`. Then run it once without `--dry-run`. The first run uploads the whole catalog copy and takes as long as the upload does.
+5. In the Unraid **User Scripts** plugin, add a script that runs the same command, scheduled weekly (custom cron `0 6 * * 1`, Monday 06:00), after the weekly publish has finished. Check `/mnt/user/appdata/itchgrep/data/history.json` or `/stats` for when the weekly publish usually ends.
+
+Settings you may need to change are documented at the top of the script: `DATA_DIR` (default `/mnt/cache/appdata/itchgrep/data`, the path production uses), `ENV_FILE`, `STAGE_DIR`, `KEEP_CATALOGS`, and `MAX_TOTAL_BYTES`. The script pulls `rclone/rclone` pinned by digest and runs it with the data mounted read-only.
+
+### Restore from R2
+
+Use the same `R2_*` values and pinned image as the script. On the host, with the stack stopped (`docker compose --profile public down`, not `-v`):
+
+1. Export the credentials for this shell only, and list the bucket to see what is there:
+   ```
+   export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+   export RCLONE_CONFIG_R2_ENDPOINT=https://<account id>.r2.cloudflarestorage.com
+   export RCLONE_CONFIG_R2_ACCESS_KEY_ID=<access key id> RCLONE_CONFIG_R2_SECRET_ACCESS_KEY=<secret access key>
+   RC="docker run --rm -e RCLONE_CONFIG_R2_TYPE -e RCLONE_CONFIG_R2_PROVIDER -e RCLONE_CONFIG_R2_NO_CHECK_BUCKET -e RCLONE_CONFIG_R2_ENDPOINT -e RCLONE_CONFIG_R2_ACCESS_KEY_ID -e RCLONE_CONFIG_R2_SECRET_ACCESS_KEY -v /mnt/user/appdata/itchgrep/restore:/restore docker.io/rclone/rclone:1.76.1@sha256:4210019c0fae52884a114ea46cff9430ebe50adab4a093a10ee95941e7203417"
+   mkdir -p /mnt/user/appdata/itchgrep/restore
+   $RC lsf -R r2:itchgrep-backup
+   ```
+2. Download everything into a scratch folder, not straight into `data/`:
+   ```
+   $RC copy r2:itchgrep-backup /restore
+   ```
+3. Unpack the JSON files and the newest catalog copy into the data directory. Each file in `restore/data/` is `<name>.gz`:
+   ```
+   cd /mnt/user/appdata/itchgrep/restore
+   for f in data/*.gz; do gzip -dc "$f" > "/mnt/cache/appdata/itchgrep/data/$(basename "${f%.gz}")"; done
+   cp -a tagcounts /mnt/cache/appdata/itchgrep/data/
+   gzip -dc "catalog/$(ls catalog | sort | tail -n 1)" > /mnt/cache/appdata/itchgrep/data/catalog.db
+   ```
+   Skip the last line if you do not want the scan back, and use an older file from `catalog/` if the newest is damaged (`gzip -t` checks each).
+4. Continue at step 4 of "Restore" below (fix ownership with `chown -R 65532:65532`, start the stack, wait for the index rebuild, verify). The index is rebuilt from `assets.json`, so it is not in the bucket.
+5. Delete the scratch folder: `rm -rf /mnt/user/appdata/itchgrep/restore`.
+
+**NOT TESTED against R2.** The script was run against a local S3 server (`rclone serve s3` on loopback) with a fixture data folder: a dry run, a full run, pruning down to four catalog copies, the size ceiling, and a byte-for-byte check that the uploaded catalog copy decompresses to the original. It has not been run against a real R2 bucket, and the restore commands above have not been run at all.
 
 ## Restore
 

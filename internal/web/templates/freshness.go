@@ -32,6 +32,13 @@ type Freshness struct {
 	Updated time.Time
 	Age     time.Duration
 
+	// Crawled and CrawlAge are the same for the crawl alone, when a catalog
+	// publish has moved Updated past it (WithCatalogPublish). The schedule, the
+	// stale warning and the cadence follow them: an import shows a newer date
+	// but does not move the next update. Zero Crawled means Updated is the crawl.
+	Crawled  time.Time
+	CrawlAge time.Duration
+
 	// Due is when the next rebuild is expected, and Until how far off that is.
 	// Both are zero when scheduled rebuilds are switched off, which is a real
 	// configuration and not a failure to know.
@@ -57,12 +64,45 @@ func NewFreshness(updated, now time.Time, interval time.Duration) Freshness {
 	if age < 0 {
 		age = 0
 	}
-	f := Freshness{Updated: updated, Age: age}
+	f := Freshness{Updated: updated, Age: age, Crawled: updated, CrawlAge: age}
 	if interval > 0 {
 		f.Due = updated.Add(interval)
 		f.Until = f.Due.Sub(now)
 	}
 	return f
+}
+
+// WithCatalogPublish makes the date the site shows the later of the crawl and the
+// last catalog publish at. The due date, the stale warning and the cadence stay
+// on the crawl. A zero or earlier time, or an unknown freshness, changes nothing.
+func (f Freshness) WithCatalogPublish(at, now time.Time) Freshness {
+	if !f.Known() || at.IsZero() || !at.After(f.Updated) {
+		return f
+	}
+	if at.After(now) {
+		at = now
+	}
+	if !at.After(f.Updated) {
+		return f
+	}
+	f.Updated, f.Age = at, now.Sub(at)
+	return f
+}
+
+// crawled is the crawl's own date, which is Updated unless a catalog publish
+// has moved it.
+func (f Freshness) crawled() time.Time {
+	if f.Crawled.IsZero() {
+		return f.Updated
+	}
+	return f.Crawled
+}
+
+func (f Freshness) crawlAge() time.Duration {
+	if f.Crawled.IsZero() {
+		return f.Age
+	}
+	return f.CrawlAge
 }
 
 // DueKnown reports whether there is a scheduled rebuild to announce.
@@ -103,7 +143,7 @@ func (f Freshness) Stale() bool {
 	if f.DueKnown() {
 		return f.Until <= -staleGrace
 	}
-	return f.Age >= staleAfter
+	return f.crawlAge() >= staleAfter
 }
 
 // Label is the human reading of the age.
@@ -157,7 +197,7 @@ func (f Freshness) StaleAt() string {
 	if f.DueKnown() {
 		return f.Due.Add(staleGrace).UTC().Format(time.RFC3339)
 	}
-	return f.Updated.Add(staleAfter).UTC().Format(time.RFC3339)
+	return f.crawled().Add(staleAfter).UTC().Format(time.RFC3339)
 }
 
 // Date is the publication day in the one date form the interface uses ("Nov 12,
@@ -184,7 +224,7 @@ func (f Freshness) Cadence() string {
 	if !f.DueKnown() {
 		return ""
 	}
-	d := f.Due.Sub(f.Updated)
+	d := f.Due.Sub(f.crawled())
 	switch {
 	case d >= 6*24*time.Hour && d <= 8*24*time.Hour:
 		return "about once a week"

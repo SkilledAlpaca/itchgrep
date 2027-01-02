@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The merge puts the games the full catalog scan found into the published
@@ -708,15 +709,74 @@ func catalogPublishCommand(args []string, ctx context.Context) (err error) {
 	clearIndexStaleMarker()
 	logging.Info("Published %d assets, %d games (%d of them scanned) and %d listings in the other categories", nAssets, nRanked+nScanned, nScanned, nCategories)
 
+	recordCatalogPublish(int64(nAssets), int64(nRanked+nScanned), time.Now().UTC(), *removeScanned)
+	purgeAfterPublish("catalog publish")
+	return nil
+}
+
+// recordCatalogPublish makes the public numbers describe what a catalog publish
+// put live, so /stats shows it at once and not at the next crawl. The counts go
+// into stats.json. A normal publish also sets CatalogPublishedAt there, which the
+// site shows as "Last index" and "Updated" when it is later than the crawl; it
+// never touches CrawledAt, which the crawl schedule and "Next update" count from,
+// so a publish does not postpone the next asset crawl. With countsOnly (the
+// -remove-scanned publish) neither date moves.
+//
+// The same counts go into history.json: a newest record from the same UTC day is
+// amended (its time and crawl-only figures are kept, and a games status is only
+// filled when empty, so a pending games phase stays pending), and any other day
+// gets a record marked as an import (Source "catalog"), which is shown with
+// counts only and does not date the crawl schedule.
+// Best-effort, like the crawls' own records: a publish that happened is not
+// undone by a bookkeeping write that did not. This runs only after the merge's
+// own checks (a publish with far fewer listings never gets here).
+func recordCatalogPublish(assets, games int64, at time.Time, countsOnly bool) {
 	stats, err := storage.GetStats()
 	if err != nil {
 		stats = models.Stats{}
 	}
-	stats.GamesIndexed = int64(nRanked + nScanned)
-	if err := storage.PutStats(stats); err != nil {
-		logging.Warning("Storing the count of games failed: %v", err)
+	stats.Indexed, stats.GamesIndexed = assets, games
+	if !countsOnly {
+		stats.CatalogPublishedAt = at
 	}
-	return nil
+	if err := storage.PutStats(stats); err != nil {
+		logging.Warning("Storing the counts of the catalog publish failed: %v", err)
+	}
+
+	history, _ := storage.GetHistory()
+	if n := len(history); n > 0 {
+		last := history[n-1]
+		if y, m, d := last.When.UTC().Date(); y == at.Year() && m == at.Month() && d == at.Day() {
+			err := storage.UpdateLatestHistory(func(r *models.CrawlRecord) {
+				r.Indexed, r.GamesIndexed = assets, games
+				// A pending games phase stays pending: the crawl has not
+				// finished it, and recoverGamesPhase reads this to resume.
+				if r.GamesStatus == "" {
+					r.GamesStatus = models.GamesStatusFresh
+				}
+			})
+			if err != nil {
+				logging.Warning("Amending the crawl history for the catalog publish failed: %v", err)
+			}
+			return
+		}
+	}
+	rec := models.CrawlRecord{
+		When:         at,
+		Indexed:      assets,
+		Catalog:      stats.Catalog,
+		GamesIndexed: games,
+		GamesCatalog: stats.GamesCatalog,
+		GamesStatus:  models.GamesStatusFresh,
+		Source:       models.RecordSourceCatalog,
+	}
+	if n := len(history); n > 0 {
+		// The assets are carried as they were, so their free count is too.
+		rec.FreeAssets = history[n-1].FreeAssets
+	}
+	if err := storage.PutHistory(rec); err != nil {
+		logging.Warning("Recording the catalog publish in the crawl history failed: %v", err)
+	}
 }
 
 // beforeBuildIndex is called by the merging publishes just before the index

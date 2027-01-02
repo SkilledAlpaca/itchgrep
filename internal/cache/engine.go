@@ -41,12 +41,9 @@ type engine struct {
 	// zero dollars and must still be paid.
 	free []bool
 
-	// kind is Asset.KindOrAsset() per asset: "assets" or "games", never empty.
-	// The ?kind= filter is a term equality, so a byte per asset beats the map
-	// the tags need.
-	kind []string
-	// kindNo is models.KindIndex of kind, a byte per listing, for the passes that
-	// count every catalog.
+	// kindNo is models.KindIndex of the listing's catalog, a byte per listing:
+	// the ?kind= filter is an equality on it, and the passes that count every
+	// catalog index by it.
 	kindNo []uint8
 	// games and assets are how many assets are in each catalog, counted at
 	// load: the tab counts of every view the filters leave whole. byKind is the
@@ -154,7 +151,6 @@ func engineFromColumns(c *listings.Columns) *engine {
 		firstSeen: c.FirstSeen,
 		usd:       c.USD,
 		free:      make([]bool, n),
-		kind:      make([]string, n),
 		kindNo:    make([]uint8, n),
 		tagSlugs:  c.TagSlugs,
 		tagIDs:    make(map[string]uint32, len(c.TagSlugs)),
@@ -168,9 +164,7 @@ func engineFromColumns(c *listings.Columns) *engine {
 	}
 	for i := 0; i < n; i++ {
 		e.free[i] = c.Flags[i]&listings.FlagFree != 0
-		k := listings.KindOfFlags(c.Flags[i])
-		e.kind[i] = k
-		no := models.KindIndex(k)
+		no := models.KindIndex(listings.KindOfFlags(c.Flags[i]))
 		e.kindNo[i] = uint8(no)
 		e.byKind[no]++
 		if c.Recency[i] != listings.Unranked {
@@ -188,34 +182,48 @@ func engineFromColumns(c *listings.Columns) *engine {
 	e.weighTags(n)
 	prices, recency, title := e.usd, c.Recency, c.TitleGroup
 
-	sorted := func(kind orderKind, less func(a, b int32) int) {
-		out := make([]int32, n)
-		for i := range out {
-			out[i] = int32(i)
-		}
-		slices.SortFunc(out, func(a, b int32) int {
-			if c := less(a, b); c != 0 {
-				return c
-			}
-			// Equal on the key: popularity order, which is position.
-			return cmp.Compare(a, b)
-		})
-		groups := make([]int32, n)
-		var group int32
-		for r, p := range out {
-			if r > 0 && less(out[r-1], p) != 0 {
-				group++
-			}
-			groups[p] = group
-		}
-		e.orders[kind], e.groups[kind] = out, groups
-	}
-	sorted(orderTitle, func(a, b int32) int { return cmp.Compare(title[a], title[b]) })
-	sorted(orderPrice, func(a, b int32) int { return cmp.Compare(prices[a], prices[b]) })
-	sorted(orderRecent, func(a, b int32) int { return cmp.Compare(recency[a], recency[b]) })
+	e.orders[orderTitle], e.groups[orderTitle] = orderByKey(title, false)
+	e.orders[orderPrice], e.groups[orderPrice] = orderByKey(prices, false)
+	e.orders[orderRecent], e.groups[orderRecent] = orderByKey(recency, false)
 	// Descending: a later FirstSeenUnix is a newer arrival.
-	sorted(orderNew, func(a, b int32) int { return cmp.Compare(e.firstSeen[b], e.firstSeen[a]) })
+	e.orders[orderNew], e.groups[orderNew] = orderByKey(e.firstSeen, true)
 	return e
+}
+
+// keyed is one listing's sort key beside its position, so that a sort reads
+// one array in order and not the key column at random.
+type keyed[K cmp.Ordered] struct {
+	key K
+	pos int32
+}
+
+// orderByKey sorts the positions 0..len(keys)-1 by key, ascending or
+// descending, equal keys in position order (which is popularity order), and
+// numbers the distinct keys in that order: groups[p] is the number of p's key,
+// so that equal keys share one.
+func orderByKey[K cmp.Ordered](keys []K, desc bool) (order, groups []int32) {
+	pairs := make([]keyed[K], len(keys))
+	for i, k := range keys {
+		pairs[i] = keyed[K]{k, int32(i)}
+	}
+	slices.SortFunc(pairs, func(a, b keyed[K]) int {
+		c := cmp.Compare(a.key, b.key)
+		if desc {
+			c = -c
+		}
+		return cmp.Or(c, cmp.Compare(a.pos, b.pos))
+	})
+	order = make([]int32, len(keys))
+	groups = make([]int32, len(keys))
+	var group int32
+	for r, p := range pairs {
+		if r > 0 && cmp.Compare(pairs[r-1].key, p.key) != 0 {
+			group++
+		}
+		order[r] = p.pos
+		groups[p.pos] = group
+	}
+	return order, groups
 }
 
 // authorID is the id the engine knows an author by (see listings.Columns), for
@@ -267,7 +275,9 @@ type engineFilter struct {
 	rng       bool
 	lo, hi    float64
 	kind      string
-	minFirst  int64
+	// kindNo is models.KindIndex of kind: -1 for a kind nothing has.
+	kindNo   int
+	minFirst int64
 	// det is the details filters and the gems rule, nil for none.
 	det *detailPred
 	// hide leaves explicit listings out. It is the last test of matches, and the
@@ -284,6 +294,7 @@ func (f *engineFilter) pure() bool {
 
 func (e *engine) filterFor(opts SearchOptions, sim *simList) *engineFilter {
 	f := &engineFilter{sim: sim, price: opts.Price, kind: opts.resolvedKind(), minFirst: opts.MinFirstSeen, rng: opts.hasRange, lo: opts.usdLo, hi: opts.usdHi, hide: opts.HideExplicit}
+	f.kindNo = models.KindIndex(f.kind)
 	if f.det = e.detailPredFor(opts.Details, opts.Sort); f.det != nil && f.det.none {
 		f.none = true
 	}
@@ -345,7 +356,7 @@ func (e *engine) matchesBase(f *engineFilter, i int) bool {
 	if f.hasAuthor && e.authorOf[i] != f.author {
 		return false
 	}
-	if f.kind != "" && e.kind[i] != f.kind {
+	if f.kind != "" && int(e.kindNo[i]) != f.kindNo {
 		return false
 	}
 	if f.det != nil && !f.det.ok(e, i) {
@@ -509,14 +520,14 @@ func (v *view) searchEngine(ctx context.Context, opts SearchOptions) (res Result
 		}
 		x := e.isExplicit(i)
 		if x && pass.hide {
-			if f.kind == "" || e.kind[i] == f.kind {
+			if f.kind == "" || int(e.kindNo[i]) == f.kindNo {
 				explicitN++
 			}
 			return false
 		}
 		if countKinds {
 			kindN[e.kindNo[i]]++
-			if f.kind != "" && e.kind[i] != f.kind {
+			if f.kind != "" && int(e.kindNo[i]) != f.kindNo {
 				return false
 			}
 		}

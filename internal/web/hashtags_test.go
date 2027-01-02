@@ -268,7 +268,7 @@ func TestTagListEndpointServesTheWholeVocabulary(t *testing.T) {
 	for _, slug := range []string{"2d", "pixel-art", "icons", "music"} {
 		assert.Contains(t, w.Body.String(), `data-slug="`+slug+`"`)
 	}
-	assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"))
+	assert.Equal(t, pageCache3600, policyOf(w))
 }
 
 func loadedManyTagsCache(t *testing.T) *cache.Cache {

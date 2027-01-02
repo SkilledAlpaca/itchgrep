@@ -64,7 +64,7 @@ func TestTrendsWithNoCountsStillListsTheMostUsedTags(t *testing.T) {
 	assert.Equal(t, "itch.io Tag Trends: Rising, Most Used, and New — itchgrep", first(reTitle, body))
 	assert.NotEmpty(t, first(reDescription, body))
 	assert.Contains(t, body, "application/ld+json")
-	assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"))
+	assert.Equal(t, pageCache3600, policyOf(w))
 	assert.NotRegexp(t, `\sstyle=`, body)
 }
 
@@ -242,7 +242,7 @@ func TestHelpPageIsServedCacheableAndIndexable(t *testing.T) {
 
 	assert.Equal(t, "How to Search itch.io Games and Assets — itchgrep", first(reTitle, body))
 	assert.Equal(t, "https://itchgrep.com/help", first(reCanonical, body))
-	assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"))
+	assert.Equal(t, pageCache3600, policyOf(w))
 	assert.Contains(t, body, `<h1 class="page-title">How to Search</h1>`)
 }
 

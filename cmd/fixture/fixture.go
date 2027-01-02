@@ -31,10 +31,6 @@ type options struct {
 	// vocabulary runs past the 200 the sidebar facet keeps. Zero adds none and
 	// leaves the dataset exactly as it was.
 	TagTail int
-	// Legacy writes the dataset of the live site before its first games phase:
-	// assets only, an index with no Kind or Genre field, and history and stats
-	// that know nothing of games. Games is forced to zero.
-	Legacy bool
 	// More is how many listings each of the six more categories gets; zero adds
 	// none. Details gives about a third of every kind the page details. Both
 	// draw from their own random stream, so with them off the dataset is
@@ -62,20 +58,10 @@ func run(o options) error {
 	}
 	defer unlock()
 
-	if o.Legacy {
-		o.Games = 0
-	}
 	all := generate(o)
 	rates := money.Fallback()
 
-	if o.Legacy {
-		for i := range all {
-			all[i].Kind = ""
-		}
-		if err := buildLegacyIndex(all, rates); err != nil {
-			return fmt.Errorf("legacy index: %w", err)
-		}
-	} else if _, err := storage.BuildIndex(all, rates); err != nil {
+	if _, err := storage.BuildIndex(all, rates); err != nil {
 		return fmt.Errorf("storage.BuildIndex: %w", err)
 	}
 	if err := storage.PublishIndex(); err != nil {
@@ -332,9 +318,6 @@ func tagsOf(all []models.Asset, now time.Time) []models.Tag {
 // statsOf states asset coverage near the real site's (about 89%) and the
 // games as a plain count, as the dataservice records them.
 func statsOf(o options) models.Stats {
-	if o.Legacy {
-		return models.Stats{Indexed: int64(o.Assets), Catalog: int64(float64(o.Assets) / 0.89)}
-	}
 	return models.Stats{
 		Indexed:      int64(o.Assets),
 		Catalog:      int64(float64(o.Assets) / 0.89),
@@ -353,9 +336,6 @@ func writeHistory(o options, stats models.Stats) error {
 	}
 	rng := rand.New(rand.NewPCG(o.Seed, 0x68697374))
 	firstWithGames := o.History - 3
-	if o.Legacy {
-		firstWithGames = o.History
-	}
 	for i := 0; i < o.History; i++ {
 		frac := 0.9 + 0.1*float64(i+1)/float64(max(o.History, 1))
 		rec := models.CrawlRecord{
@@ -379,7 +359,7 @@ func writeHistory(o options, stats models.Stats) error {
 			rec.GamesPages = 5_000
 			rec.GamesStatus = models.GamesStatusFresh
 		}
-		if i == o.History-2 && o.History >= 4 && !o.Legacy {
+		if i == o.History-2 && o.History >= 4 {
 			rec.GamesStatus = models.GamesStatusKept
 		}
 		if err := storage.PutHistory(rec); err != nil {

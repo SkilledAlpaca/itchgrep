@@ -26,6 +26,12 @@
 # effect below the directory-level negation it narrows, not before it.
 internal/web/templates/*_templ.go
 
+# Tests and their fixtures are never built into an image, and a change to one
+# would otherwise invalidate the build cache. The only //go:embed in the
+# application (internal/web/static/static.go) reads static files, not these.
+**/*_test.go
+**/testdata/
+
 # No entry needed for a host-side `go build` binary (previously /dataservice
 # and /webserver here): the leading `*` above already excludes everything at
 # the repo root by default, and neither binary is produced under cmd/,

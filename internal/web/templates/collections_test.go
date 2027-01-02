@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"itchgrep/internal/web/static"
 	"itchgrep/pkg/models"
 
 	"github.com/stretchr/testify/assert"
@@ -39,6 +40,15 @@ func TestSavedPageTextIsExactlyTrue(t *testing.T) {
 	assert.Contains(t, html, "needs JavaScript", "without a script the page says so")
 }
 
+func TestSavedPrivacyNoteWaitsForACollection(t *testing.T) {
+	html := render(t, SavedPage())
+	assert.Contains(t, html, `<div class="coll-privacy" data-coll-privacy hidden>`, "no share link exists before a collection does")
+
+	js, err := static.FS.ReadFile("collections.js")
+	require.NoError(t, err)
+	assert.Contains(t, string(js), "privacy.hidden = current.list.length === 0;")
+}
+
 func TestSavedPageHasPlacesForCollections(t *testing.T) {
 	html := render(t, SavedPage())
 
@@ -69,6 +79,6 @@ func TestSharedPageNeverPutsTheNameOrIDsInTheMarkup(t *testing.T) {
 
 	assert.Contains(t, html, "data-shared-page")
 	assert.Contains(t, html, "Needs JavaScript")
-	assert.Contains(t, html, "itchgrep doesn’t log or keep them")
+	assert.Contains(t, html, "The list is in the link after the #, which your browser doesn’t send. itchgrep doesn’t log or keep the ids.")
 	require.NotContains(t, html, "<script")
 }

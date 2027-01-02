@@ -16,7 +16,7 @@ import (
 	"github.com/blevesearch/bleve/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // textRequest is randomRequest with a text query, drawn from words the generated
@@ -50,7 +50,7 @@ func TestTextSearchIsAPlainBleveSearchToTheLastTie(t *testing.T) {
 		desc := fmt.Sprintf("#%d %+v", n, opts)
 		got, err := c.Find(opts)
 		require.NoError(t, err, desc)
-		resolved := c.resolvePriceRange(opts, c.cur.hasPriceBands)
+		resolved := c.resolvePriceRange(opts)
 		want, err := c.referenceSearch(resolved)
 		require.NoError(t, err, desc)
 
@@ -77,37 +77,6 @@ func TestTextSearchIsAPlainBleveSearchToTheLastTie(t *testing.T) {
 	}
 	assert.Greater(t, compared, 300, "most requests must have answers to compare")
 	assert.Greater(t, tied, 100, "and many of them must contain a tie, or this proves nothing about ties")
-}
-
-// TestTextSearchWithoutConvertedPricesOrFirstSeenSortsLikeTheIndexDid is the
-// same over an index published before PriceUSD and FirstSeenUnix existed: the
-// index sorted every document equal under those two orderings and left them in
-// popularity order, and so does the cache, although it knows the prices.
-func TestTextSearchWithoutConvertedPricesOrFirstSeenSortsLikeTheIndexDid(t *testing.T) {
-	t.Setenv("DATA_DIR", t.TempDir())
-	assets := parityAssets(31, 800, false)
-	require.NoError(t, storage.PutAssets(assets))
-	legacyIndex(t, assets)
-	c := NewCache(36)
-	t.Cleanup(func() { _ = c.Close() })
-	require.NoError(t, c.RefreshDataCache())
-	require.False(t, c.HasPriceBands())
-	require.False(t, c.HasKind())
-
-	for _, sortKey := range []string{"", models.SortPopular, models.SortTitle, models.SortPrice, models.SortRecent, models.SortNew} {
-		for _, q := range []string{"pixel", "sword forest", "robot castle tile", "zebra"} {
-			for page := int64(1); page <= 3; page++ {
-				opts := SearchOptions{Query: q, Sort: sortKey, Page: page}
-				desc := fmt.Sprintf("%+v", opts)
-				got, err := c.Find(opts)
-				require.NoError(t, err, desc)
-				want, err := c.referenceSearch(c.resolveForTest(opts))
-				require.NoError(t, err, desc)
-				assert.Equal(t, ids(want), ids(got), desc)
-				assert.Equal(t, want.Total, got.Total, desc)
-			}
-		}
-	}
 }
 
 // resolveForTest is the adjustment Find makes before choosing a path.
@@ -291,7 +260,7 @@ func TestTheDataservicesCheckStillTimesOutOnTheWebserversOpenIndex(t *testing.T)
 	_ = c
 	_, err := bleve.OpenUsing(storage.IndexPath(), map[string]interface{}{"bolt_timeout": "300ms"})
 	require.Error(t, err)
-	assert.ErrorIs(t, err, bolt.ErrTimeout)
+	assert.ErrorIs(t, err, bolterrors.ErrTimeout)
 
 	// Another reader is not kept out: the lock is shared.
 	second, err := bleve.OpenUsing(storage.IndexPath(), map[string]interface{}{"bolt_timeout": "300ms", "read_only": true})

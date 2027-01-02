@@ -133,12 +133,6 @@ func NewAssetFileWriter(path string) (*AssetFileWriter, error) {
 	return &AssetFileWriter{path: path, f: f, off: make([]uint64, 1, 1024)}, nil
 }
 
-// Len is how many listings have been added.
-func (w *AssetFileWriter) Len() int { return len(w.off) - 1 }
-
-// Bytes is how many bytes have been written.
-func (w *AssetFileWriter) Bytes() int64 { return int64(w.off[len(w.off)-1]) }
-
 // Add appends a listing.
 func (w *AssetFileWriter) Add(a *models.Asset) error {
 	w.buf = encodeAsset(w.buf[:0], a)

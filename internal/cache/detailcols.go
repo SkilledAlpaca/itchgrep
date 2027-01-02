@@ -55,9 +55,6 @@ type detailPred struct {
 	dated bool
 }
 
-// zero reports whether the predicate lets everything through.
-func (p *detailPred) zero() bool { return p == nil }
-
 // ok reports whether listing i passes. The caller has checked none.
 func (p *detailPred) ok(e *engine, i int) bool {
 	d := e.det
@@ -220,7 +217,7 @@ const maxFeedKey = models.MaxDatedDay*minutesPerDay + minutesPerDay - 1
 // day, so it sorts after every asset first seen that day; a game or more
 // category listing with no Dated has none.
 func (e *engine) feedKey(i int) int32 {
-	if !models.IsAssetKind(e.kind[i]) {
+	if e.kindNo[i] != 0 {
 		if e.det != nil && e.det.Dated[i] > 0 {
 			return int32(int(e.det.Dated[i])*minutesPerDay + minutesPerDay - 1)
 		}

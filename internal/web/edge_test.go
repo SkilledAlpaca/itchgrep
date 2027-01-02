@@ -88,7 +88,7 @@ func TestPagesSendALongEdgeLifetimeExceptStats(t *testing.T) {
 	for _, target := range []string{"/", "/?q=pixel", "/results?q=pixel", "/results?page=2", "/tag/tag-00", "/new", "/about", "/saved"} {
 		w := get(t, r, target)
 		require.Equal(t, http.StatusOK, w.Code, target)
-		assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"), target)
+		assert.Equal(t, pageCache3600, policyOf(w), target)
 	}
 	assert.Equal(t, "public, max-age=60", get(t, r, "/stats").Header().Get("Cache-Control"), "stats keeps its short lifetime")
 }

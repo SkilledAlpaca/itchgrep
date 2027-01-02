@@ -3,7 +3,6 @@ package storage
 import (
 	"compress/gzip"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -300,43 +299,6 @@ func trimTagCountWeeks(dir string) {
 		}
 		names = names[1:]
 	}
-}
-
-// GetTagCounts returns the weekly tag counts, oldest week first: at most 104
-// weeks, one entry per ISO week (UTC), each the last publish of its week. A
-// folder that does not exist yet is no weeks and no error. A week's file that is
-// damaged, or was written by a newer build, is moved aside (renameCorruptAside)
-// and left out; the others are still returned.
-//
-// Every tag is here as the publish counted it, explicit ones included
-// (models.IsExplicitTag): hiding them is for the page that shows the counts, as
-// the tag pages hide explicit listings by default. Tags with fewer than
-// TagCountsMinListings listings in a week are not stored; TagCountSet.DistinctTags
-// says how many there were. Games the catalog scan alone found are counted apart
-// in GamesUnranked, so a large import does not look like a trend in Games.
-func GetTagCounts() ([]TagCountsWeek, error) {
-	dir := tagCountsDir()
-	if _, err := os.Stat(dir); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("os.Stat %s: %w", dir, err)
-	}
-	var weeks []TagCountsWeek
-	for _, name := range tagCountWeekFiles(dir) {
-		path := filepath.Join(dir, name)
-		w, err := readTagCountsWeek(path)
-		if err == nil && w.Week != strings.TrimSuffix(name, tagCountsFileExt) {
-			err = fmt.Errorf("the file is for week %q", w.Week)
-		}
-		if err != nil {
-			logging.Error("The weekly tag counts %s could not be used: %v", path, err)
-			moveAside(path)
-			continue
-		}
-		weeks = append(weeks, w)
-	}
-	return weeks, nil
 }
 
 func readTagCountsWeek(path string) (TagCountsWeek, error) {

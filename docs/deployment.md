@@ -189,20 +189,6 @@ all three usually mean `COMPOSE_PROJECT_NAME` is missing.
 How to undo or recover: `docker compose --profile public down` stops
 everything without deleting data.
 
-### First launch over data that has never had games
-
-An update over a site published before games existed (assets only, history records with no games status) runs this sequence by itself, with no crawl of the assets. The site keeps serving the published assets throughout, and a failure at any step leaves them as they are. The times are the request time at `SCRAPE_RPS` 2 (the default) and 4.
-
-| Step | What happens | At 2 requests a second | At 4 requests a second |
-|---|---|---|---|
-| 1 | The dataservice starts, finds the newest history record has no games status, marks it pending and runs the games phase alone (`GAMES_MAX_PAGES`, default 5,000 pages). `GAMES_MAX_PAGES=0` skips it. A crawl that is already due runs instead and does the games phase inside itself. | about 42 minutes | about 21 minutes |
-| 2 | The games phase publishes the games (index, then `assets.json`); the webserver reloads on its own. | minutes for the index build | minutes |
-| 3 | The game details stage starts after the guard is released and reads up to `GAME_TAGS_MAX_PAGES` (default 30,000) game pages, saving every minute. | about 4.2 hours | about 2.1 hours |
-| 4 | The stage rebuilds and republishes the index once, and records `GamesRead` in `stats.json`. | minutes | minutes |
-| 5 | Each later run (the weekly crawl, or the scheduler's next check more than six hours after the last run ended) reads the next 30,000 pages. A run that a restart cut short resumes at start-up with no wait, and publishes what it saved when it ends. About 92,000 games take four runs. | 12.8 hours of requests in all | 6.4 hours of requests in all |
-
-A crash or restart in step 1 restarts the phase at most three times (`maxGamesStartupAttempts`, counted in the history record). To read the whole backlog in one sitting instead of waiting for the next runs, see [Reading the game pages by hand](#reading-the-game-pages-by-hand).
-
 ### Reading the game pages by hand
 
 `dataservice game-tags` runs the game details stage alone against the published data and exits, like `rebuild-index`. Use it for a trial or to read the whole backlog at once. Both commands, the service's publishes and its stage's rebuild take the publish lock (`publish.lock` in the data directory), so they can run beside each other: one waits up to 30 minutes for another's build and publish, and then fails naming it, having changed nothing.
@@ -243,7 +229,7 @@ update: building the images...
 ...
 update: replacing itchgrep-webserver while the standby serves...
 ...
-update: waiting up to 60s for itchgrep-webserver to report healthy...
+update: waiting up to 90s for itchgrep-webserver to report healthy...
 update: itchgrep-webserver is healthy
 update: updating the standby and the other services...
 ...
@@ -261,7 +247,7 @@ strips it (`sed 's#^/##'`) before printing. The trailing image-creation
 timestamps are worth actually reading, not just glancing past — they're how
 you confirm the stack is running images that were *just built*, not stale
 ones left over from a build that silently no-opped.
-Common failures: If the webserver doesn't report healthy within 60 seconds,
+Common failures: If the webserver doesn't report healthy within 90 seconds,
 the script exits non-zero and prints rollback guidance directly to your
 terminal (find the previous commit, check it out via the same `alpine/git`
 container pattern, rebuild). See "Rollback" below.
@@ -343,7 +329,7 @@ running a full update.
 Prerequisites: The stack is running (`docker compose ps` shows
 `itchgrep-webserver`).
 Expected result: `healthy`. Immediately after a restart it briefly reads
-`starting` (the healthcheck's 10-second `start_period`); anything other
+`starting` (the healthcheck's 30-second `start_period`); anything other
 than `healthy` after that grace period needs investigating — see
 [docs/troubleshooting.md](troubleshooting.md).
 Common failures: `Error: No such object: itchgrep-webserver` means the
@@ -392,6 +378,33 @@ the origin — see
 [docs/troubleshooting.md](troubleshooting.md)'s "site unreachable publicly
 but fine on loopback" section.
 
+### Purging the edge cache after a deploy
+
+A deploy changes the pages without publishing data, so Cloudflare keeps serving
+the previous release's pages until their edge lifetime (`EDGE_TTL_SECONDS`, one
+hour by default) ends. After a deploy, rollback or data restore, once the
+webserver reports healthy, the gate purges the cache:
+
+COMMAND: `docker compose --profile public run --rm --no-deps dataservice /dataservice purge-cache`
+Purpose: Asks Cloudflare to drop everything it holds for the zone, at once.
+`run` replaces the image's `CMD` (`/dataservice`) with the command given, so
+the container runs `/dataservice purge-cache`; `--no-deps` keeps it from
+starting or restarting anything else, and `--rm` removes the container when it
+exits.
+When to use: After a healthy deploy, a rollback, or a data restore. Publishes
+purge by themselves.
+Prerequisites: `CF_ZONE_ID` and `CF_PURGE_TOKEN` set in `.env` (see
+[configuration.md](configuration.md#cloudflare-cache-purge-after-a-publish)).
+Expected result: `purge-cache: done` in the output and exit code `0`. Without
+both variables it logs that it is off and also exits `0`.
+Common failures: exit code `1` with the Cloudflare answer in the log (a wrong
+zone id, or a token without the cache purge permission for that zone). The
+token is never printed.
+
+Raising `EDGE_TTL_SECONDS` above `3600` is safe only once the gate purges after
+deploys, rollbacks and restores like this, because until then a new release is
+invisible at the edge for that long.
+
 ## Rollback
 
 `scripts/update.sh` prints this guidance itself when the post-update health
@@ -406,10 +419,22 @@ reference where the commands below say `alpine/git`) — but the sequence is:
    ```
    docker run --rm -v "$(pwd)":/git alpine/git -c safe.directory=/git checkout <previous-commit>
    ```
-3. Rebuild and restart on that commit:
+3. Rebuild on that commit, then replace the web server alone so the standby keeps serving. Do not use one `up -d --build` for everything: it stops the web server and its standby together, and the site is down until one has loaded.
    ```
-   docker compose --profile public up -d --build
+   docker compose --profile public build
+   docker compose --profile public up -d --no-deps webserver
    ```
+   Wait until the web server reports healthy (up to 90 seconds):
+   ```
+   docker inspect -f '{{.State.Health.Status}}' itchgrep-webserver
+   ```
+   Then update the rest of the stack:
+   ```
+   docker compose --profile public up -d --remove-orphans
+   ```
+
+After the rollback is healthy, purge the edge cache the same way as after a deploy (see
+"Purging the edge cache after a deploy" above).
 
 This rolls back the **code**, not the data — the crawl database on
 `DATA_PATH` is untouched by any of this, for better or worse. If the

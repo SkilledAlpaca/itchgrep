@@ -30,7 +30,7 @@ import (
 	"github.com/blevesearch/bleve/v2/analysis"
 	"github.com/blevesearch/bleve/v2/mapping"
 	"github.com/blevesearch/bleve/v2/search/query"
-	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // ErrNotReady is returned by Find when no data/index has ever been
@@ -171,22 +171,10 @@ type dataset struct {
 	// today's index still gets a page rather than a 404.
 	tagUniverse []models.Tag
 
-	// hasPriceBands records whether the loaded index carries PriceUSD. Unlike
-	// hasRecency this cannot be read off the asset list, because the converted
-	// dollar value exists only in the index - so it is probed at load time by
-	// asking the index the same question the filter will ask.
-	hasPriceBands bool
-
-	// hasKind records whether the loaded index carries the Kind field. A
-	// pre-games dataset has none: a games filter against it is an honest zero,
-	// and an assets filter degrades to no filter, because every asset in such
-	// a dataset is an asset. Probed the same way as hasPriceBands.
-	hasKind bool
-
 	// hasGames records whether any loaded entry is a game. The catalog tabs
-	// depend on this, not on hasKind: an index can carry the field and hold
-	// assets only (a games phase that collected nothing), and a games tab over
-	// it would be a link to an empty page.
+	// depend on this: a dataset can hold assets only (a games phase that
+	// collected nothing), and a games tab over it would be a link to an empty
+	// page.
 	hasGames bool
 
 	// damaged is set once a page of this dataset has left a damaged listing out,
@@ -394,30 +382,6 @@ func (c *Cache) HasRecencyFor(kind string) bool {
 // recencyFor reports whether recency can order a view restricted to kind.
 func recencyFor(hasRecency bool, kind string) bool {
 	return hasRecency && kind != models.KindGames && !models.IsMoreKind(kind)
-}
-
-// HasPriceBands reports whether the loaded index carries the converted dollar
-// value that "under $5" and "under $20" are ranges over.
-//
-// Same rule as HasRecency, and it exists for the same reason: an index built
-// before PriceUSD was introduced has no such field, a numeric range over a field
-// no document has matches nothing, and the two buttons then sit there returning
-// an empty page. Hidden is honest; present-but-always-empty reads as "there are
-// no cheap assets", which is a claim about itch.io rather than about the index.
-func (c *Cache) HasPriceBands() bool {
-	return c.current().hasPriceBands
-}
-
-// HasKind reports whether the loaded index carries the catalog field that
-// ?kind= filters on.
-//
-// Same rule as HasPriceBands: an index built before games were indexed has no
-// such field, and a filter over a field no document has matches nothing. The
-// difference is what the site does with the answer - the games control stays
-// hidden, while the assets control degrades to the unfiltered browse inside
-// Find, because every entry of a pre-games dataset is an asset.
-func (c *Cache) HasKind() bool {
-	return c.current().hasKind
 }
 
 // HasGames reports whether the loaded dataset holds at least one game.
@@ -880,17 +844,6 @@ func (c *Cache) refreshOnce() error {
 		})
 	}
 
-	// Probed before the swap, and outside the write lock, because it is a search
-	// against the index rather than a field read.
-	hasPriceBands := indexHasPriceUSD(newIndex)
-	if !hasPriceBands {
-		logging.Info("Index carries no PriceUSD; the under-$5 and under-$20 filters will be hidden")
-	}
-	hasKind := indexHasKind(newIndex)
-	if !hasKind {
-		logging.Info("Index carries no Kind; ?kind=games will be empty and ?kind=assets the whole dataset")
-	}
-
 	// A missing rates file is normal on an index published before rates were
 	// collected, and is not worth failing a refresh over: the built-in snapshot
 	// is stale but dated, and says so wherever it is used.
@@ -973,7 +926,7 @@ func (c *Cache) refreshOnce() error {
 		}
 		newEngine = engineFromColumns(cols)
 		var err error
-		newDocs, err = mapDocuments(newIndex, newSrc, cols.Pop, newEngine, hasPriceBands, indexHasFirstSeen(newIndex))
+		newDocs, err = mapDocuments(newIndex, newSrc, cols.Pop, newEngine, indexHasFirstSeen(newIndex))
 		if err != nil {
 			// A dataset the cache cannot trust is not served. What is loaded keeps
 			// serving, and the index just opened is not kept either.
@@ -1023,8 +976,6 @@ func (c *Cache) refreshOnce() error {
 		hasRecency:      hasRecency,
 		stats:           newStats,
 		tagUniverse:     newTagUniverse,
-		hasPriceBands:   hasPriceBands,
-		hasKind:         hasKind,
 		hasGames:        hasGames,
 		dataUpdatedTime: newServerUpdateTime,
 		crawledTime:     newCrawledTime,
@@ -1188,7 +1139,7 @@ func (c *Cache) openGuarded(path string) (idx bleve.Index, err error) {
 	// process (the dataservice itself, a moment) and a missing file are not damage;
 	// and the marker names the bolt file, so a publish that replaces it outdates
 	// the marker, and at most maxListingsMarks are left by this process.
-	if err != nil && statErr == nil && !errors.Is(err, bolt.ErrTimeout) && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && statErr == nil && !errors.Is(err, bolterrors.ErrTimeout) && !errors.Is(err, fs.ErrNotExist) {
 		c.markListingsFault(path, fmt.Sprintf("the webserver could not open the index at %s: %v", path, err))
 	}
 	return idx, err

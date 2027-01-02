@@ -745,7 +745,8 @@ func GetAssetsUpdateTime() (time.Time, error) {
 // GetAssetsCrawled is when the published assets were crawled, as opposed to when
 // assets.json was last written: the games publish, the game details rebuild and
 // rebuild-index all write it again without crawling anything. The crawl time is
-// the latest of CrawledAt in stats.json, the newest history record's time and
+// the latest of CrawledAt in stats.json, the newest crawl record's time in
+// history.json (a record a catalog publish appended does not count) and
 // firstseen.json's modification time, so data published before CrawledAt existed
 // reads as its last crawl, and a write that failed after a crawl is covered by
 // another record of the same crawl. When none is stored it is assets.json's
@@ -760,9 +761,17 @@ func GetAssetsCrawled() (time.Time, error) {
 	if s, err := GetStats(); err == nil {
 		crawled = s.CrawledAt
 	}
-	if history, err := GetHistory(); err == nil && len(history) > 0 {
-		if when := history[len(history)-1].When; when.After(crawled) {
-			crawled = when
+	if history, err := GetHistory(); err == nil {
+		// A record a catalog publish appended is not a crawl and must not move
+		// the crawl date, which the schedule counts from.
+		for i := len(history) - 1; i >= 0; i-- {
+			if history[i].IsImport() {
+				continue
+			}
+			if when := history[i].When; when.After(crawled) {
+				crawled = when
+			}
+			break
 		}
 	}
 	// firstseen.json is written by a crawl's publish and by nothing else, right
@@ -904,6 +913,26 @@ func UpdateLatestHistory(fn func(*models.CrawlRecord)) error {
 	}
 	fn(&history[len(history)-1])
 	return writeJSON(HistoryFileName, history)
+}
+
+// UpdateLatestCrawlHistory is UpdateLatestHistory for the newest record a crawl
+// wrote: records a catalog publish appended (Source "catalog") are passed over.
+// The games phase belongs to a crawl, so its status and counts must land on the
+// crawl's record and not on an import that came after it. A no-op when there is
+// no crawl record.
+func UpdateLatestCrawlHistory(fn func(*models.CrawlRecord)) error {
+	history, err := GetHistory()
+	if err != nil {
+		return err
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].IsImport() {
+			continue
+		}
+		fn(&history[i])
+		return writeJSON(HistoryFileName, history)
+	}
+	return nil
 }
 
 // maxHistoryEntries caps history.json at roughly two years of weekly crawls.

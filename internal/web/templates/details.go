@@ -132,19 +132,6 @@ func ratingsText(n int) string {
 	return "(" + humanizeCount(int64(n)) + " ratings)"
 }
 
-// ShowsScore reports whether a card has a score line: the score and the count of
-// ratings are both known.
-func ShowsScore(a models.Asset) bool { return a.Rated() }
-
-// scoreName is the accessible name of a score: "Rated 4.9 out of 5, 31 ratings".
-func scoreName(a models.Asset) string {
-	n := "ratings"
-	if a.Ratings == 1 {
-		n = "rating"
-	}
-	return "Rated " + a.ScoreText() + " out of 5, " + humanizeCount(int64(a.Ratings)) + " " + n
-}
-
 // kindEyebrow is what a card of one of the more categories calls itself, "Tool"
 // or "Game mod".
 func kindEyebrow(kind string) string {

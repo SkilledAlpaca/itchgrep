@@ -9,7 +9,7 @@
 set -eu
 
 CONTAINER_NAME="${CONTAINER_NAME:-itchgrep-webserver}"
-HEALTH_TIMEOUT_SECONDS=60
+HEALTH_TIMEOUT_SECONDS=90
 
 # Pinned by tag + digest, like every other image this stack pulls (see
 # docker-compose.yml's cloudflared entry and both Dockerfiles' FROM lines):
@@ -67,8 +67,11 @@ if [ "${status}" != "healthy" ]; then
 	echo "     docker run --rm -v \"\$(pwd)\":/git ${GIT_IMAGE} -c safe.directory=/git log --oneline -5" >&2
 	echo "  2. Check it out:" >&2
 	echo "     docker run --rm -v \"\$(pwd)\":/git ${GIT_IMAGE} -c safe.directory=/git checkout <previous-commit>" >&2
-	echo "  3. Rebuild on the previous commit:" >&2
-	echo "     docker compose --profile public up -d --build" >&2
+	echo "  3. Rebuild on the previous commit, replacing the web server alone so the standby keeps serving, then the rest once it is healthy:" >&2
+	echo "     docker compose --profile public build" >&2
+	echo "     docker compose --profile public up -d --no-deps webserver" >&2
+	echo "     (wait until: docker inspect -f '{{.State.Health.Status}}' ${CONTAINER_NAME} prints healthy)" >&2
+	echo "     docker compose --profile public up -d --remove-orphans" >&2
 	echo "  This covers the code only. After the first games publish, a rollback to a release without games also needs the data copy restored: see \"Rolling back past the first games publish\" in docs/deployment.md." >&2
 	exit 1
 fi
@@ -77,7 +80,7 @@ echo "update: ${CONTAINER_NAME} is healthy"
 
 # --- (d) the rest of the stack ----------------------------------------------
 echo "update: updating the standby and the other services..."
-docker compose --profile public up -d
+docker compose --profile public up -d --remove-orphans
 
 # Print every running container's image creation timestamp (not just the
 # webserver's - dataservice rebuilds too) so the operator can confirm the

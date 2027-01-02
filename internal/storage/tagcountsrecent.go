@@ -11,12 +11,19 @@ import (
 )
 
 // GetRecentTagCounts returns the newest n readable weeks of tag counts, oldest
-// first. It is GetTagCounts for a page that needs only the last few weeks: it
-// opens the newest files and stops once it has n, so a folder of two years
-// costs two files, not a hundred and four. A file that is damaged or newer than
-// this build is moved aside and skipped, as GetTagCounts does, and the next
-// older week takes its place. A folder that does not exist is no weeks and no
-// error.
+// week first: one entry per ISO week (UTC), each the last publish of its week, at
+// most 104 in all (pass math.MaxInt for every one). It opens the newest files and
+// stops once it has n, so a page that needs the last few weeks costs two files,
+// not a hundred and four. A file that is damaged or newer than this build is
+// moved aside and skipped, and the next older week takes its place. A folder that
+// does not exist is no weeks and no error.
+//
+// Every tag is here as the publish counted it, explicit ones included
+// (models.IsExplicitTag): hiding them is for the page that shows the counts, as
+// the tag pages hide explicit listings by default. Tags with fewer than
+// TagCountsMinListings listings in a week are not stored; TagCountSet.DistinctTags
+// says how many there were. Games the catalog scan alone found are counted apart
+// in GamesUnranked, so a large import does not look like a trend in Games.
 func GetRecentTagCounts(n int) ([]TagCountsWeek, error) {
 	if n <= 0 {
 		return nil, nil

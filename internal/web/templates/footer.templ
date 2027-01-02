@@ -4,12 +4,13 @@ package templates
 // page: a soft panel at the content width with a plain info icon at its top
 // left. It says what itchgrep is and is not, and how it treats listings
 // itch.io has removed, and above that, as a line of its own, what the index
-// holds and when it was updated (IndexNote). The panel has the same thin border
+// holds and when the next update is due (IndexNote). The panel has the same thin border
 // on all four sides and no accent on any one of them, so it reads as one
 // message and still sits quietly at the foot of the page.
 //
 // Stats shows its own update dates under the title, because the figures there
-// depend on them, so its panel leaves the index line out. A page with no data
+// depend on them. Trends and About already say what the counts and the index
+// cover, so none of the three repeats the index line. A page with no data
 // to describe (the 404, the 429, a server still loading) shows the disclaimer
 // alone.
 templ Disclaimer(shell Shell) {
@@ -17,10 +18,10 @@ templ Disclaimer(shell Shell) {
 		<div class="note-in">
 			<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.75"></circle><path d="M12 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path><circle cx="12" cy="7.5" r="1.25" fill="currentColor"></circle></svg>
 			<div class="note-text">
-				if shell.Current != PageStats {
+				if shell.showsIndexNote() {
 					@IndexNote(shell.Age, shell.Coverage)
 				}
-				<p>itchgrep is an independent search index and is not affiliated with itch.io. Creators host, price, and manage their own listings directly on itch.io; itchgrep does not sell or review content. Listings removed from itch.io may still appear in search results until the next scheduled sync, typically within a week.</p>
+				<p>itchgrep is an independent search index, not affiliated with itch.io. Creators host, price, and manage their listings on itch.io; itchgrep does not sell or review them. A listing removed from itch.io can still appear here until the next update.</p>
 			</div>
 		</div>
 	</aside>
@@ -38,7 +39,7 @@ templ Footer(shell Shell) {
 	<footer class="foot">
 		<div class="foot-main">
 			<a class="brand foot-brand" href={ templ.SafeURL(FleeceForgeURL) }>
-				<span class="logo"><img src={ chromeAsset("fleeceforge-logo-v2-150.png") } width="150" height="150" alt=""/></span>
+				<span class="logo"><img src={ chromeAsset("fleeceforge-logo-v2-150.png") } width="150" height="150" alt="" loading="lazy" decoding="async"/></span>
 				<span class="brand-text"><span class="brand-name">Fleece<span class="forge">Forge</span>&trade;</span> <span class="brand-tag">Small studio. Big imagination.</span></span>
 				<span class="visually-hidden">, home</span>
 			</a>

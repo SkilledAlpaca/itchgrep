@@ -75,6 +75,8 @@ Change safety:
 | [`DATA_PATH`](#data_path) | `docker-compose.yml` (top level) | No | Named Docker volume `itchgrep-data` | Absolute host path, or omit | Whether the shared data directory is a host folder or a Docker-managed volume | Change only if you understand the consequences |
 | [`COMPOSE_PROJECT_NAME`](#compose_project_name) | `docker-compose.yml` (Compose built-in) | Yes in production | Basename of the checkout directory | Any short identifier, no spaces | Names the Compose project (containers, networks, volumes) | Never change manually |
 | [`CLOUDFLARE_TUNNEL_TOKEN`](#cloudflare_tunnel_token) | `docker-compose.yml` (`cloudflared` service) | Only with `--profile public` | Empty (tunnel refuses to start) | Opaque token string from Cloudflare | Authenticates the `cloudflared` tunnel to your Cloudflare account | Change only if you understand the consequences |
+| [`CF_ZONE_ID`](#cloudflare-cache-purge-after-a-publish), [`CF_PURGE_TOKEN`](#cloudflare-cache-purge-after-a-publish) | `docker-compose.yml` (`dataservice` service), `cmd/dataservice/purge.go` | No | Unset (purge off) | Cloudflare zone id; API token with only the cache purge permission for that zone | Lets the dataservice purge Cloudflare's cache after each publish. Both must be set | Safe to change |
+| [`CF_PURGE_ORIGIN_URL`](#cloudflare-cache-purge-after-a-publish), [`CF_PURGE_DELAY`](#cloudflare-cache-purge-after-a-publish), [`CF_PURGE_MAX_WAIT`](#cloudflare-cache-purge-after-a-publish) | `docker-compose.yml` (`dataservice` service), `cmd/dataservice/purge.go` | No | `http://webserver:8080/help` in Compose (unset elsewhere), `2m`, `10m` | URL; Go durations | How the purge waits for the webserver to serve the new data | Safe to change |
 | [`TRUST_PROXY_HEADERS`](#trust_proxy_headers) | `docker-compose.yml`, `internal/web/ratelimit.go` | No | `false` | `true`/`false` (any `strconv.ParseBool` spelling) | Whether to trust `CF-Connecting-IP` / `X-Forwarded-For` for the visitor's real address | Change only if you understand the consequences |
 | [`TRUSTED_PROXY_CIDRS`](#trusted_proxy_cidrs) | `docker-compose.yml`, `internal/web/clientip.go` | Only if `TRUST_PROXY_HEADERS=true` | `172.30.99.10/32` (Compose default only) | Comma-separated CIDR list | Which peers' proxy headers are trusted | Change only if you understand the consequences |
 | [`RATE_LIMIT_RPS`](#rate_limit_rps) | `docker-compose.yml`, `internal/web/ratelimit.go` | No | `5` | Float; `0` or negative disables limiting | Per-client request budget for the webserver | Safe to change |
@@ -88,6 +90,7 @@ Change safety:
 | [`CLOUDFLARED_MEM_LIMIT`](#container-limits) | `docker-compose.yml` | No | `512m` | Docker memory size | Memory limit of the `cloudflared` container | Change only if you understand the consequences |
 | [`CLOUDFLARED_PIDS_LIMIT`](#container-limits) | `docker-compose.yml` | No | `256` | Positive integer | Process and thread limit of the `cloudflared` container | Change only if you understand the consequences |
 | [`PAGE_SIZE`](#page_size) | `docker-compose.yml`, `Dockerfile.webserver`, `cmd/webserver/main.go` | No | `36` | Positive integer | Assets shown per page of results | Safe to change |
+| `EDGE_TTL_SECONDS` | `cmd/webserver/main.go`, `internal/web/handlers.go` (must also be listed under the webserver and standby `environment:` in `docker-compose.yml` to reach the container) | No | `3600` (1 hour) | Whole seconds, `60` to `2592000`; anything else is logged and the default is used | How long Cloudflare may reuse a cacheable page (the `max-age` of `Cloudflare-CDN-Cache-Control` on the home page, tag pages, `/tags`, `/new`, `/about`, and the other data pages; the browser lifetime stays 5 minutes). Raise it above `3600` (for example to `86400`) only once the cache is purged after each publish and also after each deploy, rollback and data restore (the gate runs `dataservice purge-cache` for those, see [Cloudflare cache purge](#cloudflare-cache-purge-after-a-publish)), or a new release or restored data shows up at the edge up to that much later | Change only if you understand the consequences |
 | [`PORT`](#port) | `docker-compose.yml`, `cmd/webserver/main.go`, `cmd/dataservice/main.go` | No | `8080` | Numeric TCP port | Which port the binary listens on inside its container | Change only if you understand the consequences |
 | [`LOG_EXPORT_DIR`](#log_export_dir) | `.env.example` (comment only), `scripts/export-logs.sh` | No | `/mnt/user/appdata/itchgrep/logs` | Absolute host path | Where the host-side log follower writes `access.jsonl`, `security.jsonl`, `app.log`, and `crawler.log` | Safe to change |
 | [`CONTAINER_NAME`](#container_name) | `scripts/export-logs.sh`, `scripts/update.sh` | No | `itchgrep-webserver` | Docker container name | Which container the script targets | Change only if you understand the consequences |
@@ -118,7 +121,7 @@ different schedules.
   `24h`, `30m`, or `168h`. Not a secret.
 - **Obtaining a value**: pick any duration; there's nothing to look up.
 - **Example**: `CRAWL_INTERVAL=72h`
-- **Counted from**: the time the assets were last crawled (`CrawledAt` in `stats.json`), not from the last write of `assets.json`, which the games publish, the game details rebuild and `rebuild-index` also move. The same time is the "Last index" and "Updated" date on the site, and "Next update" is that time plus this interval. Data from before `CrawledAt` existed is dated by its newest `history.json` record.
+- **Counted from**: the time the assets were last crawled (`CrawledAt` in `stats.json`), not from the last write of `assets.json`, which the games publish, the game details rebuild and `rebuild-index` also move. "Next update" is that time plus this interval. The "Last index" and "Updated" dates show the later of that time and `CatalogPublishedAt` (set by `catalog-publish`, which never moves the crawl time or this schedule). Data from before `CrawledAt` existed is dated by its newest `history.json` record.
 - **If missing**: uses the default, `168h` (one week).
 - **If set but invalid** (doesn't parse, or is negative): the value is
   ignored, a warning is logged, and the default is used. A typo here is
@@ -698,6 +701,60 @@ mappings for that (`127.0.0.1:62685:8080` for the dataservice,
   [docs/getting-started.md](getting-started.md)), they need **different**
   values — `Taskfile.dist.yml` sets `8080` for `dataservice` and `8081` for
   `webserver` for exactly this reason.
+
+### Cloudflare cache purge after a publish
+
+Read only by the dataservice (`cmd/dataservice/purge.go`). After a publish
+succeeds (a crawl, a light update, a games publish, `catalog-publish`
+with or without `-remove-scanned`, or a rebuild of the index that rewrites
+`assets.json`), the dataservice asks Cloudflare to purge everything cached for
+the zone, so visitors see the new data at once instead of when each cached page
+expires. It is off unless **both** `CF_ZONE_ID` and `CF_PURGE_TOKEN` are set,
+and it says so once in the log at start. The purge never blocks or fails a
+publish: it runs after the publish, in the background (a one-shot command waits
+for it before it exits), tries twice, and logs a failure.
+
+- **`CF_ZONE_ID`**: the zone's id, from the Cloudflare dashboard's overview page.
+- **`CF_PURGE_TOKEN`**: an API token limited to *Zone, Cache Purge, Purge* for
+  that one zone. It is sent as a bearer token to
+  `https://api.cloudflare.com/client/v4/zones/<id>/purge_cache` and is never
+  logged. Keep it in the server's `.env`, not in the repository.
+- **`CF_PURGE_ORIGIN_URL`** (optional): the address of any cacheable page of
+  the webserver as the dataservice reaches it, for example
+  `http://webserver:8080/help`, which is the default in `docker-compose.yml`. The webserver loads a new dataset in the
+  background on the first request after `assets.json` changes, so the
+  dataservice asks this page, and purges only once its `Last-Modified` (the
+  time of the data it serves) is not before `assets.json`'s. It asks every
+  3 seconds with the User-Agent `itchgrep-purge-check`, which the webserver
+  leaves out of its request log, its counters and `traffic.json` only for a
+  direct `GET /help` that answers 200 with no `CF-Connecting-IP` or
+  `X-Forwarded-For` header (so the default URL's path matters); the same
+  User-Agent from anyone else is logged and counted. Left empty, the
+  purge just waits `CF_PURGE_DELAY` and relies on a request arriving in that
+  time.
+- **`CF_PURGE_DELAY`** (default `2m`): the wait used without
+  `CF_PURGE_ORIGIN_URL`. A Go duration.
+- **`CF_PURGE_MAX_WAIT`** (default `10m`): how long to wait for the webserver
+  with `CF_PURGE_ORIGIN_URL`; when it runs out the purge is sent anyway and
+  the log says so.
+- **If missing**: no purge is sent.
+
+**`dataservice purge-cache`** purges the same zone at once, with no wait for
+the origin and no publish. The server's gate runs it after a healthy deploy, a
+rollback or a data restore, because none of those publishes and the edge would
+otherwise keep the previous release's or the previous data's pages until they
+expire:
+
+```
+docker compose --profile public run --rm --no-deps dataservice /dataservice purge-cache
+```
+
+It uses the same settings and the same request as the purge after a publish
+(`CF_ZONE_ID` and `CF_PURGE_TOKEN`; `CF_PURGE_ORIGIN_URL`, `CF_PURGE_DELAY` and
+`CF_PURGE_MAX_WAIT` do not apply) and never logs the token. Without both
+settings it logs that it is off and exits `0`. It tries twice, ten seconds
+apart, and exits `1` only if both attempts fail, with the reason in the log. It
+reads nothing from the data directory.
 
 ## Host log-export scripts
 

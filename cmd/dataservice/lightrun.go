@@ -559,6 +559,9 @@ type lightOutcome struct {
 func recordLightCompletion(cfg crawlConfig, run lightRun, o lightOutcome) {
 	publishedAt := time.Now().UTC()
 	lastCrawlPublished.Store(publishedAt.UnixNano())
+	if o.published {
+		purgeAfterPublish("light update")
+	}
 
 	previous, _ := storage.GetStats()
 	gamesIndexed, gamesCatalog := previous.GamesIndexed, previous.GamesCatalog

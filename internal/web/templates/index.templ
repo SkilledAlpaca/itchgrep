@@ -1,8 +1,9 @@
 package templates
 
 // IndexNote is the one plain sentence about the index, the first line of the
-// disclaimer panel at the foot of every page: how much of itch.io it holds, when it was published,
-// and when the next update is due, all as absolute dates. A cached or
+// disclaimer panel at the foot of most pages: how much of itch.io it holds and
+// when the next update is due, as an absolute date. The date of the last update
+// is left out because the header already shows it on every page. A cached or
 // revalidated copy can be read long after it was rendered, which is why
 // nothing here is relative ("3 days ago" would be wrong by then); the one
 // time-dependent part, the stale warning, is recomputed by app.js from
@@ -12,11 +13,26 @@ package templates
 // Without this an empty result for an asset published last week reads as
 // "itchgrep is broken" rather than "the crawl has not run since".
 templ IndexNote(f Freshness, c Coverage) {
-	if f.Known() {
+	if f.Known() && (c.Sentence() != "" || f.DueKnown() || f.Stale()) {
 		<p class={ "index-note", templ.KV("is-stale", f.Stale()) } data-stale-at={ f.StaleAt() }>
 			if c.Sentence() != "" {
 				{ c.Sentence() }.
 			}
+			if f.DueKnown() {
+				Next update about <time datetime={ f.DueDateTime() } data-local-date>{ f.DueDate() }</time>.
+			}
+			if f.Stale() {
+				<span class="index-age-warn">The crawl may have stopped.</span>
+			}
+		</p>
+	}
+}
+
+// UpdateDates is the line under the title on Stats, where the figures depend on
+// the dates: when the index was last updated and when the next update is due.
+templ UpdateDates(f Freshness) {
+	if f.Known() {
+		<p class={ "index-note", templ.KV("is-stale", f.Stale()) } data-stale-at={ f.StaleAt() }>
 			Updated <time datetime={ f.DateTime() } data-local-date>{ f.Date() }</time>.
 			if f.DueKnown() {
 				Next update about <time datetime={ f.DueDateTime() } data-local-date>{ f.DueDate() }</time>.

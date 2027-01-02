@@ -150,20 +150,6 @@ func CountRead(games []Asset, f GameTagFile) int64 {
 	return n
 }
 
-// Intern replaces every tag string in assets with one shared copy. A decoded
-// asset list holds a separate string for every tag of every game; with about
-// eight tags on 92,387 games that is some 700,000 small strings for a few
-// thousand distinct values. It returns the interner, which MergeGameTags can
-// reuse. It writes into the tag slices it is given, so it is for a list just
-// decoded, not one other code is reading.
-func Intern(assets []Asset) map[string]string {
-	in := make(map[string]string, 4096)
-	for i := range assets {
-		internTags(assets[i].Tags, in)
-	}
-	return in
-}
-
 // Interner hands back one shared copy of each distinct string it is given. The
 // loader uses it for the fields that repeat across listings (authors, prices,
 // genres, kinds and tags), so a list of two million listings holds each of those

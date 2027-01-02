@@ -27,7 +27,7 @@ func gamesCache(t *testing.T, seed int64, n int) (*Cache, []models.Asset) {
 	t.Helper()
 	assets := withGames(parityAssets(seed, n, true), seed)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasKind, c.cur.hasGames = true, true
+	c.cur.hasGames = true
 	return c, assets
 }
 
@@ -196,16 +196,12 @@ func TestACatalogCountIsOneSearchSlotAndOneExtraSearch(t *testing.T) {
 func TestNoTabCountsWithoutGames(t *testing.T) {
 	assets := parityAssets(415, 800, true)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasKind, c.cur.hasGames = true, false
+	c.cur.hasGames = false
 	for _, q := range []string{"", "pixel"} {
 		got, err := c.Find(SearchOptions{Query: q, Page: 1, WantCatalogs: true})
 		require.NoError(t, err)
 		assert.Nil(t, got.Catalogs, q)
 	}
-	c.cur.hasKind, c.cur.hasGames = false, true
-	got, err := c.Find(SearchOptions{Page: 1, WantCatalogs: true})
-	require.NoError(t, err)
-	assert.Nil(t, got.Catalogs)
 }
 
 func TestCatalogCountsStayExactWhenTheIndexHasMatchesTheAssetListLacks(t *testing.T) {

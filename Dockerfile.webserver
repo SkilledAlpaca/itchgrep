@@ -22,8 +22,18 @@ WORKDIR /app
 # could (and did) drift from it silently - see docs/dependencies.md.
 COPY go.mod go.sum ./
 
+# Fetch dependencies right after go.mod and go.sum, so a source change does not
+# repeat it. The cache mounts keep the module cache and the compiled packages
+# between builds and never become part of an image layer. They use the ids
+# "itchgrep-gomod" and "itchgrep-gobuild", the same as Dockerfile.dataservice,
+# so the two images reuse each other's downloads and compiled packages.
+RUN --mount=type=cache,id=itchgrep-gomod,target=/go/pkg/mod \
+	go mod download
+
 # Install templ pinned to go.mod's version, never to @latest.
-RUN templ_version="$(go list -m -f '{{.Version}}' github.com/a-h/templ)" && \
+RUN --mount=type=cache,id=itchgrep-gomod,target=/go/pkg/mod \
+	--mount=type=cache,id=itchgrep-gobuild,target=/root/.cache/go-build \
+	templ_version="$(go list -m -f '{{.Version}}' github.com/a-h/templ)" && \
 	go install "github.com/a-h/templ/cmd/templ@${templ_version}"
 
 # esbuild, built from the module tools/go.mod pins (go.sum holds its
@@ -31,16 +41,18 @@ RUN templ_version="$(go list -m -f '{{.Version}}' github.com/a-h/templ)" && \
 # developer tool, never part of the application module or the final image. It
 # runs below, on the served CSS and JS only.
 COPY tools/go.mod tools/go.sum tools/
-RUN cd tools && go build -o /usr/local/bin/esbuild github.com/evanw/esbuild/cmd/esbuild
+RUN --mount=type=cache,id=itchgrep-gomod,target=/go/pkg/mod \
+	--mount=type=cache,id=itchgrep-gobuild,target=/root/.cache/go-build \
+	cd tools && go build -o /usr/local/bin/esbuild github.com/evanw/esbuild/cmd/esbuild
 
 # Copy the rest of the source.
 COPY cmd/webserver/ cmd/webserver/
 COPY internal/ internal/
 COPY pkg/ pkg/
 
-# Fetch dependencies.
-RUN go mod download
-RUN templ generate
+RUN --mount=type=cache,id=itchgrep-gomod,target=/go/pkg/mod \
+	--mount=type=cache,id=itchgrep-gobuild,target=/root/.cache/go-build \
+	templ generate
 
 # Strip the comments and the extra whitespace from the CSS and JS this site
 # serves, in place and before go build embeds them, so the content hash in each
@@ -61,7 +73,9 @@ RUN cd internal/web/static && for f in app.css app.js collections.js width.js; d
 # Build the binary. CGO is disabled so the result is a static binary with no
 # glibc dependency on the distroless runtime image; every dependency here is
 # pure Go. -s -w strips the symbol table and DWARF data to shrink the image.
-RUN CGO_ENABLED=0 go build -v -ldflags="-s -w" -o server ./cmd/webserver
+RUN --mount=type=cache,id=itchgrep-gomod,target=/go/pkg/mod \
+	--mount=type=cache,id=itchgrep-gobuild,target=/root/.cache/go-build \
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o server ./cmd/webserver
 
 # A /data seed for the runtime stage: distroless has no shell to
 # mkdir/chown with, so the directory is created here and COPY --chown'd

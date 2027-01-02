@@ -54,7 +54,9 @@ func TestTagRedirectIsCachedLikeAPage(t *testing.T) {
 	redirect := get(t, r, "/tag/2D")
 	require.Equal(t, http.StatusMovedPermanently, redirect.Code)
 	page := get(t, r, "/about")
-	assert.Equal(t, page.Header().Get("Cache-Control"), redirect.Header().Get("Cache-Control"))
+	// The same lifetimes as a page, but a moved address is not served stale.
+	assert.Equal(t, "public, max-age=300, s-maxage=3600", redirect.Header().Get("Cache-Control"))
+	assert.Equal(t, pageCache3600, policyOf(page))
 	assert.True(t, strings.HasPrefix(redirect.Header().Get("Cache-Control"), "public"))
 	assert.NotEmpty(t, redirect.Header().Get("Last-Modified"))
 }

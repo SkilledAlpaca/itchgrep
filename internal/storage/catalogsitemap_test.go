@@ -114,7 +114,6 @@ func cut(links []string, size int) [][]string {
 type sitemapReadStep struct {
 	chunks [][]string
 	gen    int
-	err    bool
 }
 
 func catalogScenarioSteps() []sitemapReadStep {

@@ -110,7 +110,7 @@ func TestAHealthyScheduleNeverTripsTheStalenessWarning(t *testing.T) {
 func TestTheExactTimeIsAlwaysAvailableBehindTheRoundedOne(t *testing.T) {
 	// "3 days ago" is served from a cache for up to five minutes, so it is only
 	// ever approximate. The machine-readable stamp is what is actually true.
-	html := render(t, IndexNote(at(3*24*time.Hour), Coverage{}))
+	html := render(t, UpdateDates(at(3*24*time.Hour)))
 
 	assert.Contains(t, html, `datetime="2026-08-09T14:30:00Z"`)
 	assert.Contains(t, html, ">Aug 9, 2026<", "an absolute date, which a cached copy cannot make wrong")
@@ -179,4 +179,22 @@ func TestStalenessIsExposedForTheBrowserToDecide(t *testing.T) {
 
 	old := NewFreshness(now.Add(-30*24*time.Hour), now, 7*24*time.Hour)
 	assert.Contains(t, render(t, IndexNote(old, Coverage{})), "The crawl may have stopped", "the no-script fallback still warns")
+}
+
+func TestACatalogPublishMovesTheShownDateAndNotTheSchedule(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	crawled := now.Add(-5 * 24 * time.Hour)
+	f := NewFreshness(crawled, now, 7*24*time.Hour)
+	g := f.WithCatalogPublish(now.Add(-3*time.Hour), now)
+	assert.Equal(t, now.Add(-3*time.Hour), g.Updated)
+	assert.Equal(t, 3*time.Hour, g.Age)
+	assert.Equal(t, f.Due, g.Due)
+	assert.Equal(t, f.Until, g.Until)
+	assert.Equal(t, f.StaleAt(), g.StaleAt())
+	assert.Equal(t, f.Cadence(), g.Cadence())
+	assert.Equal(t, f, f.WithCatalogPublish(crawled.Add(-time.Hour), now), "an earlier publish changes nothing")
+	assert.Equal(t, f, f.WithCatalogPublish(time.Time{}, now))
+
+	noSchedule := NewFreshness(now.Add(-8*24*time.Hour), now, 0).WithCatalogPublish(now.Add(-time.Hour), now)
+	assert.True(t, noSchedule.Stale(), "the crawl is a week old whatever the import says")
 }

@@ -136,7 +136,7 @@ func TestTheEngineAndTheDocumentMapAreTheSameWhicheverFileTheListingsComeFrom(t 
 	assert.Equal(t, eb.firstSeen, ea.firstSeen)
 	assert.Equal(t, eb.usd, ea.usd)
 	assert.Equal(t, eb.free, ea.free)
-	assert.Equal(t, eb.kind, ea.kind)
+	assert.Equal(t, eb.kindNo, ea.kindNo)
 	assert.Equal(t, eb.games, ea.games)
 	assert.Equal(t, eb.assets, ea.assets)
 	assert.Equal(t, eb.ranked, ea.ranked)

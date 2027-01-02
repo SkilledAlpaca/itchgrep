@@ -47,6 +47,7 @@ func runStandby(c *cache.Cache, probeURL string) {
 	m := metrics.New()
 	limiter := web.NewLimiter()
 	h := web.NewHandler(c, config.CrawlInterval(), m)
+	h.SetEdgeTTL(edgeTTL())
 	router := newRouter(h, m, limiter)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

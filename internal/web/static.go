@@ -1,7 +1,10 @@
 package web
 
 import (
+	"mime"
 	"net/http"
+	"path"
+	"strconv"
 	"strings"
 
 	"itchgrep/internal/web/static"
@@ -45,6 +48,41 @@ func StaticHandler() http.Handler {
 		} else {
 			w.Header().Set("Cache-Control", bareCache)
 		}
+		if zipped, ok := static.Gzipped(name); ok {
+			// The answer depends on Accept-Encoding whether or not this client
+			// gets the compressed copy, so caches must key on it either way.
+			w.Header().Add("Vary", "Accept-Encoding")
+			// A HEAD has no body to describe and a range is counted in plain
+			// bytes, so both take the plain file, as Compress does.
+			if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r) {
+				h := w.Header()
+				h.Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+				h.Set("Content-Encoding", "gzip")
+				h.Set("Content-Length", strconv.Itoa(len(zipped)))
+				_, _ = w.Write(zipped)
+				return
+			}
+		}
 		http.ServeFileFS(w, r, static.FS, name)
 	})
+}
+
+// acceptsGzip reports whether the request's Accept-Encoding lists gzip with a
+// non-zero weight.
+func acceptsGzip(r *http.Request) bool {
+	for _, v := range r.Header.Values("Accept-Encoding") {
+		for _, part := range strings.Split(v, ",") {
+			coding, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+			if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+				continue
+			}
+			params = strings.ReplaceAll(strings.ToLower(params), " ", "")
+			if q, ok := strings.CutPrefix(params, "q="); ok {
+				w, err := strconv.ParseFloat(q, 64)
+				return err == nil && w > 0
+			}
+			return true
+		}
+	}
+	return false
 }

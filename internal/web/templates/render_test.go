@@ -269,7 +269,6 @@ func TestCoverageIsSilentWhenItWasNeverMeasured(t *testing.T) {
 	age := NewFreshness(time.Now().Add(-time.Hour), time.Now(), 0)
 	html := render(t, IndexNote(age, Coverage{}))
 
-	assert.Contains(t, html, "Updated")
 	assert.NotContains(t, html, "assets indexed")
 	assert.NotContains(t, html, "0%")
 }
@@ -295,21 +294,12 @@ func TestMoreResultsAreReachableWithoutScrolling(t *testing.T) {
 	assert.Contains(t, html, `href="/?page=2&amp;tags=2d"`, "and a real link with scripting off")
 }
 
-func TestBoundedPriceFiltersNeedConvertedPrices(t *testing.T) {
-	// An index built before PriceUSD existed has no document carrying it, so a
-	// numeric range over it matches nothing. Rendering the buttons anyway gives
-	// two controls that always return an empty page - which reads as "itch.io
-	// has no assets under $5" rather than "this index cannot answer that".
-	// Free and paid come straight off the listing, so they survive either way.
-	without := render(t, FilterSelects(Filters{}, Results{HasPriceBands: false}))
-	assert.NotContains(t, without, "Under $5")
-	assert.NotContains(t, without, "Under $20")
-	assert.Contains(t, without, "Free")
-	assert.Contains(t, without, "Paid")
-
-	with := render(t, FilterSelects(Filters{}, Results{HasPriceBands: true}))
-	assert.Contains(t, with, "Under $5")
-	assert.Contains(t, with, "Under $20")
+func TestPriceFilterOffersTheBoundedBands(t *testing.T) {
+	html := render(t, FilterSelects(Filters{}, Results{}))
+	assert.Contains(t, html, "Under $5")
+	assert.Contains(t, html, "Under $20")
+	assert.Contains(t, html, "Free")
+	assert.Contains(t, html, "Paid")
 }
 
 func TestTheAuthorOnACardFiltersToThatAuthor(t *testing.T) {
@@ -401,7 +391,10 @@ func TestSavedPageShellHasAnEmptyGridAndACardTemplate(t *testing.T) {
 
 	assert.Contains(t, html, `id="asset-list" class="asset-grid" data-saved-grid`)
 	assert.Contains(t, html, `id="saved-card-template"`)
-	assert.Contains(t, html, `id="saved-empty" class="notice" tabindex="-1" hidden`)
+	// Not hidden: its space is reserved from the first paint (js-only keeps it
+	// out of sight until the script is ready, and out of the page without one).
+	assert.Contains(t, html, `id="saved-empty" class="notice js-only" tabindex="-1"`)
+	assert.NotContains(t, html, `id="saved-empty" class="notice js-only" tabindex="-1" hidden`)
 
 	gridStart := strings.Index(html, `id="asset-list"`)
 	templateStart := strings.Index(html, "<template")
@@ -734,7 +727,8 @@ func TestAboutRowsAndLiveValues(t *testing.T) {
 	assert.Equal(t, 6, strings.Count(html, `class="about-row"`))
 	assert.Contains(t, html, "currently 89% of itch.io’s assets.")
 	assert.Contains(t, html, "The index updates about once a week.")
-	assert.Contains(t, html, "You can combine up to "+numberWord(MaxTags)+" of each.")
+	assert.Contains(t, html, `Search matches titles, authors, descriptions, and tags at the same time, and forgives small typos. <a href="/help">How to Search</a> covers phrases, tags, filters, and explicit listings.`)
+	assert.NotContains(t, html, "tilset", "the examples live on /help")
 	assert.Contains(t, html, "the words you type are never logged")
 	assert.Contains(t, html, `<a href="/privacy">privacy policy</a>`)
 	assert.NotContains(t, html, "Your searches are never logged")

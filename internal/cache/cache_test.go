@@ -2,6 +2,7 @@ package cache
 
 import (
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -91,19 +92,10 @@ func TestHasTagAcceptsEveryTagTheIndexedListingsCarry(t *testing.T) {
 	// made-up one still does.
 	c := loadedCacheWithTags(t, []models.Tag{{Slug: "pixel-art", Count: 900}})
 
-	assert.False(t, containsSlug(c.TagSlugs(), "tileset"), "not in the discovered universe")
+	assert.False(t, slices.Contains(c.TagSlugs(), "tileset"), "not in the discovered universe")
 	assert.True(t, c.HasTag("tileset"), "but a listing carries it")
 	assert.True(t, c.HasTag("fonts"))
 	assert.False(t, c.HasTag("made-up-tag"))
-}
-
-func containsSlug(slugs []string, s string) bool {
-	for _, x := range slugs {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func TestAFailedRefreshDoesNotBlockTheNextRefreshOrSearches(t *testing.T) {
@@ -210,7 +202,7 @@ func TestTagSlugsListsASlugOnceWhenBothCatalogsHaveIt(t *testing.T) {
 }
 
 func TestFindReadsTheDatasetAndItsKindFlagTogetherUnderRace(t *testing.T) {
-	// Run under -race: a refresh swaps hasKind inside the write lock, and Find
+	// Run under -race: a refresh swaps the dataset inside the write lock, and Find
 	// must not read it outside the read lock while that happens.
 	c := loadedCacheWithTags(t, nil)
 	done := make(chan struct{})

@@ -3839,7 +3839,6 @@ html.js-late .filter-row > .range-form:not(.is-open) {
   .filter-form,
   .tags,
   .catalog-tabs,
-  .active-filters,
   .foot-links,
   .load-more,
   .to-top,
@@ -3877,7 +3876,7 @@ html.js-late .filter-row > .range-form:not(.is-open) {
   .notice,
   .note,
   .chart,
-  .arrivals-group,
+  .arrivals,
   tr {
     break-inside: avoid;
     page-break-inside: avoid;

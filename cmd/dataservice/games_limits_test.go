@@ -664,3 +664,44 @@ func indexHolds(t *testing.T, id string) bool {
 	require.NoError(t, err)
 	return doc != nil
 }
+
+func TestAnImportAfterAPendingCrawlDoesNotHideOrTakeItsGamesPhase(t *testing.T) {
+	fakePhases(t, nil, func(cfg crawlConfig, resume bool) (gamesResult, error) {
+		return gamesResult{games: gameEntries("n", 6), totalGames: 900, pages: 3}, nil
+	})
+	crawlAssetsPhase = func(crawlConfig) (crawlResult, error) {
+		return crawlResult{}, fmt.Errorf("must not run")
+	}
+	seedPublished(t, assetEntries("a", 2), gameEntries("g", 4))
+	require.NoError(t, storage.PutHistory(models.CrawlRecord{When: time.Now().UTC().Add(-48 * time.Hour), Indexed: 2, GamesIndexed: 4, GamesStatus: models.GamesStatusPending}))
+	// A catalog import on a later day, marked fresh as catalog publishes write it.
+	require.NoError(t, storage.PutHistory(models.CrawlRecord{When: time.Now().UTC(), Indexed: 2, GamesIndexed: 40, GamesStatus: models.GamesStatusFresh, Source: models.RecordSourceCatalog}))
+
+	status, _, ok := latestGamesStatus()
+	require.True(t, ok)
+	assert.Equal(t, models.GamesStatusPending, status, "the crawl's status, not the import's")
+
+	recoverGamesPhase(loadCrawlConfig())
+	waitForIdle(t)
+
+	hist, err := storage.GetHistory()
+	require.NoError(t, err)
+	require.Len(t, hist, 2)
+	assert.Equal(t, models.GamesStatusFresh, hist[0].GamesStatus, "the crawl's record got the outcome")
+	assert.Equal(t, 1, hist[0].GamesAttempts)
+	assert.EqualValues(t, 3, hist[0].GamesPages)
+	assert.True(t, hist[1].IsImport())
+	assert.EqualValues(t, 40, hist[1].GamesIndexed, "the import's counts are untouched")
+	assert.EqualValues(t, 0, hist[1].GamesPages)
+	assert.Zero(t, hist[1].GamesAttempts)
+}
+
+func TestWithOnlyImportRecordsThereIsNoGamesPhaseToFinish(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	require.NoError(t, storage.PutHistory(models.CrawlRecord{When: time.Now().UTC(), Source: models.RecordSourceCatalog}))
+	_, _, ok := latestGamesStatus()
+	assert.False(t, ok)
+	require.NoError(t, storage.UpdateLatestCrawlHistory(func(r *models.CrawlRecord) { r.GamesStatus = "x" }))
+	hist, _ := storage.GetHistory()
+	assert.Empty(t, hist[0].GamesStatus)
+}

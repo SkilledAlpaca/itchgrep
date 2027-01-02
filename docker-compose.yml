@@ -171,6 +171,9 @@ x-webserver-environment: &webserver-environment
   # A single address only ever matches the one peer that is actually
   # cloudflared.
   TRUSTED_PROXY_CIDRS: "${TRUSTED_PROXY_CIDRS:-172.30.99.10/32}"
+  # How long, in seconds, Cloudflare may keep a cacheable page at the edge.
+  # 3600 is one hour.
+  EDGE_TTL_SECONDS: "${EDGE_TTL_SECONDS:-3600}"
 
 # restart: unless-stopped brings a service back after it exits for any reason
 # other than an explicit `docker compose stop` - a crash, or the whole host
@@ -221,6 +224,16 @@ services:
       # pauses every worker for any Retry-After the server sent, but does not
       # change this rate.
       SCRAPE_RPS: "${SCRAPE_RPS:-2}"
+      # Cloudflare cache purge after each publish. Both empty by default, and
+      # nothing is purged until both are set in .env. CF_PURGE_TOKEN is an API
+      # token limited to "Cache Purge" on the one zone; like the tunnel token it
+      # is visible to anyone who can run `docker inspect` on the host.
+      CF_ZONE_ID: "${CF_ZONE_ID:-}"
+      CF_PURGE_TOKEN: "${CF_PURGE_TOKEN:-}"
+      # A cacheable webserver page the purge polls until it serves the data just
+      # published. The default is the webserver service's name and PORT on the
+      # compose network; empty falls back to a fixed wait (CF_PURGE_DELAY).
+      CF_PURGE_ORIGIN_URL: "${CF_PURGE_ORIGIN_URL:-http://webserver:8080/help}"
       # Caps pages fetched across every view, separately for each phase: the
       # assets phase, and the games phase (whose own GAMES_MAX_PAGES below it
       # can only lower). Unset means a full crawl.
@@ -382,7 +395,11 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 30s
+      # Checks every 2 seconds during start_period, so a deploy or rollback
+      # sees "healthy" seconds after the server listens instead of up to
+      # `interval` later. Only applies while start_period runs.
+      start_interval: 2s
     # Deliberately NOT gated on dataservice's first crawl finishing - there is
     # nothing here to gate on: dataservice starts crawling on its own and
     # nothing in this file waits for it. The webserver tolerates having no
@@ -441,7 +458,8 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 30s
+      start_interval: 2s
     depends_on:
       webserver:
         condition: service_healthy

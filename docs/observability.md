@@ -218,7 +218,7 @@ healthcheck:
   interval: 30s
   timeout: 5s
   retries: 3
-  start_period: 10s
+  start_period: 30s
 ```
 
 `/server -healthcheck` is the webserver binary's own flag — it does a `GET` against its own `/healthz` and exits 0 or 1. This indirection exists because the distroless runtime image has no shell and no `curl` for Compose to exec directly. `cloudflared`'s `depends_on: webserver: condition: service_healthy` waits on exactly this check before it starts routing public traffic at the webserver.

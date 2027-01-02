@@ -329,7 +329,7 @@ func TestHeadersStayCacheableAndTheValidatorMovesWithTheDataAndTheDeploy(t *test
 	for _, path := range []string{"/tags", "/tag/pixel-art", "/tag/thin"} {
 		w := get(t, r, path)
 		require.Equal(t, http.StatusOK, w.Code, path)
-		assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"), path)
+		assert.Equal(t, pageCache3600, policyOf(w), path)
 		stamp := w.Header().Get("Last-Modified")
 		require.NotEmpty(t, stamp, path)
 		parsed, err := http.ParseTime(stamp)
@@ -341,7 +341,7 @@ func TestHeadersStayCacheableAndTheValidatorMovesWithTheDataAndTheDeploy(t *test
 		again := httptest.NewRecorder()
 		r.ServeHTTP(again, req)
 		assert.Equal(t, http.StatusNotModified, again.Code, path)
-		assert.Equal(t, "public, max-age=300, s-maxage=3600", again.Header().Get("Cache-Control"), path)
+		assert.Equal(t, pageCache3600, policyOf(again), path)
 
 		req = httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("If-Modified-Since", parsed.Add(-time.Second).UTC().Format(http.TimeFormat))

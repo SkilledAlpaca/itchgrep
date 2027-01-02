@@ -16,7 +16,7 @@ Two things make a plain count misleading or costly. A catalog scan import adds u
 
 **Why one file per week, gzipped.** One `tagcounts.json` for all weeks would be rewritten whole by each publish, and at 104 weeks it measured 83 to 186 MB (see below), far over what a file of small facts should be. A gzip file per week is written once, is a fifth of the size, and losing or damaging one costs one week. The folder is new, so a build that does not know it never opens it. It is written like every other file here: a temporary file in the folder, synced, renamed into place, and the folder synced.
 
-**Damage.** `storage.GetTagCounts` returns the weeks oldest first. A file that does not decompress or parse, whose week is not its name, or whose `version` is higher than this build's is moved aside as `<name>.corrupt-<unix>`, logged, and left out; the others are still read. The next publish of that week starts again with a file of its own, so a newer build's file is kept and not overwritten. A missing folder is no weeks and no error.
+**Damage.** `storage.GetRecentTagCounts` returns the newest weeks, oldest first (written as `GetTagCounts` for every week; that function was dropped on 2027-01-01 in favor of `GetRecentTagCounts(math.MaxInt)`). A file that does not decompress or parse, whose week is not its name, or whose `version` is higher than this build's is moved aside as `<name>.corrupt-<unix>`, logged, and left out; the others are still read. The next publish of that week starts again with a file of its own, so a newer build's file is kept and not overwritten. A missing folder is no weeks and no error.
 
 ## Measured
 
@@ -37,7 +37,7 @@ Building the entry takes under 20 ms and writing it (JSON and gzip) under 60 ms.
 
 ## Consequences
 
-- Nothing visible changes: no page, no route. `storage.GetTagCounts` is there for the page to come.
+- Nothing visible changes: no page, no route. `storage.GetRecentTagCounts` is there for the page to come.
 - The weekly entry is not regenerable, so `tagcounts/` is listed among the files to back up ([disaster recovery](../../disaster-recovery.md)).
 - A rewrite of the same data (`rebuild-index` with a rewrite) saves an entry too, with the same counts as the publish before it; it only replaces the week's file.
 - The tags of the two games groups can't be added to match the old combined counts without the page choosing to do so; it has to add `games` and `gamesUnranked` itself.

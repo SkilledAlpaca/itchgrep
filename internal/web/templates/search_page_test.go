@@ -17,7 +17,6 @@ import (
 
 func mixedResults() Results {
 	r := sampleResults()
-	r.HasKind = true
 	r.HasGames = true
 	r.Assets = append(r.Assets, models.Asset{GameId: "9", Title: "Dungeon Tale", Author: "cy", Link: "https://c.itch.io/d",
 		Kind: models.KindGames, Genre: "Visual Novel", Tags: []string{"story"}})
@@ -26,10 +25,8 @@ func mixedResults() Results {
 }
 
 func TestCatalogTabsNeedGamesToBePresent(t *testing.T) {
-	// HasKind only says the index has the field; the tabs depend on games
-	// actually being in it.
+	// The tabs depend on games actually being in the index.
 	r := sampleResults()
-	r.HasKind = true
 	assert.NotContains(t, render(t, ResultsRegion(Filters{}, r)), `aria-label="Catalog"`)
 
 	r = mixedResults()
@@ -74,7 +71,6 @@ func TestTheSearchedQueryIsNamedInTheHeadingNotInAChip(t *testing.T) {
 func TestOneFilterRowOfTabsAndTwoSelects(t *testing.T) {
 	r := mixedResults()
 	r.HasRecency = true
-	r.HasPriceBands = true
 	html := render(t, ResultsRegion(Filters{Query: "x"}, r))
 	assert.Contains(t, html, `<select id="price-select" name="price"`)
 	assert.Contains(t, html, `<select id="sort-select" name="sort"`)
@@ -147,8 +143,10 @@ func TestTheStatusSentenceUsesAbsoluteDatesAndPlainCoverage(t *testing.T) {
 	html := render(t, IndexNote(age, cov))
 	assert.Contains(t, html, "83% of itch.io’s assets indexed")
 	assert.Contains(t, html, cov.GamesLabel())
-	assert.Contains(t, html, "Nov 12, 2026")
+	assert.NotContains(t, html, "Nov 12, 2026", "the date of the last update is in the header")
+	assert.NotContains(t, html, "Updated")
 	assert.Contains(t, html, "Nov 19, 2026")
+	assert.Contains(t, html, "83% of itch.io’s assets indexed, plus "+cov.GamesLabel()+". Next update about")
 	assert.NotContains(t, html, "indexable")
 	assert.NotContains(t, html, "ago")
 	assert.NotContains(t, html, `title=`, "nothing is carried by a tooltip alone")
@@ -247,9 +245,7 @@ func TestFooterHasTheLockupLinksAndCredit(t *testing.T) {
 func TestDisclaimerSaysWhatItchgrepIsAndIsNot(t *testing.T) {
 	html := render(t, Disclaimer(Shell{}))
 	assert.Contains(t, html, `class="note"`)
-	assert.Contains(t, html, "itchgrep is an independent search index and is not affiliated with itch.io.")
-	assert.Contains(t, html, "itchgrep does not sell or review content.")
-	assert.Contains(t, html, "Listings removed from itch.io may still appear in search results until the next scheduled sync, typically within a week.")
+	assert.Contains(t, html, "itchgrep is an independent search index, not affiliated with itch.io. Creators host, price, and manage their listings on itch.io; itchgrep does not sell or review them. A listing removed from itch.io can still appear here until the next update.")
 	assert.Contains(t, html, `aria-hidden="true"`, "the icon is decoration")
 	assert.NotContains(t, html, "<script")
 }
@@ -301,14 +297,11 @@ func TestEveryPageCarriesTheIndexLineOnceAboveTheDisclaimerText(t *testing.T) {
 		"home":    ResultsRegion(Filters{}, sampleResults()),
 		"results": ResultsRegion(Filters{Query: "x"}, sampleResults()),
 		"empty":   ResultsRegion(Filters{Query: "zzqx"}, Results{Page: 1}),
-		"about":   About(shellWithIndex(PageAbout).Age, shellWithIndex(PageAbout).Coverage),
 		"saved":   SavedPage(),
 		"new":     ArrivalsPage(nil, sampleResults().Rates, NewExplicit{}, false),
 	} {
 		current := PageSearch
 		switch name {
-		case "about":
-			current = PageAbout
 		case "saved":
 			current = PageSaved
 		case "new":
@@ -319,6 +312,22 @@ func TestEveryPageCarriesTheIndexLineOnceAboveTheDisclaimerText(t *testing.T) {
 		assert.Contains(t, html, "83% of itch.io’s assets indexed, plus 180,000 games", name)
 		note := html[strings.Index(html, `class="note"`):]
 		assert.Less(t, strings.Index(note, "index-note"), strings.Index(note, "itchgrep is an independent search index"), name+": above the disclaimer text")
+	}
+}
+
+func TestStatsTrendsAboutAndTheNotFoundPageLeaveOutTheIndexLine(t *testing.T) {
+	about := shellWithIndex(PageAbout)
+	trends := shellWithIndex(PageTrends)
+	notFound := shellWithIndex("")
+	notFound.NotFound = true
+	for name, html := range map[string]string{
+		"about":     render(t, Layout("T", about, About(about.Age, about.Coverage))),
+		"trends":    render(t, Layout("T", trends, Error404())),
+		"not found": render(t, Layout("T", notFound, Error404())),
+	} {
+		panel := html[strings.Index(html, `class="note"`):]
+		assert.NotContains(t, panel, "index-note", name)
+		assert.Contains(t, panel, "itchgrep is an independent search index", name)
 	}
 }
 
@@ -342,7 +351,7 @@ func TestPanelKeepsTheTimeElementsAndTheStaleHook(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	old := NewFreshness(now.Add(-30*24*time.Hour), now, 7*24*time.Hour)
 	html := render(t, Disclaimer(Shell{Age: old, Coverage: Coverage{}}))
-	assert.Contains(t, html, `<time datetime="2026-11-20T12:00:00Z" data-local-date>Nov 20, 2026</time>`)
+	assert.NotContains(t, html, "Nov 20, 2026", "the last update's date is in the header, not repeated here")
 	assert.Contains(t, html, `<time datetime="2026-11-27T12:00:00Z" data-local-date>Nov 27, 2026</time>`)
 	assert.Contains(t, html, `data-stale-at=`)
 	assert.Contains(t, html, "is-stale")

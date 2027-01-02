@@ -36,6 +36,10 @@ type Shell struct {
 	// straight to it, past the filter panel, instead of to the top of <main>.
 	Search bool
 
+	// Covers marks a page that shows cover images without being a search page
+	// (/new), so it connects to the image host early too.
+	Covers bool
+
 	// Current is the nav item to mark aria-current="page".
 	Current Page
 
@@ -72,6 +76,20 @@ func (s Shell) skipHref() string {
 	}
 	return "#main"
 }
+
+// showsIndexNote reports whether the disclaimer opens with the index line. Stats
+// has its own dates, Trends and About say what they cover, and the 404 has no
+// data to describe.
+func (s Shell) showsIndexNote() bool {
+	switch s.Current {
+	case PageStats, PageTrends, PageAbout:
+		return false
+	}
+	return !s.NotFound
+}
+
+// ShowsCovers reports whether the page loads cover images from the image host.
+func (s Shell) ShowsCovers() bool { return s.Search || s.Covers }
 
 func (s Shell) skipLabel() string {
 	if s.Search {
@@ -159,7 +177,7 @@ templ LayoutHead(title string, head templ.Component, shell Shell, content templ.
 			<script src={ chromeAsset("theme.js") }></script>
 			// The saved width choice, the same way: blocking, before first paint.
 			<script src={ Asset("width.js") }></script>
-			if shell.Search {
+			if shell.ShowsCovers() {
 				// The covers come from this host (the only one in the data and the
 				// only one img-src allows besides the site). The tag has no
 				// crossorigin attribute because an <img> without one asks without CORS:

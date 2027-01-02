@@ -4,9 +4,11 @@ import (
 	"testing"
 	"time"
 
+	"itchgrep/internal/metrics"
 	"itchgrep/pkg/models"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHistoryOfNoRecordsIsEmpty(t *testing.T) {
@@ -110,4 +112,20 @@ func TestFreePaidLabel(t *testing.T) {
 func TestSlicesLabel(t *testing.T) {
 	row := HistoryRow{rec: models.CrawlRecord{SlicesDone: 314, SlicesPlanned: 320}}
 	assert.Equal(t, "314/320", row.SlicesLabel())
+}
+
+func TestAnImportRecordShowsCountsOnlyAndIsLabelled(t *testing.T) {
+	h := NewHistory([]models.CrawlRecord{
+		{When: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), Indexed: 100, Pages: 900, DurationSeconds: 7200, GamesStatus: models.GamesStatusFresh},
+		{When: time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC), Indexed: 120, GamesIndexed: 50, GamesStatus: models.GamesStatusFresh, Source: models.RecordSourceCatalog},
+	})
+	rows := h.Rows()
+	require.Len(t, rows, 2)
+	assert.True(t, rows[0].Derived(), "no crawl figures for an import")
+	assert.Equal(t, "Full catalog import", rows[0].Notes())
+	assert.Equal(t, "+20", rows[0].DeltaLabel())
+	assert.False(t, rows[1].Derived())
+
+	html := render(t, StatsPage(NewTraffic(metrics.Snapshot{}, time.Now()), h, Coverage{}, Freshness{}))
+	assert.Contains(t, html, "Full catalog import")
 }

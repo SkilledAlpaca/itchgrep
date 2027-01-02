@@ -81,9 +81,6 @@ func (v *DetailVocab) Freeze() {
 // Engines are the engine names that are kept, in no order.
 func (v *DetailVocab) Engines() []string { return keys(v.keepEngines) }
 
-// Licenses are the license names that are kept, in no order.
-func (v *DetailVocab) Licenses() []string { return keys(v.keepLicenses) }
-
 func keys(m map[string]struct{}) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

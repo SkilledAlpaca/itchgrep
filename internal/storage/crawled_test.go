@@ -75,3 +75,15 @@ func TestACrawlWhoseStatsWriteWasLostIsStillDatedByItsOtherRecords(t *testing.T)
 	require.NoError(t, err)
 	assert.WithinDuration(t, fresh, got, time.Second, "a kill between the publish and the stats write must not make the next start crawl again")
 }
+
+func TestAnImportRecordDoesNotDateTheCrawl(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	require.NoError(t, PutAssets([]models.Asset{{GameId: "1"}}))
+	crawl := time.Now().Add(-5 * 24 * time.Hour).UTC().Truncate(time.Second)
+	require.NoError(t, PutHistory(models.CrawlRecord{When: crawl}))
+	require.NoError(t, PutHistory(models.CrawlRecord{When: time.Now().UTC(), Source: models.RecordSourceCatalog}))
+
+	got, err := GetAssetsCrawled()
+	require.NoError(t, err)
+	assert.True(t, got.Equal(crawl), "the newest crawl record dates the crawl, not the import after it")
+}

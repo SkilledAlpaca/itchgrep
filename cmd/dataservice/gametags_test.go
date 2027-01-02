@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -267,7 +268,7 @@ func TestTheStageMergesRebuildsAndRecordsTheCount(t *testing.T) {
 	_, games := publishedKinds(t)
 	withTag := 0
 	for _, g := range games {
-		if len(g.Tags) > 0 && g.Tags[0] == "action" && containsStr(g.Tags, "pixel-art") {
+		if len(g.Tags) > 0 && g.Tags[0] == "action" && slices.Contains(g.Tags, "pixel-art") {
 			withTag++
 			assert.NotContains(t, g.Tags, "private-label", "not in the vocabulary and shared by too few")
 		}
@@ -278,15 +279,6 @@ func TestTheStageMergesRebuildsAndRecordsTheCount(t *testing.T) {
 	assert.EqualValues(t, 4, stats.GamesRead)
 	assert.EqualValues(t, 2+6, indexedDocuments(t))
 	assert.False(t, scrapeInProgress.Load(), "the crawl guard is released")
-}
-
-func containsStr(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 func TestTheStageFinishesTheBacklogOverTwoRuns(t *testing.T) {
@@ -434,82 +426,6 @@ func TestTheGamesPublishMergesStoredReadings(t *testing.T) {
 	assert.NotContains(t, games[0].Tags, "pixel-art")
 }
 
-// First launch over data that has never had a games phase.
-
-func legacyPublished(t *testing.T) {
-	t.Helper()
-	seedPublished(t, assetEntries("a", 3), nil)
-	require.NoError(t, storage.PutHistory(models.CrawlRecord{When: time.Now().UTC(), Indexed: 3}))
-}
-
-func TestAStartupOverDataThatNeverHadGamesRunsTheGamesPhaseAlone(t *testing.T) {
-	var resumed atomic.Bool
-	fakePhases(t, nil, func(cfg crawlConfig, resume bool) (gamesResult, error) {
-		resumed.Store(resume)
-		return gamesResult{games: gameEntries("n", 6), totalGames: 900, pages: 3}, nil
-	})
-	assetsRan := false
-	crawlAssetsPhase = func(crawlConfig) (crawlResult, error) {
-		assetsRan = true
-		return crawlResult{}, fmt.Errorf("must not run")
-	}
-	legacyPublished(t)
-
-	recoverGamesPhase(loadCrawlConfig())
-	waitForIdle(t)
-
-	assert.False(t, assetsRan)
-	assert.True(t, resumed.Load())
-	a, g := publishedKinds(t)
-	assert.Len(t, a, 3)
-	assert.Len(t, g, 6)
-	status, _, _ := latestGamesStatus()
-	assert.Equal(t, models.GamesStatusFresh, status)
-}
-
-func TestTheLegacyGamesPhaseIsRestartedAtMostThreeTimes(t *testing.T) {
-	var runs atomic.Int64
-	fakePhases(t, nil, func(crawlConfig, bool) (gamesResult, error) {
-		runs.Add(1)
-		panic("the process dies here")
-	})
-	legacyPublished(t)
-	for i := 0; i < 6; i++ {
-		func() {
-			defer func() { recover() }()
-			storageMarkPendingLikeARestart(t)
-			recoverGamesPhase(loadCrawlConfig())
-			waitForIdle(t)
-		}()
-	}
-	assert.LessOrEqual(t, runs.Load(), int64(maxGamesStartupAttempts))
-}
-
-// storageMarkPendingLikeARestart puts the record back to pending without
-// clearing the attempts, as a process dying inside the phase leaves it.
-func storageMarkPendingLikeARestart(t *testing.T) {
-	t.Helper()
-	require.NoError(t, storage.UpdateLatestHistory(func(r *models.CrawlRecord) {
-		if r.GamesStatus == models.GamesStatusFailed && r.GamesAttempts < maxGamesStartupAttempts {
-			r.GamesStatus = models.GamesStatusPending
-		}
-	}))
-}
-
-func TestAStartupWithGamesOffRunsNothingOverLegacyData(t *testing.T) {
-	t.Setenv("GAMES_MAX_PAGES", "0")
-	fakePhases(t, nil, func(crawlConfig, bool) (gamesResult, error) {
-		t.Error("games are off")
-		return gamesResult{}, nil
-	})
-	t.Setenv("GAMES_MAX_PAGES", "0")
-	legacyPublished(t)
-	recoverGamesPhase(loadCrawlConfig())
-	assert.False(t, scrapeInProgress.Load())
-	status, _, _ := latestGamesStatus()
-	assert.Empty(t, status, "the record is left as it was")
-}
-
 func TestARecordWithAGamesStatusKeepsToday(t *testing.T) {
 	for _, status := range []string{models.GamesStatusOff, models.GamesStatusFresh, models.GamesStatusKept, models.GamesStatusFailed} {
 		fakePhases(t, nil, func(crawlConfig, bool) (gamesResult, error) {
@@ -521,45 +437,6 @@ func TestARecordWithAGamesStatusKeepsToday(t *testing.T) {
 		recoverGamesPhase(loadCrawlConfig())
 		assert.False(t, scrapeInProgress.Load(), status)
 	}
-}
-
-func TestADueCrawlWinsOverTheLegacyGamesPhase(t *testing.T) {
-	quickScheduler(t)
-	var gamesRuns, assetCrawls atomic.Int64
-	fakePhases(t, assetEntries("a", 3), func(crawlConfig, bool) (gamesResult, error) {
-		gamesRuns.Add(1)
-		return gamesResult{games: gameEntries("n", 2), totalGames: 10, pages: 1}, nil
-	})
-	fakeAssets := crawlAssetsPhase
-	crawlAssetsPhase = func(cfg crawlConfig) (crawlResult, error) {
-		assetCrawls.Add(1)
-		return fakeAssets(cfg)
-	}
-	legacyPublished(t)
-	old := time.Now().Add(-48 * time.Hour)
-	require.NoError(t, os.Chtimes(filepath.Join(storage.Dir(), storage.DataFileName), old, old))
-	require.NoError(t, storage.UpdateLatestHistory(func(r *models.CrawlRecord) { r.When = old }))
-
-	stop := runScheduler(t, time.Hour)
-	require.Eventually(t, func() bool { return assetCrawls.Load() == 1 && gamesRuns.Load() >= 1 }, 10*time.Second, 5*time.Millisecond)
-	waitForIdle(t)
-	stop()
-
-	assert.EqualValues(t, 1, gamesRuns.Load(), "the games phase ran once, inside the crawl")
-	assert.EqualValues(t, 1, assetCrawls.Load())
-}
-
-func TestTheSchedulerRunsTheLegacyGamesPhaseWithNoCrawlInterval(t *testing.T) {
-	quickScheduler(t)
-	var runs atomic.Int64
-	fakePhases(t, nil, func(crawlConfig, bool) (gamesResult, error) {
-		runs.Add(1)
-		return gamesResult{games: gameEntries("n", 2), totalGames: 10, pages: 1}, nil
-	})
-	legacyPublished(t)
-	stop := runScheduler(t, 0)
-	defer stop()
-	require.Eventually(t, func() bool { return runs.Load() == 1 }, 10*time.Second, 5*time.Millisecond)
 }
 
 func TestARestartWithABacklogStartsTheStageWithoutACrawl(t *testing.T) {

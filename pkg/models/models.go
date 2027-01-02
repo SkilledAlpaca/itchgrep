@@ -317,6 +317,14 @@ type Stats struct {
 	// ("Last index", "Updated", "Next update") follow this; Last-Modified follows
 	// the file.
 	CrawledAt time.Time
+
+	// CatalogPublishedAt is when the last catalog publish (catalog-publish, the
+	// full catalog import) went live, or zero when none has. It moves the dates the
+	// site shows ("Last index", "Updated") when it is later than CrawledAt, and
+	// nothing else: the crawl schedule and "Next update" stay on CrawledAt, so an
+	// import neither postpones the next asset crawl nor makes the assets look
+	// fresher than they are.
+	CatalogPublishedAt time.Time `json:"catalogPublishedAt,omitempty"`
 }
 
 // CrawlRecord is what one crawl knew about itself at publish time. Recorded
@@ -360,7 +368,22 @@ type CrawlRecord struct {
 	// Nil on every record of a full crawl, of an update with DAILY_NEW off, and of
 	// every record written before the check existed.
 	Check *WeeklyCheck `json:",omitempty"`
+
+	// Source is RecordSourceCatalog for a record a catalog publish appended on a
+	// day with no crawl record, and empty for a crawl's own record and for every
+	// record written before the field existed. Such a record carries counts only:
+	// its crawl figures (duration, pages, new and removed assets) are not a crawl's
+	// and are not shown as one, and it does not date the crawl schedule.
+	Source string `json:"source,omitempty"`
 }
+
+// RecordSourceCatalog is the Source of a history record written by a catalog
+// publish.
+const RecordSourceCatalog = "catalog"
+
+// IsImport reports whether the record was written by a catalog publish and not
+// by a crawl.
+func (r CrawlRecord) IsImport() bool { return r.Source == RecordSourceCatalog }
 
 // CrawlModeLight is the Mode of a record written by a light update.
 const CrawlModeLight = "light"

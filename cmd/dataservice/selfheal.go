@@ -16,7 +16,7 @@ import (
 	"itchgrep/internal/storage"
 
 	"github.com/blevesearch/bleve/v2"
-	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // maxIndexStaleAttempts is how many starts may try to repair a marked index
@@ -30,7 +30,9 @@ const maxIndexStaleAttempts = 3
 // it. Long enough that a slow disk does not misread as "in use"; short
 // enough that a genuinely wedged open still returns well inside a human's
 // patience for a startup log to say something.
-const indexOpenLockTimeout = "5s"
+//
+// It is a variable so that the test of a held lock does not wait it out.
+var indexOpenLockTimeout = "5s"
 
 // selfHealIndexFormat is run once at startup, before scheduleCrawls starts
 // its own loop. It exists for one deploy in particular: the move from bleve
@@ -256,7 +258,7 @@ func indexNeedsRebuild(dir string) (needsRebuild bool, reason string) {
 
 	idx, err := openIndexRecovering(dir)
 	if err != nil {
-		if errors.Is(err, bolt.ErrTimeout) {
+		if errors.Is(err, bolterrors.ErrTimeout) {
 			// Someone else holds the lock - on this stack that can only be
 			// the webserver's own permanent open - so the index itself is
 			// fine and there is nothing to rebuild.
@@ -404,6 +406,7 @@ func rebuildFromPublished(markStale, rewrite bool) error {
 		if err := storage.PutAssetsFrom(built); err != nil {
 			return fmt.Errorf("storage.PutAssets: %w", err)
 		}
+		purgeAfterPublish("index rebuild")
 	}
 	return nil
 }

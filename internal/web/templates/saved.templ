@@ -95,13 +95,20 @@ templ SavedPage() {
 	<h2 class="visually-hidden">Saved Items</h2>
 	<div class="asset-list-wrap">
 		<div id="asset-list" class="asset-grid" data-saved-grid>
-			<div id="saved-empty" class="notice" tabindex="-1" hidden>
+			// In the markup from the start, so its space is reserved and nothing
+			// below it jumps when the script finds the list empty. js-only keeps
+			// it out of sight until app.js is ready and gone with scripting off,
+			// where the notice above already says the page needs a script.
+			// app.js hides it when there are cards.
+			<div id="saved-empty" class="notice js-only" tabindex="-1">
 				<h2>Nothing saved yet.</h2>
 				<p>Select ☆ on any result to keep it here. Use the folder button to put it in a collection.</p>
 			</div>
 		</div>
 	</div>
-	<div class="coll-privacy">
+	// Only once a collection exists, which is when a share link can: collections.js
+	// shows it. The whole text is on /privacy.
+	<div class="coll-privacy" data-coll-privacy hidden>
 		<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.75"></circle><path d="M12 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path><circle cx="12" cy="7.5" r="1.25" fill="currentColor"></circle></svg>
 		<p>A share link holds the name and listing ids after the #, which your browser doesn’t send. When someone opens the link, their browser sends those ids to itchgrep to get the listings. itchgrep doesn’t log or keep them. There are no accounts and no tracking.</p>
 	</div>

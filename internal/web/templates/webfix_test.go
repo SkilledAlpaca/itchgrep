@@ -36,7 +36,6 @@ func TestScriptOnlyControlsCarryTheScriptOnlyClass(t *testing.T) {
 func TestFallbacksAreHiddenByTheStartedScriptNotByTheJsClass(t *testing.T) {
 	r := sampleResults()
 	r.HasRecency = true
-	r.HasPriceBands = true
 	html := render(t, ResultsRegion(Filters{Query: "x"}, r))
 	assert.Equal(t, 3, strings.Count(html, `class="btn alt sm no-app">Apply</button>`), "price, sort and currency each keep a visible Apply for a page whose script did not start")
 	assert.NotContains(t, html, "<noscript>", "a noscript button is hidden whenever scripting is on, even when app.js never ran")
@@ -48,7 +47,7 @@ func TestDatesThatAppJsRewritesAreMarked(t *testing.T) {
 	header := render(t, Header(Shell{Age: f}))
 	assert.Contains(t, header, `<time datetime="2026-12-28T03:36:37Z" data-local-date>Dec 28, 2026</time>`)
 	note := render(t, Disclaimer(Shell{Age: f}))
-	assert.Equal(t, 2, strings.Count(note, "data-local-date"), "Updated and Next update")
+	assert.Equal(t, 1, strings.Count(note, "data-local-date"), "Next update; the last update is in the header")
 }
 
 func TestDisclaimerIsInsideALandmarkWithoutAnExtraRole(t *testing.T) {

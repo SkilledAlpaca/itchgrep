@@ -43,7 +43,110 @@ const fragmentMaxAge = 300
 // reuse a rendered page. The data changes on a weekly crawl publish, so an hour
 // of edge staleness after one is the price of the edge answering nearly every
 // request itself; the origin still revalidates with If-Modified-Since.
+//
+// EDGE_TTL_SECONDS changes it (see ParseEdgeTTL and SetEdgeTTL); this is the
+// default.
 const edgeMaxAge = 3600
+
+// staleRevalidate and staleError extend what a shared cache may do with a copy
+// past its lifetime: serve it for up to a day while it fetches a fresh one in
+// the background, and for up to a week when the origin or the tunnel is down.
+// They go on cacheable pages only, never on a no-store, damaged-data, error,
+// redirect, or rate-limit response.
+const (
+	staleRevalidate = 86400
+	staleError      = 604800
+)
+
+// cdnCacheControlHeader is where the edge-only part of a page's policy goes.
+// Cloudflare reads it, strips it before the response leaves for a visitor, and
+// ignores s-maxage in Cache-Control when it is present. A browser never sees it,
+// so the stale directives, which only a shared cache should act on, no longer
+// sit in the Cache-Control a browser also honours.
+const cdnCacheControlHeader = "Cloudflare-CDN-Cache-Control"
+
+// pageCacheControl is the Cache-Control of a cacheable page: the browser's
+// lifetime only.
+func pageCacheControl() string {
+	return fmt.Sprintf("public, max-age=%d", fragmentMaxAge)
+}
+
+// pageCDNCacheControl is the edge policy of a cacheable page for an edge
+// lifetime of edge seconds.
+func pageCDNCacheControl(edge int) string {
+	return fmt.Sprintf("public, max-age=%d, stale-while-revalidate=%d, stale-if-error=%d",
+		edge, staleRevalidate, staleError)
+}
+
+// Bounds of EDGE_TTL_SECONDS: at least a minute, at most 30 days.
+const (
+	minEdgeTTL = 60
+	maxEdgeTTL = 30 * 24 * 3600
+)
+
+// ParseEdgeTTL reads the EDGE_TTL_SECONDS setting. An empty value is the
+// default; a value that is not a whole number of seconds between a minute and
+// 30 days is refused, and the caller keeps the default.
+func ParseEdgeTTL(s string) (seconds int, err error) {
+	if strings.TrimSpace(s) == "" {
+		return edgeMaxAge, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < minEdgeTTL || n > maxEdgeTTL {
+		return edgeMaxAge, fmt.Errorf("EDGE_TTL_SECONDS must be a whole number of seconds from %d to %d, got %q", minEdgeTTL, maxEdgeTTL, s)
+	}
+	return n, nil
+}
+
+// SetEdgeTTL sets how long the edge may reuse a cacheable page. Call it before
+// the handler serves; it is not safe to change while requests are in flight.
+func (h *handler) SetEdgeTTL(seconds int) {
+	h.pageCache = pageCacheControl()
+	h.pageCDN = pageCDNCacheControl(seconds)
+	h.redirectCache = fmt.Sprintf("public, max-age=%d, s-maxage=%d", fragmentMaxAge, seconds)
+}
+
+// searchEdge keeps a narrowed first-page search on the default edge lifetime
+// whatever EDGE_TTL_SECONDS says. Searches are counted when they reach the
+// origin, so a longer edge lifetime would make the public counter undercount
+// more. Tag pages are left on the setting: they are SEO pages, and the request
+// log counts them by path. It changes only a response that got the page policy.
+//
+// The decision depends on the request's path and query alone. Cloudflare's cache
+// key holds neither HX-Current-URL nor any other header, so two requests for one
+// URL share one cached copy and must get the same lifetime; the search counter
+// (isSearchRequest) may look at HX-Current-URL, this may not.
+func (h *handler) searchEdge(w http.ResponseWriter, r *http.Request) {
+	if w.Header().Get(cdnCacheControlHeader) == "" {
+		return
+	}
+	if narrowedFirstPage(r.URL) {
+		w.Header().Set(cdnCacheControlHeader, pageCDNCacheControl(edgeMaxAge))
+	}
+}
+
+// narrowedFirstPage reports whether a URL is the first page of a narrowed search
+// on / or /results: what the search counter counts, judged from the URL alone.
+func narrowedFirstPage(u *url.URL) bool {
+	if u.Path != "/" && u.Path != "/results" {
+		return false
+	}
+	q := u.Query()
+	if p := q.Get("page"); p != "" && p != "1" {
+		return false
+	}
+	return narrowingKey(q) != ""
+}
+
+// cacheableRedirect is cacheable for a redirect: the same lifetimes, without
+// the stale directives, so a moved address is never served from a stale copy.
+func (h *handler) cacheableRedirect(w http.ResponseWriter, stamp time.Time) {
+	h.cacheable(w, stamp)
+	if w.Header().Get(cdnCacheControlHeader) != "" {
+		w.Header().Del(cdnCacheControlHeader)
+		w.Header().Set("Cache-Control", h.redirectCache)
+	}
+}
 
 // statsMaxAge is shorter than fragmentMaxAge: a stats page five minutes stale
 // invites "is the site down?" bug reports in a way a five-minute-old result
@@ -143,6 +246,14 @@ type handler struct {
 	// build identifies the running release; see BuildID.
 	build string
 
+	// pageCache is the Cache-Control of a cacheable page and pageCDN its edge
+	// policy (Cloudflare-CDN-Cache-Control): see pageCacheControl.
+	pageCache string
+	pageCDN   string
+
+	// redirectCache is the same without the stale directives, for redirects.
+	redirectCache string
+
 	// bodies keeps the rendered bodies that are the same for every request in a
 	// dataset generation: the tag list, the feed, and the sitemap.
 	bodies *bodyCache
@@ -163,7 +274,7 @@ type handler struct {
 // NewHandler builds the handler every page route in cmd/webserver/main.go is
 // registered against. m may be nil - see the metrics field's own comment.
 func NewHandler(cache *cache.Cache, crawlInterval time.Duration, m *metrics.Counters) *handler {
-	return &handler{
+	h := &handler{
 		cache:         cache,
 		crawlInterval: crawlInterval,
 		metrics:       m,
@@ -172,6 +283,8 @@ func NewHandler(cache *cache.Cache, crawlInterval time.Duration, m *metrics.Coun
 		heavy:         newHeavyPlaces(heavyResponses, heavyWait),
 		build:         BuildID(),
 	}
+	h.SetEdgeTTL(edgeMaxAge)
+	return h
 }
 
 // cacheable marks a response as reusable by shared caches, and stamps it with
@@ -180,7 +293,8 @@ func (h *handler) cacheable(w http.ResponseWriter, stamp time.Time) {
 	if h.uncacheable(w, stamp) {
 		return
 	}
-	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d, s-maxage=%d", fragmentMaxAge, edgeMaxAge))
+	w.Header().Set("Cache-Control", h.pageCache)
+	w.Header().Set(cdnCacheControlHeader, h.pageCDN)
 	stampDataTime(w, stamp)
 }
 
@@ -192,6 +306,7 @@ func (h *handler) cacheableBriefly(w http.ResponseWriter, stamp time.Time) {
 		return
 	}
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", fragmentMaxAge))
+	w.Header().Del(cdnCacheControlHeader)
 	stampDataTime(w, stamp)
 }
 
@@ -215,10 +330,12 @@ var damagedCacheControl = fmt.Sprintf("public, max-age=%d, s-maxage=%d", damaged
 func (h *handler) uncacheable(w http.ResponseWriter, stamp time.Time) bool {
 	if stamp.IsZero() || h.cache.NoStore() {
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Del(cdnCacheControlHeader)
 		return true
 	}
 	if h.cache.Uncacheable() {
 		w.Header().Set("Cache-Control", damagedCacheControl)
+		w.Header().Del(cdnCacheControlHeader)
 		stampDataTime(w, stamp)
 		return true
 	}
@@ -316,6 +433,27 @@ const DetailsOffNote = "More filters are unavailable right now."
 // An If-None-Match makes If-Modified-Since moot (RFC 9110), and this server
 // sends no ETag, so a request carrying one is never answered here.
 func (h *handler) notModified(w http.ResponseWriter, r *http.Request, stamp time.Time) bool {
+	if !satisfies(r, stamp) {
+		return false
+	}
+	// A 304 must not promise more than the 200 it stands for would. It cannot
+	// tell whether a later page is past the end of the results (that takes the
+	// search this path exists to skip), and a past-the-end page gets the short
+	// policy, so every later page revalidates under it.
+	if page, ok := pageParam(r, h.cache.PageSize()); ok && page > 1 {
+		h.cacheableBriefly(w, stamp)
+	} else {
+		h.cacheable(w, stamp)
+		h.searchEdge(w, r)
+	}
+	w.WriteHeader(http.StatusNotModified)
+	return true
+}
+
+// satisfies reports whether a conditional request's If-Modified-Since is at
+// least as new as the validator, so the client's copy is current. It is the
+// check every 304 in the server rests on.
+func satisfies(r *http.Request, stamp time.Time) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
@@ -331,18 +469,18 @@ func (h *handler) notModified(w http.ResponseWriter, r *http.Request, stamp time
 		return false
 	}
 	// Last-Modified has one-second resolution; lastModified is already at it.
-	if stamp.After(asked) {
+	return !stamp.After(asked)
+}
+
+// documentModified is notModified for the two documents that are not pages, the
+// feed and the sitemap. They keep their own lifetime, so the caller passes the
+// response policy (a func that sets Cache-Control and Last-Modified, as it
+// would on a 200), which the 304 repeats.
+func documentModified(w http.ResponseWriter, r *http.Request, stamp time.Time, policy func()) bool {
+	if !satisfies(r, stamp) {
 		return false
 	}
-	// A 304 must not promise more than the 200 it stands for would. It cannot
-	// tell whether a later page is past the end of the results (that takes the
-	// search this path exists to skip), and a past-the-end page gets the short
-	// policy, so every later page revalidates under it.
-	if page, ok := pageParam(r, h.cache.PageSize()); ok && page > 1 {
-		h.cacheableBriefly(w, stamp)
-	} else {
-		h.cacheable(w, stamp)
-	}
+	policy()
 	w.WriteHeader(http.StatusNotModified)
 	return true
 }
@@ -356,7 +494,11 @@ func (h *handler) freshness() templates.Freshness {
 	if crawled.After(now) {
 		crawled = now
 	}
-	return templates.NewFreshness(crawled, now, h.crawlInterval)
+	// The one place the dates of the pages are made. "Next update" counts from
+	// the crawl; "Last index" and "Updated" show the later of the crawl and the
+	// last catalog publish.
+	return templates.NewFreshness(crawled, now, h.crawlInterval).
+		WithCatalogPublish(h.cache.Stats().CatalogPublishedAt, now)
 }
 
 func (h *handler) coverage() templates.Coverage {
@@ -516,6 +658,7 @@ func (h *handler) HandleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.cacheableFor(w, stamp, page, results)
+	h.searchEdge(w, r)
 	if heavy != nil {
 		writeHeavy(w, heavy)
 		return
@@ -679,6 +822,7 @@ func (h *handler) HandleResults(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.cacheableFor(w, stamp, page, results)
+	h.searchEdge(w, r)
 	if heavy != nil {
 		writeHeavy(w, heavy)
 		return
@@ -865,24 +1009,22 @@ func (h *handler) find(ctx context.Context, filters templates.Filters, page int6
 		shownCap, reach = cache.MaxIndexResults, cache.MaxIndexResults
 	}
 	res := templates.Results{
-		ShownCap:      shownCap,
-		AllTags:       allTags,
-		Assets:        found.Assets,
-		Total:         found.Total,
-		Tags:          found.Tags,
-		Page:          page,
-		PageSize:      h.cache.PageSize(),
-		Rates:         found.Dataset.Rates,
-		Generation:    generation(found.Dataset.Updated),
-		HasRecency:    found.Dataset.HasRecencyFor(filters.Kind),
-		HasPriceBands: found.Dataset.HasPriceBands,
-		HasKind:       found.Dataset.HasKind,
-		HasGames:      found.Dataset.HasGames,
-		MoreKinds:     found.Dataset.MoreKinds,
-		HasGems:       found.Dataset.HasGems(),
-		Details:       detailChoices(found.Dataset.Details),
-		HasDated:      found.Dataset.HasDated,
-		Catalogs:      catalogCounts(found.Catalogs),
+		ShownCap:   shownCap,
+		AllTags:    allTags,
+		Assets:     found.Assets,
+		Total:      found.Total,
+		Tags:       found.Tags,
+		Page:       page,
+		PageSize:   h.cache.PageSize(),
+		Rates:      found.Dataset.Rates,
+		Generation: generation(found.Dataset.Updated),
+		HasRecency: found.Dataset.HasRecencyFor(filters.Kind),
+		HasGames:   found.Dataset.HasGames,
+		MoreKinds:  found.Dataset.MoreKinds,
+		HasGems:    found.Dataset.HasGems(),
+		Details:    detailChoices(found.Dataset.Details),
+		HasDated:   found.Dataset.HasDated,
+		Catalogs:   catalogCounts(found.Catalogs),
 		// Computed from the totals rather than from whether this page came back
 		// full, so the last page of results does not trigger one more request
 		// that can only return nothing.
@@ -948,6 +1090,7 @@ func (h *handler) HandleNew(w http.ResponseWriter, r *http.Request) {
 
 	h.cacheable(w, stamp)
 	shell := h.indexable(templates.PageNew, "/new", templates.NewDescription)
+	shell.Covers = len(found.Assets) > 0
 	shell.Meta.JSONLD = templates.BreadcrumbJSONLD("/new", "New Assets")
 	if show {
 		// A page of explicit listings by choice: like every page with a query
@@ -995,7 +1138,13 @@ func newOptions(hide bool) cache.SearchOptions {
 // (MinFirstSeen: 1), newest first, capped rather than paged, because a feed
 // reader has no notion of "load more" to offer.
 func (h *handler) HandleFeed(w http.ResponseWriter, r *http.Request) {
-	h.cache.EnsureFresh()
+	// The validator is read first, as begin does for a page, and a reader that
+	// already holds a copy at least that new is told so without a search.
+	stamp := h.validator()
+	policy := func() { h.feedPolicy(w, stamp) }
+	if documentModified(w, r, stamp, policy) {
+		return
+	}
 	filters := parseFilters(r, h.cache.Rates())
 
 	// The same document for every request with these filters until the next
@@ -1072,14 +1221,24 @@ func (h *handler) HandleFeed(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
-	if h.cache.NoStore() {
-		w.Header().Set("Cache-Control", "no-store")
-	} else if h.cache.Uncacheable() {
-		w.Header().Set("Cache-Control", damagedCacheControl)
-	} else {
-		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", feedMaxAge))
-	}
+	policy()
 	w.Write(body)
+}
+
+// feedPolicy sets the feed's Cache-Control and Last-Modified: the validator the
+// request began under, kept for an hour, briefly while the data is damaged, and
+// not at all while it is not ready.
+func (h *handler) feedPolicy(w http.ResponseWriter, stamp time.Time) {
+	switch {
+	case stamp.IsZero() || h.cache.NoStore():
+		w.Header().Set("Cache-Control", "no-store")
+	case h.cache.Uncacheable():
+		w.Header().Set("Cache-Control", damagedCacheControl)
+		stampDataTime(w, stamp)
+	default:
+		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", feedMaxAge))
+		stampDataTime(w, stamp)
+	}
 }
 
 // parseFilters reads the filter state out of a request.

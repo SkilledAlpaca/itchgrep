@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"itchgrep/internal/config"
 	"itchgrep/internal/metrics"
 	"itchgrep/pkg/models"
 	"itchgrep/pkg/money"
@@ -104,6 +105,11 @@ func RequestLogger(trustProxy bool, trustedCIDRs []*net.IPNet, m *metrics.Counte
 			if routePattern == "/healthz" && status == http.StatusOK {
 				return
 			}
+			// The dataservice's purge polls a page every few seconds while it
+			// waits for the new data to be served; those are not visits at all.
+			if isPurgeCheck(r, status) {
+				return
+			}
 			m.RecordRequestTab(routePattern, isSearchRequest(r, routePattern), status, searchTab(r))
 
 			// Path only, never r.URL - the raw query may carry a search term
@@ -135,6 +141,26 @@ func RequestLogger(trustProxy bool, trustedCIDRs []*net.IPNet, m *metrics.Counte
 			}
 		})
 	}
+}
+
+// purgeCheckPath is the page the dataservice's purge polls (CF_PURGE_ORIGIN_URL's
+// default in docker-compose.yml).
+const purgeCheckPath = "/help"
+
+// isPurgeCheck reports whether r is the dataservice's purge poll and not a
+// visitor who sent its User-Agent to stay out of the log. Every condition must
+// hold: a GET of exactly the polled page that answered 200, with the User-Agent,
+// and that did not come through Cloudflare. All public traffic reaches the
+// server through cloudflared and carries CF-Connecting-IP; the poll comes
+// straight over the compose network and carries neither that nor
+// X-Forwarded-For. Anything else is logged and counted as usual.
+func isPurgeCheck(r *http.Request, status int) bool {
+	return r.Method == http.MethodGet &&
+		r.URL.Path == purgeCheckPath &&
+		status == http.StatusOK &&
+		r.UserAgent() == config.PurgeCheckUserAgent &&
+		r.Header.Get("CF-Connecting-IP") == "" &&
+		r.Header.Get("X-Forwarded-For") == ""
 }
 
 // statusOr200 maps WrapResponseWriter's "nothing sent yet" zero value to the

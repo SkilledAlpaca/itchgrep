@@ -137,6 +137,7 @@ func TestFailedFileNamesOfTheFirstGenerationAreKeptAndAClearedByACompleteRead(t 
 	now := time.Unix(10_000_000, 0)
 	require.NoError(t, storage.WithCatalog(func(c *storage.Catalog) error {
 		started, err := c.FinishSitemapNamed(1, 10, false, []string{"games_5.xml", "games_9.xml"}, now)
+		require.NoError(t, err)
 		require.True(t, started)
 		meta, _ := c.Meta()
 		assert.Equal(t, []string{"games_5.xml", "games_9.xml"}, meta.SitemapFailed)

@@ -172,7 +172,6 @@ var designTagListings = []models.TagListing{
 func designResults() Results {
 	r := sampleResults()
 	r.HasGames = true
-	r.HasPriceBands = true
 	r.HasRecency = true
 	r.Rates = money.Rates{}
 	r.Assets = append(r.Assets, models.Asset{GameId: "3", Title: "Knight Quest", Author: "cy", Link: "https://c.itch.io/k", Kind: models.KindGames, Genre: "Puzzle"})

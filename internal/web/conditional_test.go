@@ -39,7 +39,7 @@ func TestConditionalRequestsAreAnsweredBeforeAnySearch(t *testing.T) {
 		if strings.Contains(target, "page=") {
 			assert.Equal(t, "public, max-age=300", w.Header().Get("Cache-Control"), target)
 		} else {
-			assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"), target)
+			assert.Equal(t, pageCache3600, policyOf(w), target)
 		}
 		assert.Equal(t, lm, w.Header().Get("Last-Modified"), target)
 
@@ -148,7 +148,7 @@ func TestLaterPagesRevalidateUnderTheShortPolicy(t *testing.T) {
 	}
 	lm := get(t, r, "/").Header().Get("Last-Modified")
 	w := getWith(t, r, "/", map[string]string{"If-Modified-Since": lm})
-	assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"), "page one keeps the long edge policy")
+	assert.Equal(t, pageCache3600, policyOf(w), "page one keeps the long edge policy")
 }
 
 func TestHeadOfResultsIsConditionalWithoutABody(t *testing.T) {

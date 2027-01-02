@@ -103,10 +103,6 @@ func parityAssetsVocab(seed int64, n int, uniquePopularity bool, vocabSize int) 
 	return assets
 }
 
-type parityRequest struct {
-	opts SearchOptions
-}
-
 // randomRequest is one filter combination. Tags and exclusions come from the
 // head of the vocabulary mostly (so combinations still match something), with
 // the occasional unknown tag, an overlap between the two lists, and the edge
@@ -213,11 +209,10 @@ func compareWithSearchIndex(t *testing.T, c *Cache, assets []models.Asset, seed 
 		desc := fmt.Sprintf("#%d %+v", n, opts)
 
 		// Find applies the normalization the handlers rely on (a recency sort
-		// without ranks, a price band without converted prices); this cache has
-		// both, so opts reach both sides unchanged.
+		// without ranks); this cache has ranks, so opts reach both sides unchanged.
 		got, err := c.Find(opts)
 		require.NoError(t, err, desc)
-		indexOpts := c.resolvePriceRange(opts, c.cur.hasPriceBands)
+		indexOpts := c.resolvePriceRange(opts)
 		for _, n := range normalize {
 			n(&indexOpts)
 		}
@@ -320,20 +315,6 @@ func TestEngineHandlesPageNumberOverflow(t *testing.T) {
 	assert.EqualValues(t, 0, got.Total, "an out-of-range page is the empty page, as the index path gives")
 }
 
-// TestEngineMatchesSearchIndexWithoutPriceBands covers an index that carries no
-// converted prices: Find drops the bounded bands rather than returning empty
-// pages, and the engine must agree with the index asked the same question.
-func TestEngineMatchesSearchIndexWithoutPriceBands(t *testing.T) {
-	assets := parityAssets(41, 2000, true)
-	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasPriceBands = false
-	compareWithSearchIndex(t, c, assets, 17, 400, true, func(o *SearchOptions) {
-		if o.Price == models.PricingUnder5 || o.Price == models.PricingUnder20 {
-			o.Price = ""
-		}
-	})
-}
-
 // TestEngineMatchesSearchIndexWithoutRecency covers a dataset with no recency
 // ranks: a recency sort falls back to popularity on both paths.
 func TestEngineMatchesSearchIndexWithoutRecency(t *testing.T) {
@@ -428,7 +409,6 @@ func TestPriceRangesMatchOnBothPaths(t *testing.T) {
 		{GameId: "pwyw0", Title: "I", Price: "$0", PayWhatYouWant: true, InvPopularity: 10},
 	}
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	require.True(t, c.cur.hasPriceBands)
 
 	cases := []struct {
 		name          string
@@ -455,7 +435,7 @@ func TestPriceRangesMatchOnBothPaths(t *testing.T) {
 			opts := SearchOptions{MinPrice: tc.min, MaxPrice: tc.max, Currency: tc.cur, Page: 1}
 			viaEngine, err := c.Find(opts)
 			require.NoError(t, err)
-			resolved := c.resolvePriceRange(opts, true)
+			resolved := c.resolvePriceRange(opts)
 			viaIndex, err := c.referenceSearch(resolved)
 			require.NoError(t, err)
 			assert.ElementsMatch(t, tc.want, ids(viaEngine), "engine")
@@ -465,7 +445,7 @@ func TestPriceRangesMatchOnBothPaths(t *testing.T) {
 	}
 }
 
-func TestAPriceRangeReplacesAPresetAndDropsWithoutDollarPrices(t *testing.T) {
+func TestAPriceRangeReplacesAPreset(t *testing.T) {
 	assets := []models.Asset{
 		{GameId: "a", Title: "A", Price: "$3", InvPopularity: 1},
 		{GameId: "b", Title: "B", Price: "$30", InvPopularity: 2},
@@ -474,16 +454,11 @@ func TestAPriceRangeReplacesAPresetAndDropsWithoutDollarPrices(t *testing.T) {
 	got, err := c.Find(SearchOptions{Price: models.PricingUnder5, MinPrice: "10", Page: 1})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"b"}, ids(got), "the range wins over the preset")
-
-	c.cur.hasPriceBands = false
-	got, err = c.Find(SearchOptions{MinPrice: "10", Page: 1})
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"a", "b"}, ids(got), "an index with no dollar prices ignores the range, as it does the bands")
 }
 
 func TestPriceRangesAreSeparateEntriesInTheHitCache(t *testing.T) {
 	c := newLoadedCacheFromAssets(t, 36, []models.Asset{{GameId: "a", Title: "A", Price: "$3", InvPopularity: 1}})
-	key := func(o SearchOptions) string { return hitKey(c.resolvePriceRange(o, true)) }
+	key := func(o SearchOptions) string { return hitKey(c.resolvePriceRange(o)) }
 
 	assert.NotEqual(t, key(SearchOptions{}), key(SearchOptions{MinPrice: "5"}))
 	assert.NotEqual(t, key(SearchOptions{MinPrice: "5"}), key(SearchOptions{MaxPrice: "5"}))

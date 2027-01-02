@@ -64,6 +64,17 @@ func resolvePort() string {
 	return port
 }
 
+// edgeTTL is how long, in seconds, Cloudflare may reuse a cacheable page
+// (EDGE_TTL_SECONDS). An unset or unusable value is the default, one hour; the
+// unusable one is logged.
+func edgeTTL() int {
+	n, err := web.ParseEdgeTTL(os.Getenv("EDGE_TTL_SECONDS"))
+	if err != nil {
+		logging.Error("%v; using %d", err, n)
+	}
+	return n
+}
+
 // standbyOf is the main server's health URL when this process is the standby
 // (STANDBY_OF), and empty when it is the main server.
 func standbyOf() string { return os.Getenv("STANDBY_OF") }
@@ -175,6 +186,8 @@ func newRouter(h pageHandler, m *metrics.Counters, limiter *web.Limiter) *chi.Mu
 	// Just inside the logger, so the logged bytes are the ones sent. Behind
 	// it sit the page and static handlers and the limiter's own 429s.
 	r.Use(web.Compress())
+	// Link headers on the full pages, for Cloudflare's Early Hints.
+	r.Use(web.EarlyHints())
 
 	// Outside the rate-limited group like every route above: a liveness
 	// probe must never come back 429, or Docker reads a busy server as a dead
@@ -387,6 +400,7 @@ func main() {
 	// between publications: a hand-triggered crawl would otherwise teach the
 	// page a schedule nothing is running on.
 	h := web.NewHandler(cache, config.CrawlInterval(), m)
+	h.SetEdgeTTL(edgeTTL())
 	r := newRouter(h, m, limiter)
 
 	// SERVER

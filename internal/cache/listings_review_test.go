@@ -170,7 +170,7 @@ func TestEveryListingsFileOpenedIsClosedExactlyOnce(t *testing.T) {
 		republish(t, renamed(300, "Two"))
 		old := mapDocuments
 		t.Cleanup(func() { mapDocuments = old })
-		mapDocuments = func(bleve.Index, listSource, []int64, *engine, bool, bool) (*docMap, error) {
+		mapDocuments = func(bleve.Index, listSource, []int64, *engine, bool) (*docMap, error) {
 			return nil, errors.New("the mapping failed")
 		}
 		require.Error(t, c.RefreshDataCache())

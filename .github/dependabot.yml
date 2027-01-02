@@ -17,3 +17,20 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # The base images in both Dockerfiles are pinned by tag and digest, so an
+  # update is a reviewed change to that pin, never a silent one.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]
+  # The cloudflared image in docker-compose.yml, pinned the same way.
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      compose-images:
+        patterns: ["*"]

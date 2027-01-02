@@ -63,6 +63,16 @@ func (h *handler) HandleSitemap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Data is loaded, so this only notices a newer publish, never waits for one.
+	stamp = h.validator()
+	policy := func() {
+		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", sitemapMaxAge))
+		stampDataTime(w, stamp)
+	}
+	if documentModified(w, r, stamp, policy) {
+		return
+	}
+
 	body, err := h.bodies.get(r.Context(), h.bodyGeneration(), "sitemap", func(context.Context) ([]byte, error) {
 		return templates.NewSitemap(h.indexableTags(), h.dataTime()).Render()
 	})
@@ -72,7 +82,7 @@ func (h *handler) HandleSitemap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", sitemapMaxAge))
+	policy()
 	w.Write(body)
 }
 

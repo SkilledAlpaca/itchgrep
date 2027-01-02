@@ -1367,18 +1367,6 @@ func realScanEnv(workers int, left int64) scanEnv {
 	}
 }
 
-// canaryLinksOf picks about catalogCanaryLinks links of published games at
-// random, for the check against a page known to be good. They are taken from the
-// list the scan loads once at its start; the published dataset is never read
-// again during a scan.
-func canaryLinksOf(published []models.Asset) []string {
-	p := newCanaryPicker(catalogCanaryLinks)
-	for i := range published {
-		p.offer(&published[i])
-	}
-	return p.links()
-}
-
 // canaryPicker picks up to n links of published games with a valid link, at
 // random and without holding the list: each game offered has the same chance of
 // being kept (reservoir sampling).

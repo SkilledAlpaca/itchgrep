@@ -209,7 +209,7 @@ func bigPair(t *testing.T) (*Cache, []models.Asset) {
 		assets = append(assets, likeAsset(&n, models.KindAssets, "filler"))
 	}
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasKind, c.cur.hasGames = true, true
+	c.cur.hasGames = true
 	return c, assets
 }
 

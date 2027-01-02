@@ -63,11 +63,30 @@ func (e *engine) tagHistogram() map[string]int64 {
 
 // kindHistograms is kindHistograms, the function, over the engine's columns.
 func (e *engine) kindHistograms() map[string]map[string]int64 {
-	out := emptyKindHistograms()
+	var per [models.NumKinds][]int32
 	for i := 0; i < e.n; i++ {
-		hist := out[e.kind[i]]
+		k := e.kindNo[i]
+		if per[k] == nil {
+			per[k] = make([]int32, len(e.tagSlugs))
+		}
 		for _, t := range e.tagList[e.tagOff[i]:e.tagOff[i+1]] {
-			hist[e.tagSlugs[t]]++
+			per[k][t]++
+		}
+	}
+	return e.kindMaps(per)
+}
+
+// kindMaps turns a count of every tag per catalog (nil for a catalog with no
+// listing) into the histograms kindHistograms returns: a map for every catalog,
+// holding the tags with a count.
+func (e *engine) kindMaps(per [models.NumKinds][]int32) map[string]map[string]int64 {
+	out := emptyKindHistograms()
+	for k, counts := range per {
+		hist := out[models.KindAt(k)]
+		for id, n := range counts {
+			if n > 0 {
+				hist[e.tagSlugs[id]] = int64(n)
+			}
 		}
 	}
 	return out

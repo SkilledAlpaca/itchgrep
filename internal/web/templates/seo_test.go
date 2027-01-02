@@ -259,5 +259,10 @@ func TestFooterLinksToAllTags(t *testing.T) {
 
 func TestTagBlockLinksToTheAllTagsPage(t *testing.T) {
 	html := render(t, TagBlock(Filters{}, sampleResults()))
-	assert.Contains(t, html, `<a class="tags-more" href="/tags">Tags A to Z</a>`)
+	assert.Contains(t, html, `<a class="tags-more" href="/tags">All Tags</a>`)
+	assert.NotContains(t, html, "Tags A to Z", "it clashed with the A to Z sort button")
+
+	onTagPage := sampleResults()
+	onTagPage.TagPage = "pixel-art"
+	assert.NotContains(t, render(t, TagBlock(Filters{}, onTagPage)), `href="/tags"`, "the breadcrumb already links /tags")
 }

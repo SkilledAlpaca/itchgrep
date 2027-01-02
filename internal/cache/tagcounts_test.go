@@ -76,12 +76,12 @@ func TestTagCountsFollowTheMatches(t *testing.T) {
 func TestTagCountsKeepsHiddenTagsSoTheyCanBeUnhidden(t *testing.T) {
 	c := newLoadedCacheFromAssets(t, 36, vocabularyAssets())
 
-	got, err := c.TagCounts(SearchOptions{Kind: models.KindAssets, ExcludeTags: []string{"horror"}})
+	got, err := c.TagCounts(SearchOptions{ExcludeTags: []string{"horror"}})
 	require.NoError(t, err)
 	counts := tagMap(got)
 	assert.Contains(t, counts, "horror", "listed although no match carries it")
 	assert.Equal(t, int64(1), counts["horror"], "with its catalog-wide count")
-	assert.Equal(t, int64(260), counts["2d"], "the games are out")
+	assert.Equal(t, int64(260), counts["2d"], "the game that carries horror is out")
 }
 
 func TestTagCountsOfAnUnknownSimilarSourceIsEmpty(t *testing.T) {

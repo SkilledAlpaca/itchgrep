@@ -172,7 +172,7 @@ func TestEngineAndLicenseFiltersMatchEveryNameOfASlug(t *testing.T) {
 func TestDetailFiltersCombineWithKindTagPriceAndSort(t *testing.T) {
 	assets := detailAssets(32, 3000)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasKind, c.cur.hasGames = true, true
+	c.cur.hasGames = true
 	d := models.DetailFilter{Platform: "windows"}
 	for _, kind := range append([]string{""}, models.KindAssets, models.KindGames, models.KindTools, models.KindMods) {
 		for _, price := range []string{"", models.PricingFree} {
@@ -226,7 +226,7 @@ func TestTextSearchAppliesDetailFiltersToItsMatches(t *testing.T) {
 func TestAnEngineOrLicenseNothingHasAnswersAtOnceWithNoTextSearch(t *testing.T) {
 	assets := detailAssets(34, 3000)
 	c := newLoadedCacheFromAssets(t, 37, assets)
-	c.cur.hasKind, c.cur.hasGames = true, true
+	c.cur.hasGames = true
 	for _, d := range []models.DetailFilter{{Engine: "no-such-engine"}, {License: "no-such-license"}, {Engine: "unity", License: "no-such-license"}} {
 		for _, q := range []string{"pixel", "pixel sword", ""} {
 			before := indexSearches.Load()
@@ -248,7 +248,7 @@ func TestAnEngineOrLicenseNothingHasAnswersAtOnceWithNoTextSearch(t *testing.T) 
 func TestDetailFiltersChangeTheSidebarAndTabCountsToo(t *testing.T) {
 	assets := detailAssets(34, 3000)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasKind, c.cur.hasGames = true, true
+	c.cur.hasGames = true
 	d := models.DetailFilter{Engine: "unity"}
 	for _, q := range []string{"", "pixel"} {
 		got, err := c.Find(SearchOptions{Query: q, Details: d, Page: 1, WantCatalogs: true})
@@ -272,11 +272,7 @@ func containsWord(a models.Asset, w string) bool {
 }
 
 func titleWords(title string) []string {
-	var out []string
-	for _, f := range splitLower(title) {
-		out = append(out, f)
-	}
-	return out
+	return splitLower(title)
 }
 
 func splitLower(s string) []string {
@@ -437,7 +433,7 @@ func TestDetailInfoListsOnlyWhatTheDataHolds(t *testing.T) {
 func TestEveryKindHasItsOwnTabCountAndFilter(t *testing.T) {
 	assets := detailAssets(41, 3000)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasKind, c.cur.hasGames = true, true
+	c.cur.hasGames = true
 	for _, kind := range models.MoreKinds {
 		var want []string
 		for _, a := range c.cur.allAssets() {

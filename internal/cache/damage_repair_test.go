@@ -13,7 +13,7 @@ import (
 	"github.com/blevesearch/bleve/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 func TestAPageThatLeftADamagedListingOutIsUncacheableAndAsksForOneRepair(t *testing.T) {
@@ -162,7 +162,7 @@ func TestAPlainIndexOpenErrorLeavesTheMarkerButATimeoutOrAMissingFileDoesNot(t *
 		mark bool
 	}{
 		"a truncated segment": {errors.New("error opening segment: unexpected EOF"), true},
-		"the lock is held":    {bolt.ErrTimeout, false},
+		"the lock is held":    {bolterrors.ErrTimeout, false},
 		"no file":             {os.ErrNotExist, false},
 	} {
 		t.Run(name, func(t *testing.T) {

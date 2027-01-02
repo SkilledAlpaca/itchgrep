@@ -14,7 +14,7 @@ templ StatsPage(tr Traffic, history History, cov Coverage, age Freshness) {
 	{{ figs := statsFigures(cov, series) }}
 	<div class="stats-page">
 		<h1 class="page-title">Stats</h1>
-		@IndexNote(age, Coverage{})
+		@UpdateDates(age)
 		<dl class={ "stats-figures", "figs-" + itoa(len(figs)) }>
 			for _, fig := range figs {
 				<div class="stats-figure">

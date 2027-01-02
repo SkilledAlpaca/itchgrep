@@ -239,9 +239,9 @@ type DatasetInfo struct {
 	Updated time.Time
 	// Rates is the exchange-rate snapshot the dataset's prices convert with.
 	Rates money.Rates
-	// HasPriceBands, HasKind and HasGames are the dataset's capabilities (see the
-	// fields of the same names on the dataset).
-	HasPriceBands, HasKind, HasGames bool
+	// HasGames is whether the dataset holds a game (see the field of the same name
+	// on the dataset).
+	HasGames bool
 
 	hasRecency bool
 
@@ -267,7 +267,7 @@ func (d DatasetInfo) HasGems() bool { return d.hasGems }
 func (d DatasetInfo) HasRecencyFor(kind string) bool { return recencyFor(d.hasRecency, kind) }
 
 func (d *dataset) info() DatasetInfo {
-	info := DatasetInfo{Updated: d.dataUpdatedTime, Rates: d.rates, HasPriceBands: d.hasPriceBands, HasKind: d.hasKind, HasGames: d.hasGames, hasRecency: d.hasRecency}
+	info := DatasetInfo{Updated: d.dataUpdatedTime, Rates: d.rates, HasGames: d.hasGames, hasRecency: d.hasRecency}
 	if e := d.eng; e != nil {
 		info.Details, info.MoreKinds, info.hasGems = e.detInfo, e.moreKinds, e.hasGems()
 		info.HasDated = e.nDated > 0
@@ -375,22 +375,7 @@ func (v *view) degraded(opts SearchOptions) SearchOptions {
 		opts.Sort = models.SortPopular
 	}
 
-	// Same treatment for the bounded price filters, and for the same reason: a
-	// bookmark carrying ?price=under-5 against an index with no converted prices
-	// would otherwise return an empty page rather than the results the rest of
-	// the URL asks for. Dropping the clause is the reading a visitor would
-	// recognize; an empty page is not.
-	if !v.hasPriceBands && (opts.Price == models.PricingUnder5 || opts.Price == models.PricingUnder20) {
-		opts.Price = ""
-	}
-	opts = v.resolvePriceRange(opts, v.hasPriceBands)
-	// A pre-games index has no Kind field at all. A games filter then matches
-	// nothing, which is the honest answer - the dataset holds no games - while
-	// an assets filter would match nothing for the wrong reason, so it degrades
-	// to no filter: the whole dataset is assets.
-	if opts.Kind == models.KindAssets && !v.hasKind {
-		opts.Kind = ""
-	}
+	opts = v.resolvePriceRange(opts)
 	// The Hidden gems sort needs scores: without enough of them it is the default
 	// order, as a recency sort without ranks is.
 	if opts.Sort == models.SortGems && !v.eng.hasGems() {
@@ -578,7 +563,7 @@ func (c *Cache) FindContext(ctx context.Context, opts SearchOptions) (Results, e
 func (v *view) find(ctx context.Context, opts SearchOptions) (Results, error) {
 	opts = v.degraded(opts)
 	// Tabs are only drawn for a dataset with both catalogs.
-	opts.WantCatalogs = opts.WantCatalogs && v.hasKind && (v.hasGames || len(v.eng.moreKindsOrNil()) > 0)
+	opts.WantCatalogs = opts.WantCatalogs && (v.hasGames || len(v.eng.moreKindsOrNil()) > 0)
 
 	res, err := v.findDegraded(ctx, opts)
 	if err == nil {
@@ -1171,31 +1156,11 @@ func priceQuery(price string) query.Query {
 	return rq
 }
 
-// indexHasPriceUSD reports whether an index carries the converted dollar value
-// at all, by asking it the widest version of the question the price bands ask.
-//
-// Free assets store 0 and unparseable ones store UnknownPrice, so every document
-// written by a current dataservice falls inside this range; an index built
-// before the field existed has no document in it whatsoever. Errors count as
-// absent, which is the safe direction - it hides two controls rather than
-// offering two that cannot work.
-func indexHasPriceUSD(index bleve.Index) bool {
-	min := 0.0
-	inclusive := true
-	rq := bleve.NewNumericRangeInclusiveQuery(&min, nil, &inclusive, nil)
-	rq.SetField("PriceUSD")
-
-	res, err := index.Search(bleve.NewSearchRequestOptions(rq, 0, 0, false))
-	if err != nil {
-		logging.Error("Could not probe the index for PriceUSD: %v", err)
-		return false
-	}
-	return res.Total > 0
-}
-
 // indexHasFirstSeen reports whether an index carries FirstSeenUnix, which the
-// "new" ordering sorts by, the way indexHasPriceUSD asks for PriceUSD: every
-// document a current dataservice writes has it (zero when unknown).
+// "new" ordering sorts by, by asking it the widest version of the question a
+// range asks: every document a current dataservice writes has it (zero when
+// unknown), and an index built before the field existed has no document in the
+// range whatsoever. Errors count as absent.
 func indexHasFirstSeen(index bleve.Index) bool {
 	min := 0.0
 	inclusive := true
@@ -1205,25 +1170,6 @@ func indexHasFirstSeen(index bleve.Index) bool {
 	res, err := index.Search(bleve.NewSearchRequestOptions(rq, 0, 0, false))
 	if err != nil {
 		logging.Error("Could not probe the index for FirstSeenUnix: %v", err)
-		return false
-	}
-	return res.Total > 0
-}
-
-// indexHasKind reports whether an index carries the catalog field at all, by
-// asking it the same question the ?kind= filter asks. Every document a current
-// dataservice writes has Kind set (NewIndexedAsset normalizes the empty value
-// to "assets"), so a field that exists has at least this one term in it; an
-// index built before the field existed has no document in it whatsoever.
-// Errors count as absent, which is the safe direction - it hides the games
-// control rather than offering one that cannot work.
-func indexHasKind(index bleve.Index) bool {
-	tq := bleve.NewTermQuery(models.KindAssets)
-	tq.SetField("Kind")
-
-	res, err := index.Search(bleve.NewSearchRequestOptions(tq, 0, 0, false))
-	if err != nil {
-		logging.Error("Could not probe the index for Kind: %v", err)
 		return false
 	}
 	return res.Total > 0
@@ -1531,9 +1477,7 @@ func (c *Cache) TagVocabulary() []string {
 const rangeSlack = 1e-9
 
 // resolvePriceRange turns the typed range into dollars with the snapshot of
-// exchange rates the index was built with, or drops it when the index carries
-// no dollar prices (as it does for the preset bands). A range replaces the
-// preset price.
+// exchange rates the index was built with. A range replaces the preset price.
 //
 // Each end is widened by half of the smallest unit the chosen currency shows,
 // because prices are shown rounded to that unit: an item displayed at exactly
@@ -1541,16 +1485,13 @@ const rangeSlack = 1e-9
 // a fraction of a cent either side. A missing Max is capped just under
 // models.UnknownPrice, which is what keeps unreadable prices out of a Min-only
 // range.
-func (v *view) resolvePriceRange(opts SearchOptions, priceBands bool) SearchOptions {
+func (v *view) resolvePriceRange(opts SearchOptions) SearchOptions {
 	opts.hasRange, opts.usdLo, opts.usdHi = false, 0, 0
 	min, max := models.CanonicalRange(opts.MinPrice, opts.MaxPrice)
 	if min == "" && max == "" {
 		return opts
 	}
 	opts.Price = ""
-	if !priceBands {
-		return opts
-	}
 	rates := v.rates
 	cur := opts.Currency
 	if !rates.Has(cur) {

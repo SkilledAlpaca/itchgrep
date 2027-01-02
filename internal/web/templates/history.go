@@ -114,7 +114,8 @@ type HistoryRow struct {
 
 // Derived reports whether the row stands for the served data between two crawls,
 // so the crawl-only columns have nothing to show.
-func (r HistoryRow) Derived() bool { return r.derived }
+// A record a catalog publish wrote (Source "catalog") is the same: counts only.
+func (r HistoryRow) Derived() bool { return r.derived || r.rec.IsImport() }
 
 // When is the publish date in UTC, coarse on purpose: this is a log entry, not
 // a timestamp anyone needs to the minute. app.js rewrites it to the reader's
@@ -235,6 +236,9 @@ func (r HistoryRow) GamesMissing() string {
 func (r HistoryRow) Notes() string {
 	if r.derived {
 		return r.derivedNote()
+	}
+	if r.rec.IsImport() {
+		return "Full catalog import"
 	}
 	var notes []string
 	if r.rec.Mode == models.CrawlModeLight {

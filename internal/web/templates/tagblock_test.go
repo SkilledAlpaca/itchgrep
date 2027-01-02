@@ -242,7 +242,6 @@ func attrValue(t *testing.T, html, name string) string {
 func tabResults(kind string, n int) (Filters, Results) {
 	r := sampleResults()
 	r.HasGames = true
-	r.HasKind = true
 	r.Total = 92_387
 	r.Tags = manyTags(n)
 	return Filters{Kind: kind}, r

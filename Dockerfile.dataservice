@@ -15,17 +15,25 @@ WORKDIR /app
 
 # Copy go/templ source files.
 COPY go.mod go.sum ./
+
+# Fetch dependencies right after go.mod and go.sum, so a source change does not
+# repeat it. The cache mounts keep the module cache and the compiled packages
+# between builds and never become part of an image layer. They use the ids
+# "itchgrep-gomod" and "itchgrep-gobuild", the same as Dockerfile.webserver, so
+# the two images reuse each other's downloads and compiled packages.
+RUN --mount=type=cache,id=itchgrep-gomod,target=/go/pkg/mod \
+	go mod download
+
 COPY cmd/dataservice/ cmd/dataservice/
 COPY internal/ internal/
 COPY pkg/ pkg/
 
-# Fetch dependencies.
-RUN go mod download
-
 # Build the binary. CGO is disabled so the result is a static binary with no
 # glibc dependency on the distroless runtime image; every dependency here is
 # pure Go. -s -w strips the symbol table and DWARF data to shrink the image.
-RUN CGO_ENABLED=0 go build -v -ldflags="-s -w" -o dataservice ./cmd/dataservice
+RUN --mount=type=cache,id=itchgrep-gomod,target=/go/pkg/mod \
+	--mount=type=cache,id=itchgrep-gobuild,target=/root/.cache/go-build \
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o dataservice ./cmd/dataservice
 
 # A /data seed for the runtime stage: distroless has no shell to
 # mkdir/chown with, so the directory is created here and COPY --chown'd

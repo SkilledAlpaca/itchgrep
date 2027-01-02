@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"itchgrep/internal/config"
 	"itchgrep/internal/metrics"
 	"itchgrep/internal/web/templates"
 
@@ -184,6 +185,50 @@ func TestOnlyAFailedHealthCheckIsLoggedAndCounted(t *testing.T) {
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	assert.Len(t, *lines, 1, "a failed check is logged")
 	assert.EqualValues(t, 1, m.Snapshot().Total, "a failed check is counted")
+}
+
+func TestOnlyTheRealPurgePollIsLeftOutOfTheLogAndCounters(t *testing.T) {
+	status := http.StatusOK
+	serve := func(method, path string, hdr map[string]string) (lines *[]string, m *metrics.Counters) {
+		lines = captureEvents(t)
+		m = metrics.New()
+		r := chi.NewRouter()
+		r.Use(RequestLogger(false, nil, m))
+		r.HandleFunc("/*", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("User-Agent", config.PurgeCheckUserAgent)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		r.ServeHTTP(httptest.NewRecorder(), req)
+		return lines, m
+	}
+
+	// (a) the real poll shape: direct, GET, /help, 200.
+	lines, m := serve(http.MethodGet, "/help", nil)
+	assert.Empty(t, *lines)
+	assert.EqualValues(t, 0, m.Snapshot().Total)
+
+	// (b) through Cloudflare: a visitor using the User-Agent is counted.
+	for _, hdr := range []map[string]string{{"CF-Connecting-IP": "203.0.113.9"}, {"X-Forwarded-For": "203.0.113.9"}} {
+		lines, m = serve(http.MethodGet, "/help", hdr)
+		assert.Len(t, *lines, 1, "%v", hdr)
+		assert.EqualValues(t, 1, m.Snapshot().Total, "%v", hdr)
+	}
+
+	// (c) another path, and another method.
+	lines, m = serve(http.MethodGet, "/about", nil)
+	assert.Len(t, *lines, 1)
+	assert.EqualValues(t, 1, m.Snapshot().Total)
+	lines, m = serve(http.MethodHead, "/help", nil)
+	assert.Len(t, *lines, 1)
+	assert.EqualValues(t, 1, m.Snapshot().Total)
+
+	// (d) not a 200.
+	status = http.StatusServiceUnavailable
+	lines, m = serve(http.MethodGet, "/help", nil)
+	assert.Len(t, *lines, 1)
+	assert.EqualValues(t, 1, m.Snapshot().Total)
 }
 
 func TestOnlyAFirstPageNarrowedByAQueryOrFilterIsASearch(t *testing.T) {

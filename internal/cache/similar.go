@@ -90,12 +90,6 @@ func (l *simList) rankOf(p int32) int32 {
 	return l.rankAt[k]
 }
 
-// has reports whether the listing at position p is in the list.
-func (l *simList) has(p int32) bool {
-	_, ok := slices.BinarySearch(l.byPos, p)
-	return ok
-}
-
 // gameIDs are the listings' ids, for a query the search index answers.
 func (l *simList) gameIDs() []string {
 	l.once.Do(func() {

@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -79,7 +80,7 @@ func TestPutAssetsRecordsTheWeekAndALaterPublishReplacesIt(t *testing.T) {
 	fixedTagCountsClock(t, time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC))
 
 	require.NoError(t, PutAssets(listingsWithTag(models.KindAssets, "a", 6, 0)))
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, 1)
 	assert.Equal(t, "2026-W10", weeks[0].Week)
@@ -87,7 +88,7 @@ func TestPutAssetsRecordsTheWeekAndALaterPublishReplacesIt(t *testing.T) {
 
 	fixedTagCountsClock(t, time.Date(2026, 3, 6, 10, 0, 0, 0, time.UTC))
 	require.NoError(t, PutAssets(listingsWithTag(models.KindAssets, "b", 7, 0)))
-	weeks, err = GetTagCounts()
+	weeks, err = GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, 1, "the same week keeps one entry")
 	assert.Equal(t, map[string]int64{"b": 7}, weeks[0].Assets.Tags)
@@ -95,7 +96,7 @@ func TestPutAssetsRecordsTheWeekAndALaterPublishReplacesIt(t *testing.T) {
 
 	fixedTagCountsClock(t, time.Date(2026, 3, 10, 10, 0, 0, 0, time.UTC))
 	require.NoError(t, PutAssets(listingsWithTag(models.KindAssets, "c", 5, 0)))
-	weeks, err = GetTagCounts()
+	weeks, err = GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, 2)
 	assert.Equal(t, []string{"2026-W10", "2026-W11"}, []string{weeks[0].Week, weeks[1].Week}, "oldest first")
@@ -108,7 +109,7 @@ func TestTagCountsKeepOnlyTheNewest104Weeks(t *testing.T) {
 		fixedTagCountsClock(t, start.AddDate(0, 0, 7*i))
 		require.NoError(t, PutAssets(listingsWithTag(models.KindAssets, "a", 5, 0)))
 	}
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, maxTagCountWeeks)
 	assert.Equal(t, tagCountsWeek(start.AddDate(0, 0, 7*3)), weeks[0].Week)
@@ -117,7 +118,7 @@ func TestTagCountsKeepOnlyTheNewest104Weeks(t *testing.T) {
 
 func TestGetTagCountsWithNothingStored(t *testing.T) {
 	useTempDir(t)
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	assert.Empty(t, weeks)
 }
@@ -147,7 +148,7 @@ func TestADamagedWeekFileIsKeptAsideAndTheRestStillRead(t *testing.T) {
 	bad := writeWeekFile(t, dir, "2026-W10.json.gz", []byte("not gzip"), false)
 	writeWeekFile(t, dir, "2026-W09.json.gz", []byte(`{"Version":1,"Week":"2026-W09"}`), true)
 
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, 1)
 	assert.Equal(t, "2026-W09", weeks[0].Week)
@@ -157,7 +158,7 @@ func TestADamagedWeekFileIsKeptAsideAndTheRestStillRead(t *testing.T) {
 	assert.Len(t, matches, 1)
 
 	require.NoError(t, PutAssets(listingsWithTag(models.KindAssets, "a", 5, 0)), "a publish after the damage still works")
-	weeks, err = GetTagCounts()
+	weeks, err = GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	assert.Len(t, weeks, 2)
 }
@@ -167,14 +168,14 @@ func TestANewerVersionWeekFileIsKeptAsideNotOverwritten(t *testing.T) {
 	fixedTagCountsClock(t, time.Date(2026, 3, 4, 10, 0, 0, 0, time.UTC))
 	newer := writeWeekFile(t, dir, "2026-W10.json.gz", []byte(fmt.Sprintf(`{"Version":%d,"Week":"2026-W10"}`, TagCountsVersion+1)), true)
 
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	assert.Empty(t, weeks)
 	matches, _ := filepath.Glob(newer + ".corrupt-*")
 	assert.Len(t, matches, 1, "kept for the build that wrote it")
 
 	require.NoError(t, PutAssets(listingsWithTag(models.KindAssets, "a", 5, 0)))
-	weeks, err = GetTagCounts()
+	weeks, err = GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, 1)
 	assert.Equal(t, TagCountsVersion, weeks[0].Version)
@@ -184,7 +185,7 @@ func TestAFileTheNameDoesNotMatchTheWeekOfIsKeptAside(t *testing.T) {
 	dir := useTempDir(t)
 	raw, _ := json.Marshal(TagCountsWeek{Version: TagCountsVersion, Week: "2026-W01"})
 	p := writeWeekFile(t, dir, "2026-W10.json.gz", raw, true)
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	assert.Empty(t, weeks)
 	matches, _ := filepath.Glob(p + ".corrupt-*")
@@ -205,7 +206,7 @@ func TestOtherFilesInTheFolderAreIgnored(t *testing.T) {
 	dir := useTempDir(t)
 	writeWeekFile(t, dir, "notes.txt", []byte("hi"), false)
 	writeWeekFile(t, dir, "2026-W10.json.gz.tmp-123", []byte("half"), false)
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	assert.Empty(t, weeks)
 }
@@ -213,7 +214,7 @@ func TestOtherFilesInTheFolderAreIgnored(t *testing.T) {
 func TestAnEmptyListStillRecordsAWeek(t *testing.T) {
 	useTempDir(t)
 	require.NoError(t, PutAssets([]models.Asset{}))
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, 1)
 	assert.Equal(t, int64(0), weeks[0].Assets.Listings)
@@ -222,7 +223,7 @@ func TestAnEmptyListStillRecordsAWeek(t *testing.T) {
 func TestTheGenreTagIsCounted(t *testing.T) {
 	useTempDir(t)
 	require.NoError(t, PutAssets([]models.Asset{{GameId: "1", Kind: models.KindGames, Genre: "Platformer"}}))
-	weeks, err := GetTagCounts()
+	weeks, err := GetRecentTagCounts(math.MaxInt)
 	require.NoError(t, err)
 	require.Len(t, weeks, 1)
 	assert.Equal(t, int64(1), weeks[0].Games.DistinctTags, "the tag the published list carries is the tag counted")

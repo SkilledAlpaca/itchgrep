@@ -66,7 +66,7 @@ func TestTheDateOnACachedPageCannotOutliveAPublishByLong(t *testing.T) {
 		require.NotNil(t, date, target)
 		shown, _ := time.Parse(time.RFC3339, date[1])
 		assert.False(t, lm.Before(shown.Truncate(time.Second)), target+": Last-Modified is never earlier than the date shown, so a publish moves it")
-		assert.Equal(t, "public, max-age=300, s-maxage=3600", w.Header().Get("Cache-Control"), target)
+		assert.Equal(t, pageCache3600, policyOf(w), target)
 
 		stale := getWith(t, r, target, map[string]string{"If-Modified-Since": lm.Add(-time.Second).UTC().Format(http.TimeFormat)})
 		assert.Equal(t, http.StatusOK, stale.Code, target+": a copy from before the publish is replaced, not confirmed")

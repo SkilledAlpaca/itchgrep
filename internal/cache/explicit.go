@@ -56,23 +56,27 @@ func buildVisible(e *engine) *visible {
 	if e == nil || e.nExplicit == 0 {
 		return nil
 	}
-	vis := &visible{
-		n:           e.n - e.nExplicit,
-		tagCatalog:  make(map[string]int64, 1024),
-		kindCatalog: emptyKindHistograms(),
-	}
+	vis := &visible{n: e.n - e.nExplicit}
+	// Counted in arrays by tag id, and turned into maps once at the end: a map
+	// write per tag of every listing was most of this pass.
+	var per [models.NumKinds][]int32
+	all := make([]int32, len(e.tagSlugs))
 	for i := 0; i < e.n; i++ {
 		if e.isExplicit(i) {
 			continue
 		}
-		vis.byKind[e.kindNo[i]]++
-		hist := vis.kindCatalog[e.kind[i]]
+		k := e.kindNo[i]
+		vis.byKind[k]++
+		if per[k] == nil {
+			per[k] = make([]int32, len(e.tagSlugs))
+		}
 		for _, t := range e.tagList[e.tagOff[i]:e.tagOff[i+1]] {
-			slug := e.tagSlugs[t]
-			vis.tagCatalog[slug]++
-			hist[slug]++
+			all[t]++
+			per[k][t]++
 		}
 	}
+	vis.tagCatalog = e.countMap(all)
+	vis.kindCatalog = e.kindMaps(per)
 	vis.tagCounts = topTags(vis.tagCatalog)
 	return vis
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -244,7 +245,7 @@ func TestRatedQueuesPagesWithRatingsAndCopiesBehindThePagesNeverRead(t *testing.
 
 	after := rawRecords(t, w.c)
 	for link, raw := range w.untouchedr {
-		if !contains(w.rated, link) {
+		if !slices.Contains(w.rated, link) {
 			assert.Equal(t, string(raw), string(after[link]), "%s is untouched byte for byte", link)
 			continue
 		}
@@ -258,15 +259,6 @@ func TestRatedQueuesPagesWithRatingsAndCopiesBehindThePagesNeverRead(t *testing.
 		assert.Equal(t, CatalogOK, rec.Outcome)
 	}
 	assert.Equal(t, rawTodo(t, w.c)[0], before[0], "the page never read keeps its entry")
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func TestAllQueuesEveryPageThatHoldsNoDetails(t *testing.T) {

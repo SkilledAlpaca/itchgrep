@@ -55,7 +55,7 @@ func TestGetRecentTagCountsSkipsADamagedNewestWeek(t *testing.T) {
 	require.Len(t, weeks, 2, "the two newest readable weeks, not one short")
 	assert.Equal(t, "2026-W04", weeks[1].Week)
 	_, err = os.Stat(bad)
-	assert.True(t, os.IsNotExist(err), "kept aside like GetTagCounts does")
+	assert.True(t, os.IsNotExist(err), "a damaged week is kept aside")
 	matches, _ := filepath.Glob(bad + ".corrupt-*")
 	assert.Len(t, matches, 1)
 }

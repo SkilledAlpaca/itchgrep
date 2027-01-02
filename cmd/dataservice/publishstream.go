@@ -74,8 +74,6 @@ func (l *listWriter) add(a *models.Asset) error {
 // addRaw writes a as it is.
 func (l *listWriter) addRaw(a *models.Asset) error { return l.w.Add(a) }
 
-func (l *listWriter) Len() int { return l.w.Len() }
-
 // finish ends the file and opens it for reading.
 func (l *listWriter) finish() (*storage.AssetFile, error) {
 	defer l.release()

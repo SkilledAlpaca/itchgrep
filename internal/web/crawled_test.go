@@ -34,3 +34,18 @@ func TestTheIndexAgeFollowsTheCrawlAndTheValidatorFollowsTheData(t *testing.T) {
 	w := get(t, r, "/")
 	assert.Equal(t, republished.UTC().Truncate(time.Second).Format(http.TimeFormat), w.Header().Get("Last-Modified"))
 }
+
+func TestTheShownDateIsTheLaterOfTheCrawlAndTheCatalogPublishAndTheScheduleStaysOnTheCrawl(t *testing.T) {
+	_, c, h := perfRouterHandler(t)
+	h.crawlInterval = 7 * 24 * time.Hour
+	crawled := time.Now().Add(-5 * 24 * time.Hour).UTC().Truncate(time.Second)
+	published := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
+	require.NoError(t, storage.PutStats(models.Stats{Indexed: 3, Catalog: 4, CrawledAt: crawled, CatalogPublishedAt: published}))
+	touch := time.Now()
+	require.NoError(t, os.Chtimes(filepath.Join(os.Getenv("DATA_DIR"), storage.DataFileName), touch, touch))
+	require.NoError(t, c.RefreshDataCache())
+
+	age := h.freshness()
+	assert.True(t, age.Updated.Equal(published), "Last index and Updated show the catalog publish: %s", age.Updated)
+	assert.Equal(t, crawled.Add(h.crawlInterval), age.Due, "Next update stays on the crawl")
+}

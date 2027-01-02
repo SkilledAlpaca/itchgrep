@@ -41,20 +41,9 @@ type Results struct {
 	// data that cannot support it is worse than one that is missing.
 	HasRecency bool
 
-	// HasPriceBands reports whether the index carries converted dollar values.
-	// When it does not, the two bounded price filters are not rendered, for the
-	// same reason: they would match nothing and look like an answer.
-	HasPriceBands bool
-
-	// HasKind reports whether the index carries the catalog field ?kind=
-	// filters on. When it does not - an index built before games were indexed -
-	// the games control is not rendered: an ordering or filter offered over data
-	// that cannot support it is worse than one that is missing.
-	HasKind bool
-
 	// HasGames reports whether the index holds any game at all. The catalog
-	// tabs depend on this rather than on HasKind: an index can carry the field
-	// and hold assets only, and a games tab over it links to an empty page.
+	// tabs depend on this: an index can hold assets only, and a games tab over
+	// it links to an empty page.
 	HasGames bool
 
 	// TagPage is the slug when this render is the /tag/{slug} page itself. A
@@ -469,25 +458,15 @@ templ FilterSelects(f Filters, r Results) {
 			<select id="price-select" name="price" autocomplete="off" data-autosubmit data-range-toggle>
 				<option value="" selected?={ f.Price == "" && !f.HasRange() }>Any</option>
 				@priceChoice(f, models.PricingFree)
-				if r.HasPriceBands {
-					// Free and paid are read straight off the listing, so they
-					// work on any index. The bounded bands and a range need a
-					// converted dollar value, which only an index built by a
-					// dataservice that collects one carries.
-					@priceChoice(f, models.PricingUnder5)
-					@priceChoice(f, models.PricingUnder20)
-				}
+				@priceChoice(f, models.PricingUnder5)
+				@priceChoice(f, models.PricingUnder20)
 				@priceChoice(f, models.PricingPaid)
-				if r.HasPriceBands {
-					<option value={ rangeValue } selected?={ f.HasRange() }>Custom range</option>
-				}
+				<option value={ rangeValue } selected?={ f.HasRange() }>Custom range</option>
 			</select>
 		</label>
 		<button type="submit" class="btn alt sm no-app">Apply</button>
 	</form>
-	if r.HasPriceBands {
-		@RangeForm(f)
-	}
+	@RangeForm(f)
 	@CurrencyControl(f, r.Rates)
 	<form class="filter-form sort-form" method="get" action="/" hx-get="/results" hx-target="#results-region" hx-swap="innerHTML">
 		@hiddenFields(f, fieldsForSort)
@@ -901,7 +880,10 @@ templ TagBlock(f Filters, r Results) {
 					<button type="button" data-order="count" aria-pressed="true">Most used</button>
 					<button type="button" data-order="az" aria-pressed="false">A to Z</button>
 				</div>
-				<a class="tags-more" href="/tags">Tags A to Z</a>
+				// Not on a tag page, whose breadcrumb already links /tags.
+				if r.TagPage == "" {
+					<a class="tags-more" href="/tags">All Tags</a>
+				}
 				<a class="tags-more no-app" href={ templ.SafeURL(allTagsHref(f, r)) } rel="nofollow">
 					if f.AllTags {
 						Show fewer tags

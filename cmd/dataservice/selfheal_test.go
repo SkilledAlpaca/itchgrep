@@ -61,10 +61,12 @@ func TestIndexNeedsRebuildOnAValidScorchIndex(t *testing.T) {
 // indexNeedsRebuild called plain bleve.Open on that same directory, which
 // blocks forever on scorch's bbolt lock rather than erroring. This opens the
 // index itself first - simulating the webserver's permanent handle - then
-// asserts indexNeedsRebuild returns promptly (well under the 5s bolt_timeout
-// plus slack) and says "no rebuild needed", rather than hanging or wrongly
+// asserts indexNeedsRebuild returns promptly (well under the 3s the test allows,
+// with the bolt_timeout set to 100ms) and says "no rebuild needed", rather than hanging or wrongly
 // concluding the index is broken just because it is in use.
 func TestIndexNeedsRebuildDoesNotDeadlockWhenAnotherProcessHoldsTheLock(t *testing.T) {
+	defer func(was string) { indexOpenLockTimeout = was }(indexOpenLockTimeout)
+	indexOpenLockTimeout = "100ms"
 	dir := t.TempDir() + "/idx"
 	idx, err := bleve.New(dir, storage.IndexMapping())
 	require.NoError(t, err)
@@ -85,7 +87,7 @@ func TestIndexNeedsRebuildDoesNotDeadlockWhenAnotherProcessHoldsTheLock(t *testi
 	select {
 	case result := <-done:
 		assert.False(t, result.needsRebuild, "reason: %s", result.reason)
-	case <-time.After(8 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("indexNeedsRebuild hung while another process held the index open - the deadlock this test guards against")
 	}
 }

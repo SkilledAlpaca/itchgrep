@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"testing"
@@ -227,8 +227,6 @@ func TestAPublishDoesNotHoldTheListInMemory(t *testing.T) {
 	require.NoError(t, err)
 	dataSize := uint64(info.Size())
 	big = nil
-	// A low target keeps garbage that is not collected yet out of the figure.
-	defer debug.SetGCPercent(debug.SetGCPercent(10))
 	runtime.GC()
 
 	var mu sync.Mutex
@@ -237,11 +235,16 @@ func TestAPublishDoesNotHoldTheListInMemory(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var m runtime.MemStats
+		// The heap the last collection found live: garbage that is not collected
+		// yet is not in it, so the default collector pacing does not inflate the
+		// figure and the test needs no tuned one.
+		sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
 		for {
-			runtime.ReadMemStats(&m)
+			metrics.Read(sample)
 			mu.Lock()
-			peak = max(peak, m.HeapAlloc)
+			if sample[0].Value.Kind() == metrics.KindUint64 {
+				peak = max(peak, sample[0].Value.Uint64())
+			}
 			mu.Unlock()
 			select {
 			case <-stop:

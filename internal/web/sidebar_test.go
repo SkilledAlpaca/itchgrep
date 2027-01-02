@@ -73,7 +73,7 @@ func TestTagTailFollowsTheFiltersAndTheirLinksKeepThem(t *testing.T) {
 	} {
 		w := get(t, r, target)
 		require.Equal(t, http.StatusOK, w.Code, target)
-		assert.Contains(t, w.Header().Get("Cache-Control"), "s-maxage=3600", target)
+		assert.Contains(t, w.Header().Get("Cloudflare-CDN-Cache-Control"), "max-age=3600", target)
 	}
 	// The rows' links add a tag to the filters they were fetched for.
 	w := get(t, r, "/results/tags?cur=EUR&sort=title")
@@ -160,7 +160,7 @@ func TestTagTailIsConditionalAndCacheable(t *testing.T) {
 	r, _ := sidebarRouter(t)
 	full := get(t, r, "/results/tags")
 	require.Equal(t, http.StatusOK, full.Code)
-	assert.Equal(t, "public, max-age=300, s-maxage=3600", full.Header().Get("Cache-Control"))
+	assert.Equal(t, pageCache3600, policyOf(full))
 	w := getWith(t, r, "/results/tags", map[string]string{"If-Modified-Since": full.Header().Get("Last-Modified")})
 	assert.Equal(t, http.StatusNotModified, w.Code)
 }

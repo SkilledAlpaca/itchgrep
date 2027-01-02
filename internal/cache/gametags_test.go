@@ -70,7 +70,7 @@ func realShapeCache(t *testing.T) *Cache {
 	assets, universe := realShape()
 	models.AddGenreTags(assets)
 	c := newLoadedCacheFromAssets(t, 36, assets)
-	c.cur.hasKind, c.cur.hasGames = true, true
+	c.cur.hasGames = true
 	c.cur.tagUniverse = universe
 	c.loadTagStats(universe)
 	return c
@@ -198,7 +198,7 @@ func TestAGamesCatalogTotalIsNeverTakenForOurCount(t *testing.T) {
 func TestARealRefreshGivesTheGamesTabItsTotalsAndGenreTags(t *testing.T) {
 	assets, universe := realShape()
 	c := loadedCacheWith(t, assets, universe)
-	require.True(t, c.cur.hasKind)
+	require.True(t, c.cur.hasGames)
 
 	res, err := c.Find(SearchOptions{Kind: models.KindGames, Page: 1})
 	require.NoError(t, err)

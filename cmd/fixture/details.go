@@ -20,7 +20,7 @@ var (
 // addMore appends o.More listings for each more category, led by the card shapes
 // that are hardest to lay out.
 func addMore(out []models.Asset, o options) []models.Asset {
-	if o.More <= 0 || o.Legacy {
+	if o.More <= 0 {
 		return out
 	}
 	rng := rand.New(rand.NewPCG(o.Seed^0x5bd1e995, o.Seed+7))
@@ -56,7 +56,7 @@ func moreSubject(kind string, g *generator) string {
 // and the page details. A few have a score and no count in the data and the card
 // then shows nothing, which the page tests rely on.
 func addDetails(all []models.Asset, o options) {
-	if !o.Details || o.Legacy {
+	if !o.Details {
 		return
 	}
 	rng := rand.New(rand.NewPCG(o.Seed^0x2545f491, o.Seed+13))

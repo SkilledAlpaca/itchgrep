@@ -35,6 +35,16 @@ func groupArrivals(assets []models.Asset) []arrivalGroup {
 	return groups
 }
 
+// arrivalIndex is the position on the page of asset i of group gi, counting
+// from the top across groups.
+func arrivalIndex(groups []arrivalGroup, gi, i int) int {
+	n := i
+	for _, g := range groups[:gi] {
+		n += len(g.Assets)
+	}
+	return n
+}
+
 // ArrivalsPage renders /new: up to maxNewAssets FirstSeen-stamped assets,
 // newest first, with no pagination and no tag list - a page, not another way to
 // slice the catalog. Cards are the search page's cards, grouped under the date
@@ -81,13 +91,16 @@ templ ArrivalsPage(assets []models.Asset, rates money.Rates, ex NewExplicit, sho
 	// Disabled, they are the plain links they already are.
 	if len(assets) > 0 {
 		<div id="asset-list" hx-disable>
-			for _, group := range groupArrivals(assets) {
+			{{ groups := groupArrivals(assets) }}
+			for gi, group := range groups {
 				<section class="arrivals" aria-labelledby={ "update-" + group.Day.Format("2006-01-02") }>
 					<h2 id={ "update-" + group.Day.Format("2006-01-02") } class="arrivals-title"><time datetime={ group.Day.Format("2006-01-02") }>{ group.Label }</time> Update</h2>
 					<div class="asset-list-wrap">
 						<div class="asset-grid">
-							for _, asset := range group.Assets {
-								@AssetCard(Filters{Explicit: show}, asset, rates)
+							for i, asset := range group.Assets {
+								// The first two covers on the page load at once: they are
+								// the first screen, and a lazy one starts late.
+								@assetCard(Filters{Explicit: show}, asset, rates, arrivalIndex(groups, gi, i) < eagerCovers)
 							}
 						</div>
 					</div>

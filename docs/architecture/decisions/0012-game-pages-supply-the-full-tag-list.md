@@ -40,7 +40,7 @@ A game's own page lists everything: an info table with a Tags row and a Genre ro
 - A first run reads about 30,000 pages and republishes; each of the next three does the same. To read everything at once, `dataservice game-tags` takes about 6.4 hours at four requests a second.
 - The stage depends on itch.io's info-table markup. If it changes, or a challenge page answers 200, pages come back without the info panel: each is recorded as a failure (`Game details: N pages answered without the info panel`), the readings already stored are kept, and ten such pages in a row stop the run. A panel that is present but lists no tags is a real, empty answer, and one such read does not replace a good reading either (see "Results are stored"); the tags already published stay and nothing is lost. `GAME_TAGS_MAX_PAGES=0` turns the stage off.
 - The webserver and the index grow as above. The merge adds a read of `gametags.json` (about 15 MB) to every publish and rebuild.
-- A restart over data that never had games runs the games phase alone at once, then the stage, instead of waiting up to a week (`recoverGamesPhase` marks a history record with no games status pending, and the existing attempt limit applies).
+- When this was written, a restart over data that never had games ran the games phase alone at once, then the stage, instead of waiting up to a week (`recoverGamesPhase` marked a history record with no games status pending). That path was removed on 2027-01-01, after every published dataset had games; a pending record still resumes, with the same attempt limit.
 
 ## Note, 2026-12-27: server errors, failed saves and the resume after a crawl
 

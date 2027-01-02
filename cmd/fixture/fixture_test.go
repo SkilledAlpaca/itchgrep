@@ -340,32 +340,3 @@ func TestTheFixtureWritesGenresAsTagsAndItchsTotalsAsCounts(t *testing.T) {
 	}
 	assert.EqualValues(t, 480811, totals["no-ai"], "a game tag's count in tags.json is itch.io's total, as in the real file")
 }
-
-func TestLegacyWritesTheDataOfASiteThatNeverHadAGamesPhase(t *testing.T) {
-	o := small()
-	o.Legacy = true
-	dir := runInto(t, o)
-	t.Setenv("DATA_DIR", dir)
-
-	all, err := storage.GetAssets()
-	require.NoError(t, err)
-	assert.Len(t, all, 300)
-	for _, a := range all {
-		assert.Empty(t, a.Kind)
-		assert.Empty(t, a.Genre)
-	}
-	hist, err := storage.GetHistory()
-	require.NoError(t, err)
-	for _, h := range hist {
-		assert.Empty(t, h.GamesStatus)
-	}
-	stats, err := storage.GetStats()
-	require.NoError(t, err)
-	assert.Zero(t, stats.GamesIndexed)
-
-	c := cache.NewCache(36)
-	t.Cleanup(func() { _ = c.Close() })
-	require.NoError(t, c.RefreshDataCache())
-	assert.False(t, c.HasKind(), "an index from before games has no Kind field")
-	assert.False(t, c.HasGames())
-}

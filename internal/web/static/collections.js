@@ -684,10 +684,6 @@
 
 	var forms = { new: '[data-coll-new-form]', rename: '[data-coll-rename-form]' };
 
-	function savedCount() {
-		return Object.keys(readSavedStore()).length;
-	}
-
 	function setNotice(message) {
 		var box = $('[data-coll-notice]');
 		if (!box) return;
@@ -767,6 +763,8 @@
 		add.textContent = '+ New collection';
 		tablist.appendChild(add);
 		tabs.hidden = !(total > 0 || current.list.length > 0);
+		var privacy = $('[data-coll-privacy]');
+		if (privacy) privacy.hidden = current.list.length === 0;
 
 		var head = $('[data-coll-head]');
 		var meta = $('[data-coll-meta]');

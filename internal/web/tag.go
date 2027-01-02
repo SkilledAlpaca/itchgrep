@@ -43,7 +43,7 @@ func (h *handler) HandleTag(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
 		}
-		h.cacheable(w, h.lastModified())
+		h.cacheableRedirect(w, h.lastModified())
 		if h.cache.Uncacheable() {
 			w.Header().Set("Cache-Control", "no-store")
 		}

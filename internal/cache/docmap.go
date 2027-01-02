@@ -71,10 +71,10 @@ func docNumber(id []byte) (uint64, error) {
 
 // buildDocMap maps the documents of idx, which must be open read-only, onto
 // data, and checks the mapping against what the index itself says (see verify).
-// priceSort and newSort say whether the index carries the fields those two
-// orderings sort by: an index that does not sorts every document equal under
-// them, and the ranks do the same.
-func buildDocMap(idx bleve.Index, ids listSource, pop []int64, e *engine, priceSort, newSort bool) (*docMap, error) {
+// newSort says whether the index carries the field the newest ordering sorts
+// by: an index that does not sorts every document equal under it, and the
+// rank does the same.
+func buildDocMap(idx bleve.Index, ids listSource, pop []int64, e *engine, newSort bool) (*docMap, error) {
 	total := ids.Len()
 	start := time.Now()
 	adv, err := idx.Advanced()
@@ -137,12 +137,7 @@ func buildDocMap(idx bleve.Index, ids listSource, pop []int64, e *engine, priceS
 		return nil, fmt.Errorf("cache: mapped %d documents, but the index says it has %d (%v)", docs, want, err)
 	}
 
-	for k := range dm.rank {
-		dm.rank[k] = rankBy(pop, e, docOf, k)
-	}
-	if !priceSort {
-		dm.rank[orderPrice] = dm.rank[rankPopular]
-	}
+	dm.rank = rankTables(pop, e, docOf)
 	if !newSort {
 		dm.rank[orderNew] = dm.rank[rankPopular]
 	}
@@ -162,32 +157,52 @@ func buildDocMap(idx bleve.Index, ids listSource, pop []int64, e *engine, priceS
 	return dm, nil
 }
 
-// rankBy ranks every asset in ordering k: by its key (k is an orderKind, or
-// rankPopular for none), then InvPopularity, then document number.
-func rankBy(pop []int64, e *engine, docOf []int32, k int) []int32 {
-	order := make([]int32, len(pop))
-	for i := range order {
-		order[i] = int32(i)
+// rankTables ranks every asset in every ordering k (an orderKind, or
+// rankPopular for none): by its key, then InvPopularity, then document number,
+// then position. It sorts once by the three tie-breakers, which every ordering
+// shares, and then splits that order by each ordering's group with a stable
+// counting sort, which keeps the tie-breakers' order inside a group.
+func rankTables(pop []int64, e *engine, docOf []int32) [numOrders + 1][]int32 {
+	base := make([]int32, len(pop))
+	for i := range base {
+		base[i] = int32(i)
 	}
-	group := func(p int32) int32 {
-		if k == rankPopular {
-			return 0
-		}
-		return e.groups[k][p]
-	}
-	slices.SortFunc(order, func(a, b int32) int {
+	slices.SortFunc(base, func(a, b int32) int {
 		return cmp.Or(
-			cmp.Compare(group(a), group(b)),
 			cmp.Compare(pop[a], pop[b]),
 			cmp.Compare(docOf[a], docOf[b]),
 			cmp.Compare(a, b),
 		)
 	})
-	rank := make([]int32, len(pop))
-	for r, p := range order {
-		rank[p] = int32(r)
+	var out [numOrders + 1][]int32
+	popular := make([]int32, len(pop))
+	for r, p := range base {
+		popular[p] = int32(r)
 	}
-	return rank
+	out[rankPopular] = popular
+	for k := 0; k < int(numOrders); k++ {
+		groups := e.groups[k]
+		// start[g] is where group g begins in the ranking.
+		var ng int32
+		for _, g := range groups {
+			ng = max(ng, g+1)
+		}
+		start := make([]int32, ng+1)
+		for _, g := range groups {
+			start[g+1]++
+		}
+		for g := int32(0); g < ng; g++ {
+			start[g+1] += start[g]
+		}
+		rank := make([]int32, len(pop))
+		for _, p := range base {
+			g := groups[p]
+			rank[p] = start[g]
+			start[g]++
+		}
+		out[k] = rank
+	}
+	return out
 }
 
 // verify runs every document of the index through the same collector hook a
@@ -364,6 +379,10 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 		out.counts = make([]int32, len(e.tagSlugs))
 	}
 	var failed error
+	onlyNo := -1
+	if split != nil {
+		onlyNo = models.KindIndex(split.only)
+	}
 	maker := search.MakeDocumentMatchHandler(func(sc *search.SearchContext) (search.DocumentMatchHandler, bool, error) {
 		return func(d *search.DocumentMatch) error {
 			if d == nil {
@@ -391,13 +410,13 @@ func (v *view) collect(ctx context.Context, q query.Query, sortKey string, like 
 			x := e.isExplicit(int(p))
 			if split != nil {
 				if x && hide {
-					if split.only == "" || e.kind[p] == split.only {
+					if split.only == "" || int(e.kindNo[p]) == onlyNo {
 						out.explicit++
 					}
 					return nil
 				}
 				split.n[e.kindNo[p]]++
-				if split.only != "" && e.kind[p] != split.only {
+				if split.only != "" && int(e.kindNo[p]) != onlyNo {
 					return nil
 				}
 				out.total++

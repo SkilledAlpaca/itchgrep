@@ -2,15 +2,6 @@ package templates
 
 import "fmt"
 
-// tagLimitSentence is the end of the Search section, from the limits the
-// filters enforce. Equal limits read as "up to four of each".
-func tagLimitSentence() string {
-	if MaxTags == MaxNotTags {
-		return fmt.Sprintf("You can combine up to %s of each.", numberWord(MaxTags))
-	}
-	return fmt.Sprintf("You can show up to %s tags and hide up to %s.", numberWord(MaxTags), numberWord(MaxNotTags))
-}
-
 // assetsSentence says how much of itch.io's assets the index holds. Without a
 // coverage figure it makes no claim about a share.
 func assetsSentence(c Coverage) string {

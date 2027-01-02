@@ -50,6 +50,18 @@ var activeCrawler atomic.Pointer[crawler]
 
 func main() {
 	logging.Init()
+	initPurge()
+
+	// "dataservice purge-cache" purges Cloudflare's cache at once and exits; see
+	// purgeCacheCommand. It reads nothing from the data directory, so it runs
+	// before anything that touches it.
+	if len(os.Args) > 1 && os.Args[1] == "purge-cache" {
+		if err := purgeCacheCommand(); err != nil {
+			logging.Fatal("purge-cache: %v", err)
+		}
+		logging.Info("purge-cache: done")
+		return
+	}
 
 	// A process killed in the middle of a publish leaves its temporary files in
 	// the data directory's publish-tmp folder. They are removed here, at every
@@ -64,6 +76,7 @@ func main() {
 			logging.Fatal("rebuild-index: %v", err)
 		}
 		logging.Info("rebuild-index: done")
+		waitForPurge()
 		return
 	}
 
@@ -77,6 +90,7 @@ func main() {
 			logging.Fatal("game-tags: %v", err)
 		}
 		logging.Info("game-tags: done")
+		waitForPurge()
 		return
 	}
 
@@ -92,7 +106,15 @@ func main() {
 	// "dataservice catalog-scan", "catalog-report" and "catalog-publish" are the
 	// full catalog scan (catalogscan.go, ADR 0017); each runs alone and exits.
 	if len(os.Args) > 1 && runCatalogCommand(os.Args[1], os.Args[2:]) {
+		waitForPurge()
 		return
+	}
+
+	// The service is started with no arguments (Dockerfile.dataservice, compose).
+	// Anything else reaching here is a command this build lacks (purge-cache on an
+	// older build, say) and must not fall through into starting a second service.
+	if len(os.Args) > 1 {
+		logging.Fatal("unknown command %q: this build has no such subcommand, and the service takes no arguments", os.Args[1])
 	}
 
 	// A build killed part way leaves its staging directory behind; nothing else
@@ -374,8 +396,14 @@ func latestGamesStatus() (status string, attempts int, ok bool) {
 	if err != nil || len(history) == 0 {
 		return "", 0, false
 	}
-	last := history[len(history)-1]
-	return last.GamesStatus, last.GamesAttempts, true
+	// The games phase belongs to a crawl: a record a catalog publish appended
+	// after it says nothing about whether that phase finished.
+	for i := len(history) - 1; i >= 0; i-- {
+		if !history[i].IsImport() {
+			return history[i].GamesStatus, history[i].GamesAttempts, true
+		}
+	}
+	return "", 0, false
 }
 
 // recoverGamesPhase finishes a games phase a restart cut short, and never
@@ -411,24 +439,6 @@ func recoverGamesPhase(cfg crawlConfig) {
 		}
 		return
 	}
-	// A record written before the games phase existed has no games status at
-	// all, and no later crawl has replaced it: the data has never had games, and
-	// the next one may be a week away. Mark it pending so the phase runs now,
-	// through the same bounded path as any interrupted one - the attempt limit
-	// below counts in this record too. A record with any status of its own, "off"
-	// included, keeps today's behavior.
-	if haveRecord && status == "" {
-		if err := storage.UpdateLatestHistory(func(r *models.CrawlRecord) {
-			if r.GamesStatus == "" {
-				r.GamesStatus = models.GamesStatusPending
-			}
-		}); err != nil {
-			logging.Warning("Could not mark the games phase pending in the crawl history, it waits for the next crawl: %v", err)
-		} else {
-			logging.Info("The published data predates the games phase; running it now without recrawling assets")
-			pending = true
-		}
-	}
 	checkpointDue := haveCheckpoint && gamesResumeDue(cp, time.Since(updated), cfg.checkpointMaxAge)
 	if haveCheckpoint && !checkpointDue {
 		logging.Info("Dropping an interrupted games checkpoint: %s old, older than %s", time.Since(updated).Round(time.Minute), cfg.checkpointMaxAge)
@@ -457,7 +467,7 @@ func recoverGamesPhase(cfg crawlConfig) {
 // noteGamesStartupAttempt counts one startup restart of the games phase in the
 // newest history record, when that record is still pending.
 func noteGamesStartupAttempt() {
-	if err := storage.UpdateLatestHistory(func(r *models.CrawlRecord) {
+	if err := storage.UpdateLatestCrawlHistory(func(r *models.CrawlRecord) {
 		if r.GamesStatus == models.GamesStatusPending {
 			r.GamesAttempts++
 		}
@@ -937,6 +947,7 @@ func publishGames(result gamesResult) (status string, err error) {
 	}
 	clearIndexStaleMarker()
 	logging.Info("Published %d assets and %d games (%d scanned)", nAssets, nGames+nScanned, nScanned)
+	purgeAfterPublish("games publish")
 
 	recordGamesStatus(models.GamesStatusFresh, int64(nGames+nScanned), result.totalGames, result.pages, true)
 	deleteCheckpointQuietly()
@@ -1014,7 +1025,7 @@ func recordGamesStatus(status string, games, total, pages int64, haveCounts bool
 			logging.Error("Failed to store crawl stats, games will not be counted: %v", err)
 		}
 	}
-	if err := storage.UpdateLatestHistory(func(r *models.CrawlRecord) {
+	if err := storage.UpdateLatestCrawlHistory(func(r *models.CrawlRecord) {
 		r.GamesStatus = status
 		if haveCounts {
 			r.GamesIndexed = games
@@ -1554,6 +1565,7 @@ func publishCrawlFrom(assets, previousAssets []models.Asset, carried gamesFeed, 
 	}
 	clearIndexStaleMarker()
 	logging.Info("Successfully stored %d assets and %d carried-over games", len(assets), carriedN)
+	purgeAfterPublish("crawl")
 
 	// After the assets, so a map entry never claims a publish that did not
 	// happen. If this write fails the next crawl reads the stamps back out of
